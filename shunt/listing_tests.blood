@@ -1,0 +1,231 @@
+namespace shunt
+
+priv fn with_listing() -> Folder {
+    Folder { listing: true, ..data() }
+}
+
+priv fn holding(names: Vec<str>) -> Shared<Mutex<Server>> {
+    let server = Server {}
+    for name in names { server.files.insert(name.clone(), std.bytes.of_str(name)) }
+    Shared.new_mutex<Server>(server)
+}
+
+priv fn lists(server: Shared<Mutex<Server>>) -> Vec<str> {
+    Shared.with_mutex(server) { mut s => s.lists.clone() }
+}
+
+priv fn answer_lists(server: Shared<Mutex<Server>>, answer: Result<Vec<Entry>, Failure>) {
+    Shared.with_mutex(server) { mut s => s.listing = .Some(answer.clone()) }
+}
+
+priv fn why(log: Shared<Mutex<Log>>) -> str {
+    match last(log) { .Some(cause) => "${cause.path} ${cause.why}", .None => "" }
+}
+
+/// Names in a folder, those of folders with a `/`.
+priv fn names_in(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(path)? { out.push(if entry.kind is .Dir { "${entry.name}/" } else { entry.name.clone() }) }
+    std.text.join(out, " ")
+}
+
+priv fn walked(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for entry in std.fs_ops.walk_dir(path)? { out.push(if entry.is_dir { "${entry.path}/" } else { entry.path.clone() }) }
+    std.text.join(out, " ")
+}
+
+test "a folder and the folders in it can be listed and walked" {
+    let server = holding(["z", "b/d/e", "a#b %41?", "b/c"])
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([with_listing()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert names_in("/data")? == "a#b %41? b/ z"
+        assert names_in("/data/b/")? == "c d/"
+        assert walked("/data")? == "/data/a#b %41? /data/b/ /data/b/c /data/b/d/ /data/b/d/e /data/z"
+        assert std.sys.Fs.read_text("/data/b/d/e")? == "b/d/e"
+        let lossless = std.sys.Fs.list_lossless("/data")?
+        assert lossless.entries == std.sys.Fs.list("/data")?
+        assert lossless.invalid.is_empty()
+    }
+}
+
+test "every operation agrees on what a path is, whatever was listed before" {
+    let server = holding(["a", "b/c", "empty/"])
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([with_listing()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        for _ in 0..2 {
+            for folder in ["/data/b", "/data/b/", "/data/empty", "/data"] {
+                assert std.sys.Fs.stat(folder)?.kind is .Dir
+                assert std.sys.Fs.exists(folder)?
+                assert kind_of(try std.sys.Fs.read(folder)) is .Some(.IsDir)
+                assert open_kind(folder, .Read) is .Some(.Other { code }) && code == std.os.ENOTSUP
+                assert kind_of(try std.sys.Fs.read_link(folder)) is .Some(.Invalid)
+                std.sys.Fs.make_dir_all(folder)?
+                std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder))?
+                assert kind_of(try std.sys.Fs.remove_tree(folder)) is .Some(.Other { code }) && code == std.os.EROFS
+            }
+            assert std.sys.Fs.resolve("/data/b/")? == "/data/b"
+            assert std.sys.Fs.stat("/data/a")?.kind is .File
+            for file in ["/data/a/", "/data/a/."] {
+                assert kind_of(try std.sys.Fs.stat(file)) is .Some(.NotDir)
+                assert kind_of(try std.sys.Fs.read(file)) is .Some(.NotDir)
+                assert !std.sys.Fs.exists(file)?
+            }
+            assert kind_of(try std.sys.Fs.list("/data/a")) is .Some(.NotDir)
+            assert kind_of(try std.sys.Fs.list("/data/a/")) is .Some(.NotDir)
+            for missing in ["/data/no", "/data/no/"] {
+                assert kind_of(try std.sys.Fs.list(missing)) is .Some(.NotFound)
+                assert kind_of(try std.sys.Fs.stat(missing)) is .Some(.NotFound)
+                assert !std.sys.Fs.exists(missing)?
+                assert kind_of(try std.sys.Fs.make_dir_all(missing)) is .Some(.Other { code }) && code == std.os.EROFS
+            }
+            assert names_in("/data/empty")? == ""
+            assert names_in("/data")? == "a b/ empty/"
+        }
+    }
+}
+
+test "a name that is both a file and a folder fails its listing, and both can be read" {
+    let server = holding(["csv", "csv/x"])
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([with_listing()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert kind_of(try std.sys.Fs.list("/data")) is .Some(.Other { .. })
+        assert why(log).starts_with("/data ") && why(log).contains("`csv` is there twice")
+        assert std.sys.Fs.read_text("/data/csv")? == "csv"
+        assert names_in("/data/csv")? == "x"
+        assert std.sys.Fs.read_text("/data/csv/x")? == "csv/x"
+        assert std.sys.Fs.stat("/data/csv")?.kind is .File
+    }
+}
+
+test "a listing with a name that a local folder cannot hold fails as a whole" {
+    let server = holding(["a"])
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([with_listing()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        for name in ["", ".", "..", "a/b", "nul\0"] {
+            answer_lists(server, .Ok([Entry { name: "z", is_folder: false }, Entry { name: name.clone(), is_folder: true }]))
+            assert kind_of(try std.sys.Fs.list("/data")) is .Some(.Other { .. })
+            assert last(log) is .Some(Cause { why: .Source(.CannotList(text)), .. }) && text.contains("`$name`")
+        }
+    }
+}
+
+test "one entry is enough to know that a folder is there" {
+    let server = holding(["b/c"])
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([with_listing()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let _ = std.sys.Fs.stat("/data/b")?
+        let _ = std.sys.Fs.list("/data/b")?
+        assert lists(server) == ["b 1", "b 0"]
+    }
+}
+
+test "without the option nothing is listed, and a missing file costs one request" {
+    for (listing, cost) in [(false, 1u64), (true, 2u64)] {
+        let server = holding(["b/c"])
+        defer Shared.release_mutex<Server>(move server)
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([Folder { listing, ..data() }])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+            assert !std.sys.Fs.exists("/data/no")?
+            assert requests(server) == cost
+            for path in ["/data/no", "/data/b"] {
+                assert kind_of(try std.sys.Fs.read(path)) is .Some(_)
+                assert open_kind(path, .Read) is .Some(_)
+            }
+            if !listing {
+                for path in ["/data", "/data/b", "/data/b/"] { assert kind_of(try std.sys.Fs.list(path)) is .Some(.Other { code }) && code == std.os.ENOTSUP }
+                assert !std.sys.Fs.exists("/data/b/")?
+                assert kind_of(try std.sys.Fs.stat("/data/b/")) is .Some(.NotDir)
+                assert kind_of(try std.sys.Fs.make_dir_all("/data/b")) is .Some(.Other { code }) && code == std.os.EROFS
+                assert lists(server).is_empty()
+            }
+        }
+    }
+}
+
+test "a listing that fails never says that the folder is missing" {
+    let failures: Vec<Failure> = [.Forbidden, .Changed, .Unreachable("no route"), .BadReply("odd"), .BadAddress("odd"), .CannotList("odd"), .NoSource]
+    for forbidden_is_missing in [true, false] {
+        let server = holding(["b/c"])
+        defer Shared.release_mutex<Server>(move server)
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([Folder { forbidden_is_missing, ..with_listing() }])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+            for failure in failures {
+                answer_lists(server, .Err(failure.clone()))
+                for kind in [
+                    kind_of(try std.sys.Fs.list("/data")),
+                    kind_of(try std.sys.Fs.list("/data/b")),
+                    kind_of(try std.sys.Fs.stat("/data/b")),
+                    kind_of(try std.sys.Fs.exists("/data/no")),
+                ] {
+                    assert if failure is .Forbidden { kind is .Some(.Denied) } else { kind is .Some(.Other { .. }) }
+                }
+                assert last(log) is .Some(Cause { why: .Source(told), .. }) && told == failure
+            }
+            break_with(server, .Some(.Forbidden))
+            assert kind_of(try std.sys.Fs.exists("/data/no")) is .Some(.Denied)
+        }
+    }
+}
+
+/// Fails to list the folder `b`, whose name its parent still gives.
+priv layer Source.Without(failure: Failure): Source needs { Source } {
+    fn describe(file: Place) -> Described fails { Failure } { Source.describe(file)? }
+    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } { Source.fetch(file, known, range)? }
+    fn list(folder: Place, enough: Option<u64>) -> Vec<Entry> fails { Failure } {
+        if folder.name == "b" { fail failure.clone() }
+        Source.list(folder, enough)?
+    }
+}
+
+test "a walk only skips a folder that is forbidden or gone" {
+    for (failure, skipped) in [(Failure.Forbidden, true), (.Missing, true), (.Changed, false), (.Unreachable("odd"), false), (.BadReply("odd"), false), (.CannotList("odd"), false)] {
+        let server = holding(["a", "b/c"])
+        defer Shared.release_mutex<Server>(move server)
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([with_listing()])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Source.Without(failure), Remote(folders, log) } {
+            assert (try walked("/data")).is_ok() == skipped
+        }
+    }
+}
+
+/// A source written before there were listings.
+priv layer Source.Old: Source needs { Source } {
+    fn describe(file: Place) -> Described fails { Failure } { Source.describe(file)? }
+    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } { Source.fetch(file, known, range)? }
+}
+
+test "a source without listings still gives its files" {
+    let server = holding(["a"])
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([with_listing()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Source.Old, Remote(folders, log) } {
+        assert std.sys.Fs.read_text("/data/a")? == "a"
+        assert kind_of(try std.sys.Fs.list("/data")) is .Some(.Other { .. })
+        assert last(log) is .Some(Cause { why: .Source(.CannotList(_)), .. })
+        assert kind_of(try std.sys.Fs.exists("/data/no")) is .Some(.Other { .. })
+    }
+}

@@ -9,6 +9,10 @@ pub struct Server {
     fetched_version: Option<str> = .None
     fetches: Vec<str> = []
     asked: u64 = 0
+    /// Answers for listings alone, instead of what `files` gives. A name in `files` that ends in `/`
+    /// is an empty folder.
+    listing: Option<Result<Vec<Entry>, Failure>> = .None
+    lists: Vec<str> = []
 }
 
 pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source } {
@@ -32,6 +36,34 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
             Fetched { bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.version) }
         }
     }
+    fn list(folder: Place, enough: Option<u64>) -> Vec<Entry> fails { Failure } {
+        Shared.with_mutex(server) { mut s =>
+            s.lists.push("${folder.name} ${enough ?? 0}")
+            if s.broken is .Some(failure) { fail failure.clone() }
+            match s.listing {
+                .Some(.Ok(entries)) => entries.clone(),
+                .Some(.Err(failure)) => fail failure.clone(),
+                .None => entries_in(s.files, folder.name)?,
+            }
+        }
+    }
+}
+
+priv fn entries_in(files: Map<str, Vec<u8>>, folder: str) -> Vec<Entry> fails { Failure } {
+    let start = if folder.is_empty() { "" } else { "$folder/" }
+    let found: Map<str, bool> = Map.new()
+    let there = folder.is_empty()
+    for path in files.keys() {
+        if !path.starts_with(start) { continue }
+        there = true
+        let rest = path[start.len()..].clone()
+        let parts = rest.split("/")
+        if !parts[0].is_empty() { found.insert("${parts[0]} ${parts.len() > 1}", parts.len() > 1) }
+    }
+    if !there { fail .Missing }
+    let out: Vec<Entry> = []
+    for (key, is_folder) in found.entries() { out.push(Entry { name: key.split(" ${is_folder}")[0].clone(), is_folder }) }
+    out
 }
 
 priv fn given(version: str) -> Option<str> {
@@ -60,7 +92,7 @@ priv fn fetches(server: Shared<Mutex<Server>>) -> Vec<str> {
 }
 
 priv fn requests(server: Shared<Mutex<Server>>) -> u64 {
-    Shared.with_mutex(server) { mut s => s.asked + s.fetches.len() }
+    Shared.with_mutex(server) { mut s => s.asked + s.fetches.len() + s.lists.len() }
 }
 
 priv fn last(log: Shared<Mutex<Log>>) -> Option<Cause> {

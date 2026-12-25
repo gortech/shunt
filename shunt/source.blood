@@ -1,8 +1,10 @@
 namespace shunt
 
-/// A file at a source: the source's name, the folder's address there, and the file's name in it.
+/// A file or folder at a source: the source's name, the listed folder's address there, and the name
+/// in it.
 ///
-/// `name` is a literal file name. It never contains a `..` segment and never starts with `/`.
+/// `name` is a literal name. It never contains a `..` segment and never starts or ends with `/`. It
+/// is empty for the listed folder itself, which only `list` is asked about.
 /// A source must not let characters such as `#`, `?` or `%` in it mean anything else.
 pub struct Place {
     pub source: str
@@ -34,6 +36,14 @@ pub struct Fetched {
     pub version: Option<str>
 }
 
+/// Something that is directly in a folder.
+@derive(Eq, Show)
+pub struct Entry {
+    /// Its name in that folder, without any `/`.
+    pub name: str
+    pub is_folder: bool
+}
+
 /// Why a source could not answer.
 @derive(Eq, Show)
 pub enum Failure {
@@ -48,6 +58,8 @@ pub enum Failure {
     BadReply(str)
     /// The source cannot use this address.
     BadAddress(str)
+    /// The source cannot list this folder, or a local folder could not hold what is in it.
+    CannotList(str)
     /// No installed source has the name the folder gives.
     NoSource
 }
@@ -57,10 +69,16 @@ pub enum Failure {
 /// Every source answers only for places whose `source` is its own name, and passes all others
 /// to the `Source` below it. The chain ends in [[Source.End]].
 pub shareable service Source {
+    /// The size and version of a file. A name that only a folder has is `Missing`.
     fn describe(file: Place) -> Described fails { Failure };
 
     /// The bytes of `range`, or of the whole file without one, at the version in `known`.
     fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure };
+
+    /// Everything directly in a folder, in any order, or `Missing` when there is no such folder.
+    /// With `enough`, that many entries will do: shunt then only wants to know whether the folder
+    /// is there. A source that leaves this out does not pass it to the `Source` below it either.
+    fn list(_folder: Place, _enough: Option<u64>) -> Vec<Entry> fails { Failure } { fail .CannotList("the source has no listings") }
 }
 
 /// The end of every chain of sources: it has no files.
@@ -68,4 +86,6 @@ pub layer Source.End: Source {
     fn describe(_file: Place) -> Described fails { Failure } { fail .NoSource }
 
     fn fetch(_file: Place, _known: Described, _range: Option<Range>) -> Fetched fails { Failure } { fail .NoSource }
+
+    fn list(_folder: Place, _enough: Option<u64>) -> Vec<Entry> fails { Failure } { fail .NoSource }
 }

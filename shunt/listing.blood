@@ -1,0 +1,47 @@
+namespace shunt
+
+/// What is directly in the folder at `path`: all of it, or a failure.
+priv fn list_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    let (i, name) = match find(folders, path) {
+        .Root(folder) if folders.list[folder].listing => (folder, ""),
+        .File { folder, name } | .Inner { folder, name } if folders.list[folder].listing => (folder, name.clone()),
+        _ => fail unsupported(folders, log, op, path),
+    }
+    let folder: view Folder = folders.list[i]
+    let place = Place { source: folder.source.clone(), address: folder.address.clone(), name }
+    let entries = Source.list(place, .None) catch {
+        failure => {
+            if !(failure is .Missing) || place.name.is_empty() { fail listing_failed(log, op, path, folder, failure) }
+            match look(folders, log, state, op, path)? {
+                .File(_) => fail refuse_path(folders, log, op, path, .NotSupported, std.os.ENOTDIR),
+                // It was missing a moment ago.
+                .Folder(_) => fail listing_failed(log, op, path, folder, .Changed),
+            }
+        }
+    }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    if cannot_hold(entries) is .Some(why) { fail listing_failed(log, op, path, folder, .CannotList(why)) }
+    let out: Vec<std.sys.DirEntry> = Vec.with_capacity(entries.len())
+    for Entry { name, is_folder } in move entries { out.push(std.sys.DirEntry { name, kind: if is_folder { .Dir } else { .File } }) }
+    out
+}
+
+/// Why a local folder could not hold these entries, which are sorted by name. Leaving one out would
+/// lose data without a word.
+priv fn cannot_hold(entries: Vec<Entry>) -> Option<str> {
+    for i in 0..entries.len() {
+        let name: view str = entries[i].name
+        if name.is_empty() || name == "." || name == ".." || name.contains("/") || name.contains("\0") {
+            return .Some("a local folder cannot hold the name `$name`")
+        }
+        if i > 0 && entries[i - 1].name == name { return .Some("`$name` is there twice, as a file or as a folder") }
+    }
+    .None
+}
+
+/// Whether there is a folder where there is no file.
+priv fn has_folder(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, place: Place) -> bool needs { Source } fails { std.sys.IoError } {
+    try { let _ = Source.list(place, .Some(1))?; true } catch {
+        failure => if failure is .Missing { false } else { fail listing_failed(log, op, path, folder, failure) }
+    }
+}

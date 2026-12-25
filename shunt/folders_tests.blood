@@ -20,7 +20,7 @@ priv fn named(path: str) -> str {
         .Outside => "outside",
         .Root(i) => "folder $i",
         .File { folder, name } => "file $folder $name",
-        .NotDir(i) => "not a folder in $i",
+        .Inner { folder, name } => "in $folder only a folder $name",
     }
 }
 
@@ -63,8 +63,8 @@ test "paths outside the folders are refused" {
 }
 
 test "a path that can only be a folder never names a file" {
-    assert named("/data/a/") == "not a folder in 0"
-    assert named("/data/a/.") == "not a folder in 0"
+    assert named("/data/a/") == "in 0 only a folder a"
+    assert named("/data/a/.") == "in 0 only a folder a"
 }
 
 test "a folder can be the root" {

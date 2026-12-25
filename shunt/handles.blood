@@ -36,8 +36,7 @@ priv fn piece_size(fetch: Fetch, known: Described) -> u64 {
     }
 }
 
-priv fn begin(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Opened needs { std.sys.Fs, Source } fails { std.sys.IoError } {
-    let found = describe(folders, log, state, op, path)?
+priv fn begin(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, move found: Found) -> Opened needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let folder: view Folder = folders.list[found.folder]
     if folder.fetch is .Pieces && found.known.version is .None { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
     let opened = Opened { folder: found.folder, path: path.clone(), file: found.file, known: found.known, key: "" }

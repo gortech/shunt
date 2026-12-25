@@ -6,7 +6,7 @@ pub enum Why {
     /// The path is outside every listed folder, or is not valid text.
     NotListed
     ReadOnly
-    /// Remote folders cannot do this, such as listing their files.
+    /// Remote folders cannot do this. Listing needs `listing: true`.
     NotSupported
     /// The descriptor is not a file that is open here.
     NotOpen
@@ -53,8 +53,15 @@ priv fn counts_as_missing(folder: Folder, failure: Failure) -> bool {
 }
 
 priv fn source_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Failure) -> std.sys.IoError {
+    if counts_as_missing(folder, failure) { return refuse(log, op, path, folder.source, .Source(failure), std.os.ENOENT) }
+    listing_failed(log, op, path, folder, failure)
+}
+
+/// A folder walk skips what is "not found" or "permission denied". Every other failure must stop it,
+/// and a forbidden listing never says that the folder is missing.
+priv fn listing_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Failure) -> std.sys.IoError {
     let code = match failure {
-        _ if counts_as_missing(folder, failure) => std.os.ENOENT,
+        .Missing => std.os.ENOENT,
         .Forbidden => std.os.EACCES,
         _ => std.os.EIO,
     }
