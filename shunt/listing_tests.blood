@@ -460,7 +460,6 @@ test "a listed file that is gone is not a folder that changed" {
     }
 }
 
-/// Answers a listing, and then cannot be reached.
 priv layer Source.Lost: Source {
     fn describe(_file: Place) -> Described fails { Failure } { fail .Unreachable("lost") }
     fn fetch(_file: Place, _known: Described, _range: Option<Range>) -> Fetched fails { Failure } { fail .Unreachable("lost") }

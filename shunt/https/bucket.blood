@@ -73,7 +73,6 @@ priv struct Page {
 /// Reads one reply. The names in it are URL-encoded, so none of them holds XML of its own.
 priv fn https_page(text: str) -> Page fails { shunt.Failure } {
     if !text.contains("<ListBucketResult") || between(text, "EncodingType") != ["url"] { fail .CannotList("the reply is not a bucket listing") }
-    // Without its end, the reply may lack names.
     if !text.contains("</ListBucketResult>") { fail .BadReply("the listing is cut short") }
     let goes_on = between(text, "IsTruncated")
     if goes_on != ["true"] && goes_on != ["false"] { fail .BadReply("the listing does not say whether it is complete") }
