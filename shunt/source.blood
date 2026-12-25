@@ -13,7 +13,8 @@ pub struct Place {
 /// What a source knows about a file.
 ///
 /// `version` must change whenever the file's bytes change. A source that cannot promise that
-/// answers `.None`: the file is then fetched again at every open, and never in pieces.
+/// answers `.None`: the file is then never read in pieces, and [[Data.Newest]] fetches it again at
+/// every open.
 @derive(Eq)
 pub struct Described {
     pub size: u64
