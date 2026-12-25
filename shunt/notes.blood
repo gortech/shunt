@@ -13,7 +13,8 @@ priv enum Note {
 }
 
 /// Where the note about a folder's listing stands. No file has such a name, so a name that is both a
-/// file and a folder keeps both notes.
+/// file and a folder keeps both notes. For a file, or a listed folder that is not there, it says
+/// `Missing`.
 priv fn inside(folder: Place) -> Place {
     Place { name: "${folder.name}/", ..folder.clone() }
 }
@@ -136,8 +137,7 @@ priv fn from_line(text: str) -> Option<(Place, Note)> {
     let file = Place { source: line.source, address: line.address, name: line.name }
     if line.size is .None && (line.version is .Some(_) || line.sha256 is .Some(_)) { return .None }
     let note: Note = match (line.missing, line.size, line.folder, line.names, line.forbidden) {
-        // A missing folder is noted under its own name, except the listed one, which has none.
-        (.Some(true), .None, .None, .None, .None) if !is_listing || file.name == "/" => .Missing,
+        (.Some(true), .None, .None, .None, .None) => .Missing,
         (.None, .Some(size), .None, .None, .None) if !is_listing => {
             if line.sha256 is .Some(sha256) && !is_sha256(sha256) { return .None }
             // An empty file is never fetched, so its fingerprint is checked only here.

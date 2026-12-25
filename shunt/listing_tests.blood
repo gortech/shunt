@@ -335,6 +335,24 @@ test "a locked run answers every question about folders as the recorded run did"
     }
 }
 
+test "that a file is not a folder is remembered, but never guessed from the file" {
+    let server = holding(["a"])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        for (first, second) in [(kept_listing(), kept_listing()), (recorded_listing(), locked_listing())] {
+            if second.data is .Locked(_) {
+                assert asked_in(first, server, "read", "/data/a") == "a"
+                assert asked_in(second, server, "list", "/data/a").contains("NotLocked")
+            }
+            let before = asked_in(first, server, "list", "/data/a")
+            assert before.contains("Not a directory")
+            let there = requests(server)
+            assert asked_in(second, server, "list", "/data/a") == before
+            assert requests(server) == there
+        }
+    }
+}
+
 test "a listed folder that is missing is remembered" {
     let server = holding([])
     defer Shared.release_mutex<Server>(move server)

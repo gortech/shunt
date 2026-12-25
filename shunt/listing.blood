@@ -12,35 +12,48 @@ priv fn list_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mut
     match note_of(folder, log, state, op, path, inside(place))? {
         .Some(.Listing(entries)) => return dir_entries(move entries),
         .Some(.Forbidden) => fail listing_failed(log, op, path, folder, .Forbidden),
-        .Some(_) => fail listing_failed(log, op, path, folder, .Missing),
+        .Some(_) => fail nothing_inside(folder, log, op, path, place),
         .None => (),
     }
-    match note_of(folder, log, state, op, path, place)? {
-        .Some(.Missing) => fail no_folder(folder, log, state, op, path, place)?,
-        .Some(.File { .. }) if folder.data is .Locked(_) => fail refuse(log, op, path, folder.source, .NotSupported, std.os.ENOTDIR),
-        // "Permission denied", which a file gives here, would let a walk skip the folder.
-        _ => if folder.data is .Locked(_) { fail refuse(log, op, path, folder.source, .NotLocked, std.os.EIO) },
-    }
+    if note_of(folder, log, state, op, path, place)? is .Some(.Missing) { fail no_folder(folder, log, state, op, path, place)? }
+    // "Permission denied", which a file gives here, would let a walk skip the folder.
+    if folder.data is .Locked(_) { fail refuse(log, op, path, folder.source, .NotLocked, std.os.EIO) }
     let entries = Source.list(place, .None) catch {
         failure => {
+            if failure is .Missing { fail no_listing(folders, folder, log, state, op, path, place)? }
             if failure is .Forbidden && folder.data is .Recording(_) { note_down(folder, log, state, op, path, inside(place), .Forbidden)? }
-            if !(failure is .Missing) { fail listing_failed(log, op, path, folder, failure) }
-            if place.name.is_empty() {
-                note_down(folder, log, state, op, path, inside(place), .Missing)?
-                fail listing_failed(log, op, path, folder, .Missing)
-            }
-            let there = stat_path(folders, log, state, op, path) catch {
-                e => if e.kind is .NotFound { fail no_folder(folder, log, state, op, path, place)? } else { fail e }
-            }
-            // A folder that is there after all was missing a moment ago.
-            if there.kind is .Dir { fail listing_failed(log, op, path, folder, .Changed) }
-            fail refuse(log, op, path, folder.source, .NotSupported, std.os.ENOTDIR)
+            fail listing_failed(log, op, path, folder, failure)
         }
     }
     entries.sort_by { a, b => a.name.cmp(b.name) }
     if cannot_hold(entries) is .Some(why) { fail listing_failed(log, op, path, folder, .CannotList(why)) }
     note_down(folder, log, state, op, path, inside(place), .Listing(entries.clone()))?
     dir_entries(move entries)
+}
+
+/// The error when the source has no folder with this name: what else it has decides.
+priv fn no_listing(folders: Folders, folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, place: Place) -> std.sys.IoError needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    if !place.name.is_empty() {
+        let there = try { stat_path(folders, log, state, op, path)?.kind is .Dir } catch {
+            e => match e.kind {
+                .NotFound => return no_folder(folder, log, state, op, path, place)?,
+                // A file, asked for with a `/` at the end.
+                .NotDir => false,
+                _ => return e,
+            }
+        }
+        // It was missing a moment ago.
+        if there { return listing_failed(log, op, path, folder, .Changed) }
+    }
+    note_down(folder, log, state, op, path, inside(place), .Missing)?
+    nothing_inside(folder, log, op, path, place)
+}
+
+/// For a file, or for a listed folder that is not there. Every other missing folder is noted by its
+/// own name.
+priv fn nothing_inside(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, place: Place) -> std.sys.IoError {
+    if place.name.is_empty() { return listing_failed(log, op, path, folder, .Missing) }
+    refuse(log, op, path, folder.source, .NotSupported, std.os.ENOTDIR)
 }
 
 priv fn dir_entries(move entries: Vec<Entry>) -> Vec<std.sys.DirEntry> {
