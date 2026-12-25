@@ -36,6 +36,12 @@ priv fn no_listing(folders: Folders, folder: Folder, log: Shared<Mutex<Log>>, st
         let there = try { stat_path(folders, log, state, op, path)?.kind is .Dir } catch {
             e => match e.kind {
                 .NotFound => return no_folder(folder, log, state, op, path, place)?,
+                // Some sources answer "forbidden" for a name that is missing.
+                .Denied => {
+                    if still_listed(folder, log, state, op, path, place)? { return failure_as_told(log, op, path, folder, .Changed) }
+                    if folder.data is .Recording(_) { note_down(folder, log, state, op, path, inside(place), .Forbidden)? }
+                    return e
+                },
                 // A file, asked for with a `/` at the end.
                 .NotDir => false,
                 _ => return e,
@@ -85,11 +91,16 @@ priv fn has_folder(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
 /// The error for a folder that is missing. When the listing in use still names it, it has changed: a
 /// walk would skip it as "not found", and its files with it.
 priv fn no_folder(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, place: Place) -> std.sys.IoError needs { std.sys.Fs } fails { std.sys.IoError } {
+    let named = still_listed(folder, log, state, op, path, place)?
+    failure_as_told(log, op, path, folder, if named { .Changed } else { .Missing })
+}
+
+/// Whether the remembered listing of the folder above names this folder.
+priv fn still_listed(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, place: Place) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let above = std.path.parent(place.name) ?? ""
     let leaf = std.path.file_name(place.name) ?? ""
-    let named = match note_of(folder, log, state, op, path, inside(Place { name: above, ..place.clone() }))? {
+    match note_of(folder, log, state, op, path, inside(Place { name: above, ..place.clone() }))? {
         .Some(.Listing(entries)) => entries.any { entry => entry.is_folder && entry.name == leaf },
         _ => false,
     }
-    failure_as_told(log, op, path, folder, if named { .Changed } else { .Missing })
 }

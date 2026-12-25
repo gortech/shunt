@@ -4,6 +4,8 @@ pub struct Server {
     files: Map<str, Vec<u8>> = Map.new()
     version: str = "v1"
     broken: Option<Failure> = .None
+    /// Answers "forbidden" when it is asked about a file that is missing.
+    hides_missing: bool = false
     missing_bytes: u64 = 0
     ignores_range: bool = false
     fetched_version: Option<str> = .None
@@ -22,7 +24,7 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
         Shared.with_mutex(server) { mut s =>
             s.asked += 1
             if s.broken is .Some(failure) { fail failure.clone() }
-            let .Some(bytes) = s.files.lookup(file.name) else { fail .Missing }
+            let .Some(bytes) = s.files.lookup(file.name) else { fail if s.hides_missing { Failure.Forbidden } else { Failure.Missing } }
             Described { size: bytes.len(), version: given(s.version) }
         }
     }

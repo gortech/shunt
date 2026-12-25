@@ -435,6 +435,38 @@ test "a walk never skips a folder that a remembered listing names" {
     }
 }
 
+test "a missing folder that the source calls forbidden is not skipped when a listing names it" {
+    for folder in [kept_listing(), recorded_listing()] {
+        let server = holding(["a", "b/c"])
+        defer Shared.release_mutex<Server>(move server)
+        Shared.with_mutex(server) { mut s => s.hides_missing = true }
+        provide { std.sys.MemFs } {
+            assert asked_in(folder, server, "list", "/data") == "a b/"
+            remove(server, "b/c")
+            for _ in 0..2 {
+                let got = asked_in(folder, server, "walk", "/data")
+                assert got.contains("/data/b") && got.contains("Changed")
+            }
+        }
+    }
+}
+
+test "a missing folder that the source calls forbidden is forbidden in a locked run too" {
+    let server = holding(["a"])
+    defer Shared.release_mutex<Server>(move server)
+    Shared.with_mutex(server) { mut s => s.hides_missing = true }
+    provide { std.sys.MemFs } {
+        let before = asked_in(recorded_listing(), server, "list", "/data/no")
+        assert before.contains("Permission denied") && before.contains("Forbidden")
+        let there = requests(server)
+        assert asked_in(locked_listing(), server, "list", "/data/no") == before
+        assert requests(server) == there
+        assert asked_in(kept_listing(), server, "list", "/data/no") == before
+        add_file(server, "no/x")
+        assert asked_in(kept_listing(), server, "list", "/data/no") == "x"
+    }
+}
+
 test "a folder is there as long as its listing is in use" {
     let server = holding(["b/c"])
     defer Shared.release_mutex<Server>(move server)
