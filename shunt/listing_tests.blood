@@ -187,25 +187,18 @@ test "a listing that fails never says that the folder is missing" {
     }
 }
 
-/// Fails to list the folder `b`, whose name its parent still gives.
-priv layer Source.Without(failure: Failure): Source needs { Source } {
-    fn describe(file: Place) -> Described fails { Failure } { Source.describe(file)? }
-    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } { Source.fetch(file, known, range)? }
-    fn list(folder: Place, enough: Option<u64>) -> Vec<Entry> fails { Failure } {
-        if folder.name == "b" { fail failure.clone() }
-        Source.list(folder, enough)?
-    }
+priv fn close(server: Shared<Mutex<Server>>, folder: str, failure: Failure) {
+    Shared.with_mutex(server) { mut s => s.closed.insert(folder.clone(), failure.clone()) }
 }
 
 test "a walk only skips a folder that is forbidden or gone" {
     for (failure, skipped) in [(Failure.Forbidden, true), (.Missing, true), (.Changed, false), (.Unreachable("odd"), false), (.BadReply("odd"), false), (.CannotList("odd"), false)] {
         let server = holding(["a", "b/c"])
         defer Shared.release_mutex<Server>(move server)
-        let log = Log.new()
-        defer Shared.release_mutex<Log>(move log)
-        let folders = Folders.new([with_listing()])?
-        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Source.Without(failure), Remote(folders, log) } {
-            assert (try walked("/data")).is_ok() == skipped
+        close(server, "b", failure)
+        provide { std.sys.MemFs } {
+            let got = asked_in(with_listing(), server, "walk", "/data")
+            assert if skipped { got == "/data/a /data/b/" } else { got.contains("/data/b") && got.contains("$failure") }
         }
     }
 }
@@ -227,5 +220,237 @@ test "a source without listings still gives its files" {
         assert kind_of(try std.sys.Fs.list("/data")) is .Some(.Other { .. })
         assert last(log) is .Some(Cause { why: .Source(.CannotList(_)), .. })
         assert kind_of(try std.sys.Fs.exists("/data/no")) is .Some(.Other { .. })
+    }
+}
+
+/// One answer of a program that uses `folder`, or the error and its cause.
+priv fn asked_in(folder: Folder, server: Shared<Mutex<Server>>, op: str, path: str) -> str needs { std.sys.Fs } {
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([folder.clone()]) catch { BadFolder { why, .. } => return why }
+    provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
+        match try asked(op, path) { .Ok(answer) => answer, .Err(e) => "${e.kind}: ${why(log)}" }
+    }
+}
+
+priv fn asked(op: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    match op {
+        "list" => names_in(path)?,
+        "walk" => walked(path)?,
+        "stat" => "${std.sys.Fs.stat(path)?}",
+        "exists" => "${std.sys.Fs.exists(path)?}",
+        _ => std.text.from_utf8_lossy(std.sys.Fs.read(path)?),
+    }
+}
+
+priv fn kept_listing() -> Folder {
+    Folder { keep: .Folder("/kept"), data: .Kept, ..with_listing() }
+}
+
+priv fn recorded_listing() -> Folder {
+    Folder { data: .Recording("/data.lock"), ..kept_listing() }
+}
+
+priv fn locked_listing() -> Folder {
+    Folder { data: .Locked("/data.lock"), ..kept_listing() }
+}
+
+priv fn add_file(server: Shared<Mutex<Server>>, name: str) {
+    Shared.with_mutex(server) { mut s => s.files.insert(name.clone(), std.bytes.of_str(name)) }
+}
+
+test "a kept listing stays as it was until the local folder is deleted" {
+    let server = holding(["a", "b/c"])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert asked_in(kept_listing(), server, "walk", "/data") == "/data/a /data/b/ /data/b/c"
+        let folder = asked_in(kept_listing(), server, "stat", "/data/b")
+        assert folder.contains("kind: dir")
+        add_file(server, "b/new")
+        let before = requests(server)
+        assert asked_in(kept_listing(), server, "walk", "/data") == "/data/a /data/b/ /data/b/c"
+        assert asked_in(kept_listing(), server, "stat", "/data/b") == folder
+        assert requests(server) == before
+        std.sys.Fs.remove_tree("/kept")?
+        assert asked_in(kept_listing(), server, "list", "/data/b") == "c new"
+    }
+}
+
+test "a listing kept in memory is asked for once" {
+    let server = holding(["b/c"])
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([Folder { keep: .Memory, ..kept_listing() }])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        for _ in 0..2 {
+            assert names_in("/data/b")? == "c"
+            assert std.sys.Fs.exists("/data/b/")?
+        }
+        assert lists(server) == ["b 0", "b 1"]
+    }
+}
+
+test "a locked run sees the recorded files, whatever was added since" {
+    let names: Vec<str> = []
+    for i in 0..100 { names.push("in/${i % 7}/$i.csv") }
+    let server = holding(names)
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        let before = asked_in(recorded_listing(), server, "walk", "/data")
+        assert before.split(" ").len() == 108
+        for name in names { assert asked_in(recorded_listing(), server, "read", "/data/$name") == name }
+        for name in ["in/0/new", "in/new/x", "new"] { add_file(server, name) }
+        break_with(server, .Some(.NoSource))
+        let asked = requests(server)
+        assert asked_in(locked_listing(), server, "walk", "/data") == before
+        for name in names { assert asked_in(locked_listing(), server, "read", "/data/$name") == name }
+        assert requests(server) == asked
+    }
+}
+
+test "a locked run answers every question about folders as the recorded run did" {
+    let server = holding(["a", "b/c", "b/d/e", "both", "both/x", "empty/", "\"odd\"\n#é/f"])
+    defer Shared.release_mutex<Server>(move server)
+    close(server, "b/d", .Forbidden)
+    let questions: Vec<(str, str)> = []
+    for path in ["/data/a", "/data/a/", "/data/b", "/data/b/", "/data/both", "/data/empty", "/data/no", "/data/no/", "/data/\"odd\"\n#é"] {
+        for op in ["list", "stat", "exists", "read"] { questions.push((op.clone(), path.clone())) }
+    }
+    questions.push(("walk", "/data/b"))
+    for (op, path) in questions {
+        provide { std.sys.MemFs } {
+            let before = asked_in(recorded_listing(), server, op, path)
+            let there = requests(server)
+            assert asked_in(locked_listing(), server, op, path) == before
+            assert requests(server) == there
+        }
+    }
+    provide { std.sys.MemFs } {
+        assert asked_in(recorded_listing(), server, "list", "/data/both") == "x"
+        assert asked_in(recorded_listing(), server, "read", "/data/both") == "both"
+        assert asked_in(locked_listing(), server, "list", "/data/both") == "x"
+        assert asked_in(locked_listing(), server, "stat", "/data/both").contains("kind: file")
+        assert asked_in(recorded_listing(), server, "walk", "/data/b") == "/data/b/c /data/b/d/"
+    }
+}
+
+test "a listed folder that is missing is remembered" {
+    let server = holding([])
+    defer Shared.release_mutex<Server>(move server)
+    answer_lists(server, .Err(.Missing))
+    provide { std.sys.MemFs } {
+        for (first, second) in [(kept_listing(), kept_listing()), (recorded_listing(), locked_listing())] {
+            let before = asked_in(first, server, "list", "/data")
+            assert before.contains("No such file")
+            let there = requests(server)
+            assert asked_in(second, server, "list", "/data") == before
+            assert requests(server) == there
+        }
+    }
+}
+
+test "a listing that is not in the lockfile is refused, and stops a walk" {
+    let server = holding(["a", "csv/x"])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert asked_in(recorded_listing(), server, "list", "/data") == "a csv/"
+        let there = requests(server)
+        for op in ["list", "walk"] {
+            let got = asked_in(locked_listing(), server, op, if op == "list" { "/data/csv" } else { "/data" })
+            assert got == "Input/output error: /data/csv Why.NotLocked"
+        }
+        assert asked_in(locked_listing(), server, "stat", "/data/csv").contains("NotLocked")
+        assert requests(server) == there
+    }
+}
+
+test "a recorded file that is gone is still listed, and has changed when it is read" {
+    let server = holding(["a", "b"])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        let _ = asked_in(recorded_listing(), server, "list", "/data")
+        assert asked_in(recorded_listing(), server, "read", "/data/a") == "a"
+        remove(server, "a")
+        std.sys.Fs.remove_tree("/kept")?
+        assert asked_in(locked_listing(), server, "list", "/data") == "a b"
+        assert asked_in(locked_listing(), server, "read", "/data/a").contains("Changed")
+    }
+}
+
+test "a folder that was looked for before the option was on stays missing until it is recorded again" {
+    let server = holding(["csv/x"])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert asked_in(Folder { listing: false, ..recorded_listing() }, server, "exists", "/data/csv") == "false"
+        for folder in [recorded_listing(), locked_listing()] {
+            assert asked_in(folder, server, "exists", "/data/csv") == "false"
+            assert asked_in(folder, server, "list", "/data/csv").contains("Missing")
+        }
+        std.sys.Fs.write("/data.lock", std.bytes.of_str("$LOCKFILE\n"))?
+        assert asked_in(recorded_listing(), server, "exists", "/data/csv") == "true"
+        assert asked_in(locked_listing(), server, "exists", "/data/csv") == "true"
+    }
+}
+
+test "a walk never skips a folder that a remembered listing names" {
+    // It is remembered as missing from before the option was on, or it went away after the listing.
+    for early in [true, false] {
+        let server = holding(["a", "in/csv/x"])
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.sys.MemFs } {
+            if early { assert asked_in(Folder { listing: false, ..kept_listing() }, server, "exists", "/data/in/csv") == "false" }
+            assert asked_in(kept_listing(), server, "list", "/data") == "a in/"
+            assert asked_in(kept_listing(), server, "list", "/data/in") == "csv/"
+            if !early { remove(server, "in/csv/x") }
+            for _ in 0..2 {
+                let got = asked_in(kept_listing(), server, "walk", "/data")
+                assert got.contains("/data/in/csv") && got.contains("Changed")
+            }
+        }
+    }
+}
+
+test "a folder that was seen and is gone when it is listed has changed" {
+    let server = holding(["b/c"])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert asked_in(kept_listing(), server, "exists", "/data/b") == "true"
+        remove(server, "b/c")
+        assert asked_in(kept_listing(), server, "list", "/data/b").contains("Changed")
+    }
+}
+
+test "only a recording remembers that a listing was forbidden" {
+    let server = holding(["b/c"])
+    defer Shared.release_mutex<Server>(move server)
+    close(server, "b", .Forbidden)
+    provide { std.sys.MemFs } {
+        for (folder, after) in [(kept_listing(), "c"), (recorded_listing(), "")] {
+            assert asked_in(folder, server, "list", "/data/b").contains("Forbidden")
+            close(server, "b", .Forbidden)
+            Shared.with_mutex(server) { mut s => s.closed = Map.new() }
+            let got = asked_in(folder, server, "list", "/data/b")
+            assert if after.is_empty() { got.contains("Forbidden") } else { got == after }
+            close(server, "b", .Forbidden)
+        }
+    }
+}
+
+test "of two recordings that list a folder first, the one that saves it decides" {
+    let server = holding(["a", "b/c"])
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    let folders = Folders.new([recorded_listing()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server) } {
+        assert list_folder(folders, log, state, "list", "/data")?.len() == 2
+        assert asked_in(recorded_listing(), server, "list", "/data/b") == "c"
+        add_file(server, "b/new")
+        assert kind_of(try list_folder(folders, log, state, "list", "/data/b")) is .Some(.Other { .. })
+        assert last(log) is .Some(Cause { why: .Source(.Changed), .. })
+        assert asked_in(recorded_listing(), server, "list", "/data/b") == "c"
     }
 }

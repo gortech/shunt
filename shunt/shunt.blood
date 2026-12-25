@@ -101,24 +101,36 @@ priv fn look(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<Stat
     let file = Place { source: folder.source.clone(), address: folder.address.clone(), name }
     match note_of(folder, log, state, op, path, file)? {
         .Some(.Missing) => fail source_failed(log, op, path, folder, .Missing),
-        .Some(.File { known, sha256 }) => return a_file(folders, log, op, path, inner, Found { folder: i, file, known, sha256, noted: true })?,
+        .Some(.File { known, sha256 }) => return a_file(folder, log, state, op, path, inner, Found { folder: i, file, known, sha256, noted: true })?,
+        .Some(_) => return .Folder(file),
         .None => if folder.data is .Locked(_) { fail refuse(log, op, path, folder.source, .NotLocked, std.os.EACCES) },
     }
     let known = Source.describe(file) catch {
         failure => {
             if counts_as_missing(folder, failure) {
-                if folder.listing && has_folder(folder, log, op, path, file)? { return .Folder(file) }
+                if folder.listing && has_folder(folder, log, op, path, file)? {
+                    note_down(folder, log, state, op, path, file, .Folder)?
+                    return .Folder(file)
+                }
                 note_down(folder, log, state, op, path, file, .Missing)?
             }
             fail source_failed(log, op, path, folder, failure)
         }
     }
-    a_file(folders, log, op, path, inner, Found { folder: i, file, known })?
+    a_file(folder, log, state, op, path, inner, Found { folder: i, file, known })?
 }
 
-priv fn a_file(folders: Folders, log: Shared<Mutex<Log>>, op: str, path: str, inner: bool, move found: Found) -> Looked fails { std.sys.IoError } {
-    if inner { fail refuse_path(folders, log, op, path, .NotSupported, std.os.ENOTDIR) }
+priv fn a_file(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, inner: bool, move found: Found) -> Looked needs { std.sys.Fs } fails { std.sys.IoError } {
+    if inner {
+        record_seen(folder, log, state, op, path, found)?
+        fail refuse(log, op, path, folder.source, .NotSupported, std.os.ENOTDIR)
+    }
     .File(found)
+}
+
+/// A locked run must be able to give every answer that needs no bytes, too.
+priv fn record_seen(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, found: Found) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if folder.data is .Recording(_) { note_down(folder, log, state, op, path, found.file, unhashed(found.known))? }
 }
 
 priv fn read_file(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<u8> needs { std.sys.Fs, Source } fails { std.sys.IoError } {
@@ -163,9 +175,7 @@ priv fn stat_path(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex
         .File(found) => found,
         .Folder(place) => return std.sys.Stat { kind: .Dir, ..stat_of(place, Described { size: 0, version: .None }) },
     }
-    let folder: view Folder = folders.list[found.folder]
-    // A locked run must be able to answer this too.
-    if folder.data is .Recording(_) { note_down(folder, log, state, op, path, found.file, unhashed(found.known))? }
+    record_seen(folders.list[found.folder], log, state, op, path, found)?
     stat_of(found.file, found.known)
 }
 

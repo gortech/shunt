@@ -12,6 +12,8 @@ pub struct Server {
     /// Answers for listings alone, instead of what `files` gives. A name in `files` that ends in `/`
     /// is an empty folder.
     listing: Option<Result<Vec<Entry>, Failure>> = .None
+    /// Folders that cannot be listed, by name.
+    closed: Map<str, Failure> = Map.new()
     lists: Vec<str> = []
 }
 
@@ -40,6 +42,7 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
         Shared.with_mutex(server) { mut s =>
             s.lists.push("${folder.name} ${enough ?? 0}")
             if s.broken is .Some(failure) { fail failure.clone() }
+            if s.closed.lookup(folder.name) is .Some(failure) { fail failure }
             match s.listing {
                 .Some(.Ok(entries)) => entries.clone(),
                 .Some(.Err(failure)) => fail failure.clone(),

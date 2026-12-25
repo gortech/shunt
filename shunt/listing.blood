@@ -9,18 +9,41 @@ priv fn list_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mut
     }
     let folder: view Folder = folders.list[i]
     let place = Place { source: folder.source.clone(), address: folder.address.clone(), name }
+    match note_of(folder, log, state, op, path, inside(place))? {
+        .Some(.Listing(entries)) => return dir_entries(move entries),
+        .Some(.Forbidden) => fail listing_failed(log, op, path, folder, .Forbidden),
+        .Some(_) => fail listing_failed(log, op, path, folder, .Missing),
+        .None => (),
+    }
+    match note_of(folder, log, state, op, path, place)? {
+        .Some(.Missing) => fail no_folder(folder, log, state, op, path, place)?,
+        .Some(.File { .. }) if folder.data is .Locked(_) => fail refuse(log, op, path, folder.source, .NotSupported, std.os.ENOTDIR),
+        // "Permission denied", which a file gives here, would let a walk skip the folder.
+        _ => if folder.data is .Locked(_) { fail refuse(log, op, path, folder.source, .NotLocked, std.os.EIO) },
+    }
     let entries = Source.list(place, .None) catch {
         failure => {
-            if !(failure is .Missing) || place.name.is_empty() { fail listing_failed(log, op, path, folder, failure) }
-            match look(folders, log, state, op, path)? {
-                .File(_) => fail refuse_path(folders, log, op, path, .NotSupported, std.os.ENOTDIR),
-                // It was missing a moment ago.
-                .Folder(_) => fail listing_failed(log, op, path, folder, .Changed),
+            if failure is .Forbidden && folder.data is .Recording(_) { note_down(folder, log, state, op, path, inside(place), .Forbidden)? }
+            if !(failure is .Missing) { fail listing_failed(log, op, path, folder, failure) }
+            if place.name.is_empty() {
+                note_down(folder, log, state, op, path, inside(place), .Missing)?
+                fail listing_failed(log, op, path, folder, .Missing)
             }
+            let there = stat_path(folders, log, state, op, path) catch {
+                e => if e.kind is .NotFound { fail no_folder(folder, log, state, op, path, place)? } else { fail e }
+            }
+            // A folder that is there after all was missing a moment ago.
+            if there.kind is .Dir { fail listing_failed(log, op, path, folder, .Changed) }
+            fail refuse(log, op, path, folder.source, .NotSupported, std.os.ENOTDIR)
         }
     }
     entries.sort_by { a, b => a.name.cmp(b.name) }
     if cannot_hold(entries) is .Some(why) { fail listing_failed(log, op, path, folder, .CannotList(why)) }
+    note_down(folder, log, state, op, path, inside(place), .Listing(entries.clone()))?
+    dir_entries(move entries)
+}
+
+priv fn dir_entries(move entries: Vec<Entry>) -> Vec<std.sys.DirEntry> {
     let out: Vec<std.sys.DirEntry> = Vec.with_capacity(entries.len())
     for Entry { name, is_folder } in move entries { out.push(std.sys.DirEntry { name, kind: if is_folder { .Dir } else { .File } }) }
     out
@@ -44,4 +67,16 @@ priv fn has_folder(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, 
     try { let _ = Source.list(place, .Some(1))?; true } catch {
         failure => if failure is .Missing { false } else { fail listing_failed(log, op, path, folder, failure) }
     }
+}
+
+/// The error for a folder that is missing. When the listing in use still names it, it has changed: a
+/// walk would skip it as "not found", and its files with it.
+priv fn no_folder(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, place: Place) -> std.sys.IoError needs { std.sys.Fs } fails { std.sys.IoError } {
+    let above = std.path.parent(place.name) ?? ""
+    let leaf = std.text.strip_prefix(place.name, "$above/") ?? place.name.clone()
+    let named = match note_of(folder, log, state, op, path, inside(Place { name: above, ..place.clone() }))? {
+        .Some(.Listing(entries)) => entries.any { entry => entry.is_folder && entry.name == leaf },
+        _ => false,
+    }
+    listing_failed(log, op, path, folder, if named { .Changed } else { .Missing })
 }
