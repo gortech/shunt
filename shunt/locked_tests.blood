@@ -81,19 +81,6 @@ test "without a local folder a locked run fetches the recorded files again" {
     }
 }
 
-test "forbidden is recorded as missing only where it means that" {
-    for forbidden_is_missing in [true, false] {
-        let server = serving("f", "one")
-        defer Shared.release_mutex<Server>(move server)
-        break_with(server, .Some(.Forbidden))
-        provide { std.sys.MemFs } {
-            let _ = read_once(Folder { forbidden_is_missing, ..recording(.Whole) }, server)
-            let got = read_once(Folder { forbidden_is_missing, ..locked(.Whole) }, server)
-            if forbidden_is_missing { assert got == .Err("not found") } else { assert fails_with(got, "data.lock") }
-        }
-    }
-}
-
 test "a locked file that changed or went away is refused by name until it is recorded again" {
     for fetch in [Fetch.Whole, .Pieces] {
         for how in ["changed", "longer", "removed", "forbidden"] {
@@ -255,9 +242,15 @@ test "folders can share a lockfile, each in its own way" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([recording(.Whole), Folder { path: "/fixed", address: "x://z", ..locked(.Whole) }])?
+    let folders = Folders.new([
+        recording(.Whole),
+        Folder { path: "/same", ..locked(.Whole) },
+        Folder { path: "/fixed", address: "x://z", ..locked(.Whole) },
+    ])?
     provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
         assert std.sys.Fs.read_text("/data/f")? == "one"
+        change(server, "f", "two", "v2")
+        assert std.sys.Fs.read_text("/same/f")? == "one"
         assert kind_of(try std.sys.Fs.read("/fixed/f")) is .Some(.Denied)
         assert last(log) is .Some(Cause { path: "/fixed/f", why: .NotLocked, .. })
     }

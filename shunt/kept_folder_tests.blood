@@ -16,11 +16,15 @@ priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, 
     }
 }
 
-priv fn saves_whole(data: Data) -> bool needs { std.sys.Fs } {
+/// With `changed`, the source no longer has the bytes that an earlier run may have kept.
+priv fn saves_whole(data: Data, changed: bool = false) -> bool needs { std.sys.Fs } {
     let text = pattern(3_000)
     let server = serving("f", text)
     defer Shared.release_mutex<Server>(move server)
-    read_once(Folder { data: data.clone(), ..stored_in("/kept") }, server) == .Ok(text.clone())
+    let newer = "x".repeat(3_000)
+    if changed { change(server, "f", newer, "v2") }
+    let got = read_once(Folder { data: data.clone(), ..stored_in("/kept") }, server)
+    got == .Ok(text.clone()) || (changed && got == .Ok(newer.clone()))
 }
 
 priv layer Saving(data: Data): std.sim.CutSweepTarget needs { std.sys.Fs } {
@@ -28,7 +32,7 @@ priv layer Saving(data: Data): std.sim.CutSweepTarget needs { std.sys.Fs } {
     fn run() fails { std.sys.IoError } {
         if !saves_whole(data) { fail std.sys.io(.TimedOut, "/kept") }
     }
-    fn verify() -> bool fails { std.sys.IoError } { saves_whole(data) }
+    fn verify() -> bool fails { std.sys.IoError } { saves_whole(data, true) }
 }
 
 test "a power loss while saving never leaves an entry that reads wrong" {
@@ -42,7 +46,7 @@ test "a power loss while saving never leaves an entry that reads wrong" {
             provide { std.sim.SimDisk, std.sys.SimFs } {
                 assert saves_whole(data)
                 std.sim.Disk.crash(seed)
-                assert saves_whole(data)
+                assert saves_whole(data, true)
             }
         }
     }

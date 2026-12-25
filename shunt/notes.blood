@@ -1,6 +1,5 @@
 namespace shunt
 
-/// What is fixed about a file in a folder that does not follow the newest version.
 @derive(Eq)
 priv enum Note {
     Missing
@@ -48,7 +47,6 @@ priv fn remember(folder: Folder, state: Shared<Mutex<State>>, file: Place, note:
     Shared.with_mutex(state) { mut s => s.notes.insert(key.clone(), note.clone()) }
 }
 
-/// Whether `first` already says all that `note` says.
 priv fn covers(first: Note, note: Note) -> bool {
     first == note || completes(note, first)
 }
@@ -106,7 +104,7 @@ priv fn from_line(text: str) -> Option<(Place, Note)> {
 }
 
 priv fn is_sha256(text: str) -> bool {
-    text.len() == 64 && std.bytes.of_str(text).all({ b => std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') })
+    text.len() == 64 && std.enc.is_lower_hex(text)
 }
 
 /// Notes are entries of the local folder too. A file's own entries never have this name, because
@@ -119,7 +117,6 @@ priv fn store_note(dir: str, file: Place, note: Note) needs { std.sys.Fs } fails
     store(dir, note_entry(file), std.bytes.of_str(to_line(file, note)))?
 }
 
-/// A damaged note is no note.
 priv fn read_note(dir: str, file: Place) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read(entry_path(dir, note_entry(file))) catch { e => if e.kind is .NotFound { return .None } else { fail e } }
     let text = std.text.from_utf8(bytes) catch { _ => return .None }

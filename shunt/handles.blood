@@ -11,7 +11,6 @@ priv struct Opened {
     path: str
     file: Place
     known: Described
-    /// The fingerprint of a whole file that is read as its note says.
     sha256: Option<str> = .None
     key: str
     at: u64 = 0
@@ -71,7 +70,7 @@ priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
         } catch { failure => fail source_failed(log, op, opened.path, folder, failure) }
     }
     fix_bytes(mut opened, sha256_of(bytes))
-    if known.size > 0 { keep(state, keep_dir(folder, opened), piece_key(opened, known.size, 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
+    if known.size > 0 { keep(state, keep_dir(folder, opened), piece_key(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
     note_down(folder, log, state, op, opened.path, opened.file, .File { known, sha256: opened.sha256.clone() })?
 }
 

@@ -111,19 +111,6 @@ test "a whole file without a version is fetched once" {
     }
 }
 
-test "pieces still need a version" {
-    let server = serving("f", "one")
-    defer Shared.release_mutex<Server>(move server)
-    change(server, "f", "one", "")
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([kept_first(.Pieces)])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
-        assert kind_of(try std.sys.Fs.read("/data/f")) is .Some(_)
-        assert last(log) is .Some(Cause { why: .NoVersion, .. })
-    }
-}
-
 test "the rest of a file that is no longer there has changed, and the kept part still reads" {
     for how in ["replaced", "removed", "forbidden"] {
         let text = pattern(200_000)

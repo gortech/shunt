@@ -27,7 +27,6 @@ priv fn piece_key(opened: Opened, size: u64, index: u64) -> str {
     "${opened.key}$size $index"
 }
 
-/// Whether the bytes can be told apart from those of another open or another run.
 priv fn reusable(opened: Opened) -> bool {
     opened.known.version is .Some(_) || opened.sha256 is .Some(_)
 }

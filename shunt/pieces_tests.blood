@@ -69,16 +69,18 @@ test "a file changed while open fails, and a new open reads the new one" {
 }
 
 test "reading in pieces needs a version" {
-    let server = serving("f", "abc")
-    defer Shared.release_mutex<Server>(move server)
-    change(server, "f", "abc", "")
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
-        assert open_kind("/data/f", .Read) is .Some(.Other { .. })
-        assert last(log) is .Some(Cause { why: .NoVersion, .. })
-        assert fetches(server).is_empty()
+    for data in [Data.Newest, .Kept] {
+        let server = serving("f", "abc")
+        defer Shared.release_mutex<Server>(move server)
+        change(server, "f", "abc", "")
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([Folder { data: data.clone(), ..in_pieces() }])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+            assert open_kind("/data/f", .Read) is .Some(.Other { .. })
+            assert last(log) is .Some(Cause { why: .NoVersion, .. })
+            assert fetches(server).is_empty()
+        }
     }
 }
 

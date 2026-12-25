@@ -5,7 +5,6 @@ const LOCKFILE: str = "{\"shunt_lockfile\":1}"
 
 priv enum LockfileError {
     Unusable(str)
-    /// The lockfile says something else about the file.
     Differs
 }
 
