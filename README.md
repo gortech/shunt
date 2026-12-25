@@ -1,28 +1,18 @@
 # shunt
 
-shunt lets Blood code that reads local files read remote files, unchanged. You list remote folders and the
-local paths they appear under, and any library that reads through `std.sys.Fs` can open them.
+[![Tests](https://github.com/gortech/shunt/actions/workflows/tests.yml/badge.svg)](https://github.com/gortech/shunt/actions/workflows/tests.yml)
 
-It is read-only and needs Blood 0.0.23.
+shunt lets [Blood](https://github.com/anomalyco/blood) code that reads local files read remote files, unchanged.
 
-## Setup
-
-`shunt` is the core. `shunt.https` reads public web addresses and public S3 buckets.
+This function knows nothing about remote files. It could be in any library:
 
 ```blood
-deps: [
-    Dep { name: "shunt", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt" }, caps: [.Fs] }
-    Dep { name: "shunt.https", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-    Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-]
-grants: [
-    Grant { via: ["http", "schedule"], caps: [.Clock] }
-    Grant { via: ["http", "tls"], caps: [.Fs] }
-    Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
-]
+fn first_line(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?.split("\n")[0].clone()
+}
 ```
 
-With your own source instead of `shunt.https`, you need only the first line and no grants.
+List a remote folder and the local path it appears under, and the same function reads from the web:
 
 ```blood
 let log = shunt.Log.new()
@@ -32,13 +22,36 @@ let folders = shunt.Folders.new([
 ])?
 provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
     provide { shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
-        let countries = std.sys.Fs.read_text("/data/ghcnd-countries.txt")?
+        let line = first_line("/data/ghcnd-countries.txt")?
     }
 }
 ```
 
-[examples/read](examples/read/main.blood) is a complete program. When something fails, `log.last` says which
+[examples/read](examples/read/main.blood) is the complete program. When something fails, `log.last` says which
 operation, path and source, and why.
+
+shunt is read-only. It is at an early stage, so its API can change from one version to the next.
+
+## Setup
+
+You need [Blood 0.0.23](https://github.com/anomalyco/blood#get-started). Add this to your `package.blood`, then run
+`blood pkg lock`:
+
+```blood
+deps: [
+    Dep { name: "shunt", source: .Git { url: "https://github.com/gortech/shunt", tag: "v0.1.0", path: "shunt" }, caps: [.Fs] }
+    Dep { name: "shunt.https", source: .Git { url: "https://github.com/gortech/shunt", tag: "v0.1.0", path: "shunt/https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+]
+grants: [
+    Grant { via: ["http", "schedule"], caps: [.Clock] }
+    Grant { via: ["http", "tls"], caps: [.Fs] }
+    Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+]
+```
+
+`shunt` is the core. `shunt.https` reads public web addresses and public S3 buckets. With your own source instead of
+`shunt.https`, you need only the first line and no grants.
 
 ## Folder options
 
@@ -139,9 +152,12 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 ## Development
 
 ```
+blood pkg fetch                    # once, to download the packages
 blood test --skip-tag live         # no internet needed
 blood test acceptance --tag live
 ```
+
+This project does not accept outside contributions.
 
 ## License
 
