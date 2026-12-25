@@ -61,8 +61,8 @@ priv fn https_url(file: shunt.Place) -> str fails { shunt.Failure } {
 }
 
 /// The listed folder's address, without a `/` at the end.
-priv fn https_address(file: shunt.Place) -> str fails { shunt.Failure } {
-    let address = file.address
+priv fn https_address(place: shunt.Place) -> str fails { shunt.Failure } {
+    let address = place.address
     let web = address.starts_with("http://") || address.starts_with("https://")
     // With nothing after "://", the file's name would become the host.
     if !web || address.ends_with("://") || address.contains("?") || address.contains("#") {

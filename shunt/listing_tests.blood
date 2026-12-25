@@ -446,7 +446,6 @@ test "only a recording remembers that a listing was forbidden" {
     provide { std.sys.MemFs } {
         for (folder, after) in [(kept_listing(), "c"), (recorded_listing(), "")] {
             assert asked_in(folder, server, "list", "/data/b").contains("Forbidden")
-            close(server, "b", .Forbidden)
             Shared.with_mutex(server) { mut s => s.closed = Map.new() }
             let got = asked_in(folder, server, "list", "/data/b")
             assert if after.is_empty() { got.contains("Forbidden") } else { got == after }

@@ -94,8 +94,8 @@ priv fn answer(mut site: Site, head: str) -> Vec<u8> {
     reply(status, headers, body, site.fault == .Cut)
 }
 
-/// Answers as a public bucket does, with two names at a time so that every folder needs more than one
-/// reply.
+/// Answers as a public bucket does, but with two names at a time, so that listings need several
+/// replies.
 priv fn listing(site: Site, query: str) -> Vec<u8> {
     let start = std.url.query_param(query, "prefix") ?? ""
     let found: Set<str> = Set.new()

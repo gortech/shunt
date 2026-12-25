@@ -65,7 +65,6 @@ priv fn https_ask(url: str) -> str needs { http.Client } fails { shunt.Failure }
 priv struct Page {
     /// Those of folders end in `/`.
     names: Vec<str>
-    /// The token that asks for what follows.
     next: Option<str>
 }
 
@@ -92,7 +91,6 @@ priv fn https_page(text: str) -> Page fails { shunt.Failure } {
     Page { names, next }
 }
 
-/// The contents of every `tag` in `text`.
 priv fn between(text: str, tag: str) -> Vec<str> {
     let out: Vec<str> = []
     let parts = text.split("<$tag>")

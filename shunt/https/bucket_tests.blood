@@ -80,7 +80,7 @@ test "an address without a bucket sends nothing" {
 test "names come back as the bucket has them, without the folder they are in" {
     let odd = "a b+c&#%é"
     let encoded = "a+b%2Bc%26%23%25%C3%A9"
-    let (got, sent) = listed([page(["in/$encoded/", "in/$encoded/$encoded", "in/$encoded/$encoded/", "self:in/$encoded/"][1..].to_vec(), "")], folder_at("https://b.test/in", odd), .None)
+    let (got, sent) = listed([page(["in/$encoded/$encoded", "in/$encoded/$encoded/", "self:in/$encoded/"], "")], folder_at("https://b.test/in", odd), .None)
     assert got == "$odd $odd/"
     assert sent == ["https://b.test/${QUERY}in%2Fa%20b%2Bc%26%23%25%C3%A9%2F"]
 }

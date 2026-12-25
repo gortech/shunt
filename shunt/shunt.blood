@@ -88,8 +88,7 @@ priv enum Looked {
     Folder(Place)
 }
 
-/// What `path` is. Every operation asks here, so that all of them agree. A name that is both a file
-/// and a folder at the source is the file.
+/// A name that is both a file and a folder at the source counts as the file.
 priv fn look(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Looked needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let (i, name, inner) = match find(folders, path) {
         .File { folder, name } => (folder, name.clone(), false),

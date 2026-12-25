@@ -54,12 +54,12 @@ priv fn counts_as_missing(folder: Folder, failure: Failure) -> bool {
 
 priv fn source_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Failure) -> std.sys.IoError {
     if counts_as_missing(folder, failure) { return refuse(log, op, path, folder.source, .Source(failure), std.os.ENOENT) }
-    listing_failed(log, op, path, folder, failure)
+    failure_as_told(log, op, path, folder, failure)
 }
 
 /// A folder walk skips what is "not found" or "permission denied". Every other failure must stop it,
 /// and a forbidden listing never says that the folder is missing.
-priv fn listing_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Failure) -> std.sys.IoError {
+priv fn failure_as_told(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Failure) -> std.sys.IoError {
     let code = match failure {
         .Missing => std.os.ENOENT,
         .Forbidden => std.os.EACCES,

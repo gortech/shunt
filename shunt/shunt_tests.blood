@@ -54,19 +54,17 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
 
 priv fn entries_in(files: Map<str, Vec<u8>>, folder: str) -> Vec<Entry> fails { Failure } {
     let start = if folder.is_empty() { "" } else { "$folder/" }
-    let found: Map<str, bool> = Map.new()
+    let found: Set<(str, bool)> = Set.new()
     let there = folder.is_empty()
     for path in files.keys() {
         if !path.starts_with(start) { continue }
         there = true
         let rest = path[start.len()..].clone()
         let parts = rest.split("/")
-        if !parts[0].is_empty() { found.insert("${parts[0]} ${parts.len() > 1}", parts.len() > 1) }
+        if !parts[0].is_empty() { let _ = found.insert((parts[0].clone(), parts.len() > 1)) }
     }
     if !there { fail .Missing }
-    let out: Vec<Entry> = []
-    for (key, is_folder) in found.entries() { out.push(Entry { name: key.split(" ${is_folder}")[0].clone(), is_folder }) }
-    out
+    found.items().map { found => Entry { name: found.0.clone(), is_folder: found.1 } }
 }
 
 priv fn given(version: str) -> Option<str> {

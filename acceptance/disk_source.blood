@@ -6,7 +6,6 @@ pub layer Disk(name: str): shunt.Source needs { std.sys.Fs, shunt.Source } {
     fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
         if file.source != name { return shunt.Source.describe(file)? }
         let (stat, _) = read_part("${file.address}/${file.name}", shunt.Range { from: 0, len: 0 }) catch { e => fail disk_failure(e) }
-        // It only looks for a folder where there is no file.
         if stat.kind is .Dir { fail .Missing }
         shunt.Described { size: stat.len, version: .Some(version_of(stat)) }
     }
