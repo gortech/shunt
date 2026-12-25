@@ -14,6 +14,7 @@ pub struct Place {
 ///
 /// `version` must change whenever the file's bytes change. A source that cannot promise that
 /// answers `.None`: the file is then fetched again at every open, and never in pieces.
+@derive(Eq)
 pub struct Described {
     pub size: u64
     pub version: Option<str>

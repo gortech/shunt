@@ -1,0 +1,46 @@
+namespace shunt
+
+/// What is fixed about a file in a folder that does not follow the newest version.
+@derive(Eq)
+priv enum Note {
+    Missing
+    /// `sha256` is there once the whole file has been read.
+    File { known: Described, sha256: Option<str> }
+}
+
+/// Folders that keep their files in different places have separate notes.
+priv fn note_key(folder: Folder, file: Place) -> str {
+    let place = match folder.keep {
+        .Memory => "",
+        .Folder(dir) => dir.clone(),
+    }
+    joined([place, file.source.clone(), file.address.clone(), file.name.clone()])
+}
+
+priv fn find_note(folder: Folder, state: Shared<Mutex<State>>, file: Place) -> Option<Note> {
+    if folder.data is .Newest { return .None }
+    let key = note_key(folder, file)
+    Shared.with_mutex(state) { mut s => s.notes.lookup(key) }
+}
+
+/// The first note stays, so that a path keeps giving the same answers.
+priv fn remember(folder: Folder, state: Shared<Mutex<State>>, file: Place, note: Note) {
+    if folder.data is .Newest { return }
+    let key = note_key(folder, file)
+    Shared.with_mutex(state) { mut s =>
+        let old = s.notes.lookup(key)
+        if old is .None || (old is .Some(first) && completes(first, note)) { s.notes.insert(key.clone(), note.clone()) }
+    }
+}
+
+/// Whether `note` says the same as `first` and adds the fingerprint it lacks.
+priv fn completes(first: Note, note: Note) -> bool {
+    match (first, note) {
+        (.File { known: a, sha256: .None }, .File { known: b, sha256: .Some(_) }) => a == b,
+        _ => false,
+    }
+}
+
+priv fn sha256_of(bytes: Vec<u8>) -> str {
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}

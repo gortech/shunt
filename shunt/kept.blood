@@ -1,13 +1,21 @@
 namespace shunt
 
-/// Names one version of one file. Each part carries its length, so two different files never
-/// share a name. The size is a part too, in case a source changes a file and not its version.
-priv fn file_key(file: Place, known: Described) -> str {
+/// Each part carries its length, so two different lists never give the same text.
+priv fn joined(parts: Vec<str>) -> str {
     let key = ""
-    for part in [file.source.clone(), file.address.clone(), file.name.clone(), (known.version ?? "").clone(), "${known.size}"] {
-        key.push("${part.len()}:$part ")
-    }
+    for part in parts { key.push("${part.len()}:$part ") }
     key
+}
+
+/// Names one version of one file. The size is a part too, in case a source changes a file and not
+/// its version.
+priv fn file_key(file: Place, known: Described) -> str {
+    joined([file.source.clone(), file.address.clone(), file.name.clone(), (known.version ?? "").clone(), "${known.size}"])
+}
+
+/// Names a whole file by its bytes, for folders that must find exactly those again.
+priv fn bytes_key(file: Place, size: u64, sha256: str) -> str {
+    joined([file.source.clone(), file.address.clone(), file.name.clone(), "sha256", sha256.clone(), "$size"])
 }
 
 /// Names one piece. The size is part of the name, so pieces cut differently are never mixed up.
@@ -15,11 +23,15 @@ priv fn piece_key(opened: Opened, size: u64, index: u64) -> str {
     "${opened.key}$size $index"
 }
 
-/// The local folder that keeps the file's bytes. Without a version they cannot be told apart from
-/// those of another run, so they stay in memory.
-priv fn keep_dir(folder: Folder, known: Described) -> Option<str> {
+/// Whether the bytes can be told apart from those of another open or another run.
+priv fn reusable(opened: Opened) -> bool {
+    opened.known.version is .Some(_) || opened.sha256 is .Some(_)
+}
+
+/// The local folder that keeps the file's bytes, if they can be used again.
+priv fn keep_dir(folder: Folder, opened: Opened) -> Option<str> {
     match folder.keep {
-        .Folder(dir) if known.version is .Some(_) => .Some(dir.clone()),
+        .Folder(dir) if reusable(opened) => .Some(dir.clone()),
         _ => .None,
     }
 }

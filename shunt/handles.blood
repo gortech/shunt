@@ -11,6 +11,8 @@ priv struct Opened {
     path: str
     file: Place
     known: Described
+    /// The fingerprint of a whole file that is read as its note says.
+    sha256: Option<str> = .None
     key: str
     at: u64 = 0
 }
@@ -20,6 +22,7 @@ priv struct State {
     next_fd: i32 = FIRST_FD
     opens: u64 = 0
     kept: Map<str, Vec<u8>> = Map.new()
+    notes: Map<str, Note> = Map.new()
 }
 
 priv fn new_state() -> Shared<Mutex<State>> {
@@ -33,22 +36,51 @@ priv fn piece_size(fetch: Fetch, known: Described) -> u64 {
     }
 }
 
-priv fn begin(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Opened needs { Source } fails { std.sys.IoError } {
-    let (i, file, known) = describe(folders, log, op, path)?
-    let folder: view Folder = folders.list[i]
-    let key = match known.version {
-        .Some(_) => file_key(file, known),
-        .None => {
-            if folder.fetch is .Pieces { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
-            Shared.with_mutex(state) { mut s => { s.opens += 1; "open ${s.opens} " } }
-        },
+priv fn begin(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Opened needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    let found = describe(folders, log, state, op, path)?
+    let folder: view Folder = folders.list[found.folder]
+    if folder.fetch is .Pieces && found.known.version is .None { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
+    let opened = Opened { folder: found.folder, path: path.clone(), file: found.file, known: found.known, key: "" }
+    if folder.fetch is .Whole && !(folder.data is .Newest) {
+        match found.sha256 {
+            .Some(sha256) => fix_bytes(mut opened, sha256),
+            .None => read_first(folder, log, state, op, mut opened, found.noted)?,
+        }
+        return opened
     }
-    Opened { folder: i, path: path.clone(), file, known, key }
+    // Nothing of an empty file is ever fetched, so there is no better moment to note it.
+    if opened.known.size == 0 { remember(folder, state, opened.file, .File { known: opened.known.clone(), sha256: .None }) }
+    opened.key = match opened.known.version {
+        .Some(_) => file_key(opened.file, opened.known),
+        .None => Shared.with_mutex(state) { mut s => { s.opens += 1; "open ${s.opens} " } },
+    }
+    opened
 }
 
-/// Without a version nobody can use the bytes again, so they go with the open file.
+/// Fetches a whole file whose fingerprint is not known yet, keeps it and notes it. The bytes are
+/// kept first: a note without them could name a version that nobody has any more.
+priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, noted: bool) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    let known = opened.known.clone()
+    let bytes: Vec<u8> = if known.size == 0 { [] } else {
+        try {
+            if noted { fetch_noted(folder, opened.file, known, .None)? } else { fetch_checked(opened.file, known, .None, known.size)? }
+        } catch { failure => fail source_failed(log, op, opened.path, folder, failure) }
+    }
+    fix_bytes(mut opened, sha256_of(bytes))
+    let dir = keep_dir(folder, opened)
+    if known.size > 0 { keep(state, dir, piece_key(opened, known.size, 0), move bytes) catch { e => fail keep_failed(log, op, opened, dir, e) } }
+    remember(folder, state, opened.file, .File { known, sha256: opened.sha256.clone() })
+}
+
+/// From here on, only exactly these bytes are the file.
+priv fn fix_bytes(mut opened: Opened, sha256: str) {
+    opened.key = bytes_key(opened.file, opened.known.size, sha256)
+    opened.sha256 = .Some(sha256.clone())
+}
+
+/// Bytes that nobody can use again go with the open file.
 priv fn finish(state: Shared<Mutex<State>>, opened: Opened) {
-    if opened.known.version is .None {
+    if !reusable(opened) {
         // Only a whole file can be open without a version.
         Shared.with_mutex(state) { mut s => { let _ = s.kept.remove(piece_key(opened, piece_size(.Whole, opened.known), 0)) } }
     }
@@ -83,17 +115,55 @@ priv fn read_range(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mute
 priv fn copy_piece(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, index: u64, from: u64, n: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let piece = piece_size(folder.fetch, opened.known)
     let key = piece_key(opened, piece, index)
-    let dir = keep_dir(folder, opened.known)
+    let dir = keep_dir(folder, opened)
     let start = index * piece
     let want = std.num.min(piece, opened.known.size - start)
     let kept = copy_kept(state, dir, key, want, from, n, mut into) catch { e => fail keep_failed(log, op, opened, dir, e) }
-    if kept { return }
-    let range: Option<Range> = if folder.fetch is .Pieces { .Some(Range { from: start, len: want }) } else { .None }
-    let bytes = fetch_checked(opened.file, opened.known, range, want) catch {
-        failure => fail source_failed(log, op, opened.path, folder, failure)
+    if !kept {
+        let range: Option<Range> = if folder.fetch is .Pieces { .Some(Range { from: start, len: want }) } else { .None }
+        let bytes = fetch_for(folder, opened, range, want) catch {
+            failure => fail source_failed(log, op, opened.path, folder, failure)
+        }
+        into.push_bytes(bytes.view_of()[from..from + n])
+        keep(state, dir, key, move bytes) catch { e => fail keep_failed(log, op, opened, dir, e) }
     }
-    into.push_bytes(bytes.view_of()[from..from + n])
-    keep(state, dir, key, move bytes) catch { e => fail keep_failed(log, op, opened, dir, e) }
+    if folder.fetch is .Pieces { remember(folder, state, opened.file, .File { known: opened.known.clone(), sha256: .None }) }
+}
+
+priv fn fetch_for(folder: Folder, opened: Opened, range: Option<Range>, want: u64) -> Vec<u8> needs { Source } fails { Failure } {
+    if folder.data is .Newest { return fetch_checked(opened.file, opened.known, range, want)? }
+    if opened.sha256 is .Some(_) { return fetch_noted(folder, opened.file, opened.known, opened.sha256)? }
+    fetch_checked(opened.file, opened.known, range, want) catch { failure => fail gone(folder, failure) }
+}
+
+/// Fetches a whole file that has a note. When the noted version is gone, the current one will do
+/// if the fingerprint shows that its bytes are the same.
+priv fn fetch_noted(folder: Folder, file: Place, known: Described, sha256: Option<str>) -> Vec<u8> needs { Source } fails { Failure } {
+    if known.version is .None { return fetch_current(folder, file, known, sha256)? }
+    let bytes = fetch_checked(file, known, .None, known.size) catch {
+        failure => {
+            if failure is .Changed && sha256 is .Some(_) { return fetch_current(folder, file, known, sha256)? }
+            fail gone(folder, failure)
+        }
+    }
+    expected(move bytes, sha256)?
+}
+
+priv fn fetch_current(folder: Folder, file: Place, known: Described, sha256: Option<str>) -> Vec<u8> needs { Source } fails { Failure } {
+    let now = Source.describe(file) catch { failure => fail gone(folder, failure) }
+    if now.size != known.size { fail .Changed }
+    let bytes = fetch_checked(file, now, .None, now.size) catch { failure => fail gone(folder, failure) }
+    expected(move bytes, sha256)?
+}
+
+priv fn expected(move bytes: Vec<u8>, sha256: Option<str>) -> Vec<u8> fails { Failure } {
+    if sha256 is .Some(noted) && sha256_of(bytes) != noted { fail .Changed }
+    bytes
+}
+
+/// A file that was there before and is missing now has changed.
+priv fn gone(folder: Folder, move failure: Failure) -> Failure {
+    if counts_as_missing(folder, failure) { .Changed } else { failure }
 }
 
 /// The folder's own error is never passed on: a "not found" from it would read as a missing file.

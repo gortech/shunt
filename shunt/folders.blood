@@ -17,6 +17,15 @@ pub enum Keep {
     Folder(str)
 }
 
+/// Which version of a folder's files is read.
+@derive(Eq)
+pub enum Data {
+    /// The newest one. The source is asked at every open.
+    Newest
+    /// The one that was read first, for as long as its copy is kept.
+    Kept
+}
+
 /// A remote folder and the local path it appears under.
 pub struct Folder {
     /// The absolute local path the files appear under.
@@ -26,6 +35,7 @@ pub struct Folder {
     pub address: str
     pub fetch: Fetch = .Whole
     pub keep: Keep = .Memory
+    pub data: Data = .Newest
     /// Report a "forbidden" answer as "not found". Some servers answer that for missing files.
     pub forbidden_is_missing: bool = false
 }
