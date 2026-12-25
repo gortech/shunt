@@ -199,6 +199,61 @@ priv fn offline(folder: Folder) -> str needs { std.sys.Fs } {
     }
 }
 
+/// Just after the first download, the file changes and another thread reads it.
+priv layer Source.Behind(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, Source } {
+    fn describe(file: Place) -> Described fails { Failure } { Source.describe(file)? }
+    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } {
+        let fetched = Source.fetch(file, known, range)?
+        change(server, "f", "newer", "v2")
+        let _ = read_file(folders, log, state, "read", "/data/f") catch { _ => fail .BadReply("the other thread failed") }
+        fetched
+    }
+}
+
+test "a thread that finishes its first read second does not return another version" {
+    for folder in [kept_first(.Whole), kept_in("/kept", .Whole)] {
+        let server = serving("f", "older")
+        defer Shared.release_mutex<Server>(move server)
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        let folders = Folders.new([folder.clone()])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server) } {
+            provide { Source.Behind(folders, log, state, server) } {
+                assert kind_of(try read_file(folders, log, state, "read", "/data/f")) is .Some(.Other { .. })
+            }
+            assert last(log) is .Some(Cause { why: .Source(.Changed), .. })
+            assert read_file(folders, log, state, "read", "/data/f")? == std.bytes.of_str("newer")
+        }
+    }
+}
+
+/// Another program reads the file just before the first lock, after the file changed if `newer`.
+priv layer Beaten(folder: Folder, server: Shared<Mutex<Server>>, newer: bool, done: Shared<Mutex<bool>>): std.sys.Fs needs { std.sys.Fs } {
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        let before = Shared.with_mutex(done) { mut d => std.mem.replace(mut d, true) }
+        if !before {
+            if newer { change(server, "f", "newer", "v2") }
+            let _ = read_once(folder, server)
+        }
+        std.sys.Fs.lock(fd, how)?
+    }
+    ..
+}
+
+test "of two programs that read a file first, the one that saves its note decides" {
+    let server = serving("f", "older")
+    defer Shared.release_mutex<Server>(move server)
+    let done = Shared.new_mutex<bool>(false)
+    defer Shared.release_mutex<bool>(move done)
+    let folder = kept_in("/kept", .Whole)
+    provide { std.sys.MemFs } {
+        provide { Beaten(folder, server, true, done) } { assert fails_with(read_once(folder, server), "Changed") }
+        assert read_once(folder, server) == .Ok("newer")
+    }
+}
+
 test "a later run needs no source" {
     for fetch in [Fetch.Whole, .Pieces] {
         for version in ["v1", ""] {

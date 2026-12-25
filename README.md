@@ -58,8 +58,9 @@ operation, path and source, and why.
 
 ## Working offline, and with the same data every time
 
-With `data: .Kept`, a file stays as it was when you first read it. shunt asks the source only for what it does not
-have, and never tells you that a file is out of date. To refresh, delete the local folder.
+With `data: .Kept`, a file stays as it was when you first read it, and a file that was missing stays missing. shunt
+asks the source only for what it does not have, and never tells you that a file is out of date. To refresh, delete the
+local folder.
 
 With a lockfile, only the data you recorded is accepted. Record once, commit `data.lock`, and run locked from then on:
 
@@ -78,7 +79,8 @@ shunt.Folder {
 - The lockfile cannot bring old data back: if the file changed and there is no local copy, reading it fails. Give locked
   data a local folder of its own, so that refreshing something else does not delete the only copy.
 - The lockfile contains the addresses, so do not put a secret in one.
-- Whole files are checked by their SHA-256. Files in `.Pieces` rely on the version the source gives.
+- Downloads of whole files are checked by their SHA-256. Files in `.Pieces` rely on the version the source gives.
+  Copies in the local folder are not checked again: if one may be damaged, delete the folder.
 
 ## Your own source
 

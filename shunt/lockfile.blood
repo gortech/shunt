@@ -32,29 +32,31 @@ priv fn load_lockfile(path: str, recording: bool) -> Map<str, (Place, Note)> nee
     notes
 }
 
-/// Adds a note to the lockfile at `path`. Other recordings may be adding theirs at the same time.
+/// Adds a note to the lockfile at `path` and returns the one it then has: another recording may
+/// have added a fuller one.
 /// shortcut: every new note rewrites the whole lockfile, batch them if recording gets too slow.
-priv fn add_to_lockfile(path: str, file: Place, note: Note) needs { std.sys.Fs } fails { LockfileError } {
-    while !add_if_current(path, file, note)? {}
+priv fn add_to_lockfile(path: str, file: Place, note: Note) -> Note needs { std.sys.Fs } fails { LockfileError } {
+    if add_if_current(path, file, note)? is .Some(saved) { return saved }
+    add_to_lockfile(path, file, note)?
 }
 
-/// False when another recording replaced the lockfile while this one waited for its lock. The lock
+/// None when another recording replaced the lockfile while this one waited for its lock. The lock
 /// then belongs to a file that nobody will read any more.
-priv fn add_if_current(path: str, file: Place, note: Note) -> bool needs { std.sys.Fs } fails { LockfileError } {
+priv fn add_if_current(path: str, file: Place, note: Note) -> Option<Note> needs { std.sys.Fs } fails { LockfileError } {
     try {
         let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.lock(fd, .Exclusive)?
-        if std.sys.Fs.stat(path)?.inode != std.sys.Fs.stat_fd(fd)?.inode { return false }
+        if std.sys.Fs.stat(path)?.inode != std.sys.Fs.stat_fd(fd)?.inode { return .None }
         let notes = load_lockfile(path, true)?
         let key = place_key(file)
         if notes.lookup(key) is .Some((_, old)) {
-            if covers(old, note) { return true }
+            if covers(old, note) { return .Some(old) }
             if !completes(old, note) { fail LockfileError.Differs }
         }
         notes.insert(key, (file.clone(), note.clone()))
         std.sys.Fs.write_durable(path, std.bytes.of_str(lockfile_text(notes)), .Stable)?
-        true
+        .Some(note.clone())
     } catch {
         std.sys.IoError { kind, .. } => fail .Unusable("$path: ${kind.message()}"),
         e => fail e,

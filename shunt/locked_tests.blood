@@ -81,6 +81,69 @@ test "without a local folder a locked run fetches the recorded files again" {
     }
 }
 
+test "other bytes under the recorded version are refused" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert read_once(recording(.Whole), server) == .Ok("one")
+        std.sys.Fs.remove_tree("/kept")?
+        change(server, "f", "two", "v1")
+        assert fails_with(read_once(locked(.Whole), server), "Changed")
+    }
+}
+
+test "a recording writes nothing down when the bytes cannot be kept" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/kept", [1])?
+        assert fails_with(read_once(recording(.Whole), server), "/kept")
+        assert !std.sys.Fs.exists("/data.lock")?
+    }
+}
+
+test "what a run without a lockfile kept does not count as recorded" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert read_once(Folder { data: .Kept, ..recording(.Whole) }, server) == .Ok("one")
+        std.sys.Fs.write("/data.lock", std.bytes.of_str(LOCKFILE))?
+        assert fails_with(read_once(locked(.Whole), server), "NotLocked")
+    }
+}
+
+test "a file recorded in one lockfile is not accepted by another" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([recording(.Whole), Folder { path: "/other", data: .Locked("/other.lock"), ..recording(.Whole) }])?
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/other.lock", std.bytes.of_str(LOCKFILE))?
+        provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
+            assert std.sys.Fs.read_text("/data/f")? == "one"
+            assert kind_of(try std.sys.Fs.read("/other/f")) is .Some(.Denied)
+        }
+    }
+}
+
+test "a recording uses the fingerprint that another one added meanwhile" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let done = Shared.new_mutex<bool>(false)
+    defer Shared.release_mutex<bool>(move done)
+    let folders = Folders.new([recording(.Whole)])?
+    provide { std.sys.MemFs } {
+        provide { Beaten(recording(.Whole), server, false, done), Source.End, Source.Scripted(server), Remote(folders, log) } {
+            assert std.sys.Fs.stat("/data/f")?.len == 3
+            change(server, "f", "two", "v2")
+            assert std.sys.Fs.read_text("/data/f")? == "one"
+        }
+    }
+}
+
 test "a locked file that changed or went away is refused by name until it is recorded again" {
     for fetch in [Fetch.Whole, .Pieces] {
         for how in ["changed", "longer", "removed", "forbidden"] {
@@ -120,6 +183,18 @@ test "the same bytes under another version are the same whole file, but not the 
             let got = read_once(locked(fetch), server)
             if fetch is .Whole { assert got == .Ok("one") } else { assert fails_with(got, "Changed") }
         }
+    }
+}
+
+test "a recorded file without a version that went away has changed" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    change(server, "f", "one", "")
+    provide { std.sys.MemFs } {
+        assert read_once(recording(.Whole), server) == .Ok("one")
+        std.sys.Fs.remove_tree("/kept")?
+        remove(server, "f")
+        assert fails_with(read_once(locked(.Whole), server), "Changed")
     }
 }
 
