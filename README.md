@@ -152,6 +152,7 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 ## Development
 
 ```
+blood pkg fetch                    # once, to download the packages
 blood test --skip-tag live         # no internet needed
 blood test acceptance --tag live
 ```
