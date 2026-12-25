@@ -107,7 +107,7 @@ priv fn look(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<Stat
     let known = Source.describe(file) catch {
         failure => {
             if counts_as_missing(folder, failure) {
-                if folder.listing && has_folder(folder, log, op, path, file)? {
+                if folder.listing && has_folder(folder, log, state, op, path, file)? {
                     note_down(folder, log, state, op, path, file, .Folder)?
                     return .Folder(file)
                 }

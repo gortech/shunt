@@ -101,7 +101,7 @@ priv fn listing(site: Site, query: str) -> Vec<u8> {
     let found: Set<str> = Set.new()
     for path in site.files.keys() {
         let name = ""
-        std.url.decode_component(path[1..], mut name) catch { _ => continue }
+        std.url.decode_component(path[1..], mut name) catch { std.Malformed { .. } => continue }
         if !name.starts_with(start) { continue }
         let rest = name[start.len()..].clone()
         let parts = rest.split("/")

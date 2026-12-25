@@ -21,8 +21,10 @@ priv fn https_list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry>
         }
         if enough is .Some(n) && entries.len() >= n { break }
         let .Some(token) = page.next else { break }
-        more = "&continuation-token="
-        std.url.encode_component(mut more, token)
+        let next = "&continuation-token="
+        std.url.encode_component(mut next, token)
+        if next == more { fail .BadReply("the listing goes on, but always at the same place") }
+        more = next
     }
     if !there { fail .Missing }
     entries
@@ -82,11 +84,12 @@ priv fn https_page(text: str) -> Page fails { shunt.Failure } {
         next = .Some(token[0].clone())
     }
     let names: Vec<str> = []
-    for file in between(text, "Contents") {
-        for key in between(file, "Key") { names.push(decoded(key)?) }
-    }
-    for folders in between(text, "CommonPrefixes") {
-        for start in between(folders, "Prefix") { names.push(decoded(start)?) }
+    for (entry, tag) in [("Contents", "Key"), ("CommonPrefixes", "Prefix")] {
+        for part in between(text, entry) {
+            let name = between(part, tag)
+            if name.len() != 1 { fail .BadReply("the listing has an entry without a name") }
+            names.push(decoded(name[0])?)
+        }
     }
     Page { names, next }
 }

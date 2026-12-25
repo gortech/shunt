@@ -104,6 +104,7 @@ test "a lockfile that cannot be read is refused by line and left alone" {
             ("$LOCKFILE\n{$inside,\"folder\":true}\n", "line 2"),
             ("$LOCKFILE\n{$inside,\"size\":1}\n", "line 2"),
             ("$LOCKFILE\n{$inside,\"names\":[\"b\",\"b/\"]}\n", "line 2"),
+            ("$LOCKFILE\n{$inside,\"names\":[\"b\",\"c\",\"b/\"]}\n", "line 2"),
             ("$LOCKFILE\n{$inside,\"names\":[\"..\"]}\n", "line 2"),
             ("$LOCKFILE\n{$inside,\"names\":[\"b/c\"]}\n", "line 2"),
             ("$LOCKFILE\n$good\n${to_line(at_far("a"), sized(2, "v2"))}\n", "line 3"),

@@ -153,7 +153,13 @@ test "without the option nothing is listed, and a missing file costs one request
                 for path in ["/data", "/data/b", "/data/b/"] { assert kind_of(try std.sys.Fs.list(path)) is .Some(.Other { code }) && code == std.os.ENOTSUP }
                 assert !std.sys.Fs.exists("/data/b/")?
                 assert kind_of(try std.sys.Fs.stat("/data/b/")) is .Some(.NotDir)
-                assert kind_of(try std.sys.Fs.make_dir_all("/data/b")) is .Some(.Other { code }) && code == std.os.EROFS
+                assert kind_of(try std.sys.Fs.resolve("/data/b/")) is .Some(.NotDir)
+                let before = requests(server)
+                for path in ["/data/b", "/data/b/"] {
+                    assert kind_of(try std.sys.Fs.make_dir_all(path)) is .Some(.Other { code }) && code == std.os.EROFS
+                    assert kind_of(try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))) is .Some(.Other { code }) && code == std.os.ENOTSUP
+                }
+                assert requests(server) == before
                 assert lists(server).is_empty()
             }
         }
@@ -287,7 +293,7 @@ test "a listing kept in memory is asked for once" {
             assert names_in("/data/b")? == "c"
             assert std.sys.Fs.exists("/data/b/")?
         }
-        assert lists(server) == ["b 0", "b 1"]
+        assert lists(server) == ["b 0"]
     }
 }
 
@@ -426,6 +432,53 @@ test "a walk never skips a folder that a remembered listing names" {
                 assert got.contains("/data/in/csv") && got.contains("Changed")
             }
         }
+    }
+}
+
+test "a folder is there as long as its listing is in use" {
+    let server = holding(["b/c"])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        for folder in [kept_listing(), recorded_listing()] {
+            add_file(server, "b/c")
+            assert asked_in(folder, server, "list", "/data/b") == "c"
+            remove(server, "b/c")
+            assert asked_in(folder, server, "exists", "/data/b") == "true"
+            assert asked_in(folder, server, "list", "/data/b") == "c"
+        }
+        assert asked_in(locked_listing(), server, "exists", "/data/b") == "true"
+    }
+}
+
+test "a listed file that is gone is not a folder that changed" {
+    let server = holding(["a"])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert asked_in(kept_listing(), server, "list", "/data") == "a"
+        remove(server, "a")
+        assert asked_in(kept_listing(), server, "list", "/data/a").contains("Missing")
+    }
+}
+
+/// Answers a listing, and then cannot be reached.
+priv layer Source.Lost: Source {
+    fn describe(_file: Place) -> Described fails { Failure } { fail .Unreachable("lost") }
+    fn fetch(_file: Place, _known: Described, _range: Option<Range>) -> Fetched fails { Failure } { fail .Unreachable("lost") }
+    fn list(_folder: Place, _enough: Option<u64>) -> Vec<Entry> fails { Failure } { fail .Missing }
+}
+
+test "a connection lost while asking what a path is does not decide it" {
+    let server = holding(["b/c"])
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([kept_listing()])?
+    provide { std.sys.MemFs } {
+        provide { Source.Lost, Remote(folders, log) } {
+            assert kind_of(try std.sys.Fs.list("/data/b")) is .Some(.Other { .. }) && why(log).contains("lost")
+            assert kind_of(try std.sys.Fs.make_dir_all("/data/b")) is .Some(.Other { .. }) && why(log).contains("lost")
+        }
+        assert asked_in(kept_listing(), server, "list", "/data/b") == "c"
     }
 }
 

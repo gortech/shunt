@@ -60,6 +60,8 @@ test "a folder address says where the bucket is and what the names begin with" {
         ("https://s3.cn-north-1.amazonaws.com.cn/b/a", "https://s3.cn-north-1.amazonaws.com.cn/b", "a%2F"),
         ("https://storage.googleapis.com/b/a/", "https://storage.googleapis.com/b", "a%2F"),
         ("https://b.storage.googleapis.com/a", "https://b.storage.googleapis.com", "a%2F"),
+        ("https://s3.example.com/a", "https://s3.example.com", "a%2F"),
+        ("https://s3.example.cn/a", "https://s3.example.cn", "a%2F"),
         ("http://127.0.0.1:8080/a%20b", "http://127.0.0.1:8080", "a%20b%2F"),
     ] {
         let name = "${std.text.replace(std.text.replace(start, "%2F", "/"), "%20", "+")}x"
@@ -108,6 +110,9 @@ test "a listing that breaks off gives no names" {
         (plain(200, std.text.replace(whole, "<IsTruncated>false</IsTruncated>", "")), "BadReply"),
         (plain(200, std.text.replace(whole, ">c<", ">%zz<")), "BadReply"),
         (plain(200, std.text.replace(whole, ">c<", ">%ff<")), "BadReply"),
+        (plain(200, std.text.replace(whole, "<Key>c</Key>", "")), "without a name"),
+        (plain(200, std.text.replace(std.text.replace(whole, "Contents", "CommonPrefixes"), "Key", "Other")), "without a name"),
+        (page(["c"], "t"), "same place"),
     ] {
         assert listed([page(["a", "b"], "t"), last.clone()], folder_at("https://b.test", ""), .None).0.contains(why)
     }

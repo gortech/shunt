@@ -74,7 +74,9 @@ priv fn cannot_hold(entries: Vec<Entry>) -> Option<str> {
     .None
 }
 
-priv fn has_folder(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, place: Place) -> bool needs { Source } fails { std.sys.IoError } {
+priv fn has_folder(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, place: Place) -> bool needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    // It may be gone from the source, while its listing stays in use.
+    if note_of(folder, log, state, op, path, inside(place))? is .Some(.Listing(_)) { return true }
     try { let _ = Source.list(place, .Some(1))?; true } catch {
         failure => if failure is .Missing { false } else { fail failure_as_told(log, op, path, folder, failure) }
     }
