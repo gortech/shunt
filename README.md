@@ -48,6 +48,7 @@ operation, path and source, and why.
 | `keep` | `.Memory`: until the `Remote` layer ends | `.Folder("cache")`: in a local folder, for later runs too |
 | `data` | `.Newest`: the source is asked at every open | `.Kept`, `.Recording("data.lock")` or `.Locked("data.lock")`: see below |
 | `forbidden_is_missing` | `false` | `true`: "forbidden" means "not found", as on S3 buckets that cannot be listed |
+| `listing` | `false` | `true`: the folder and the folders inside it can be listed: see below |
 
 - With `.Newest`, every open asks the source for the file's version. Kept bytes are used only if it is unchanged.
 - An open file never mixes versions. If it changes while you read it in pieces, the read fails.
@@ -55,6 +56,26 @@ operation, path and source, and why.
   folder.
 - Only shunt and the user running the program should be able to write to a `.Folder`. Old versions are never
   deleted. You can delete the whole folder when no program uses it. If it cannot be written, reads fail.
+
+## Finding files
+
+With `listing: true`, code that lists or walks folders works on remote ones, unchanged:
+
+```blood
+// shunt.Folder { path: "/data", source: "web", address: "https://noaa-ghcn-pds.s3.amazonaws.com", listing: true }
+for entry in std.fs_ops.walk_dir("/data/csv/by_year")? {
+    if entry.path.ends_with(".csv") { std.sys.Stdio.write_out("${entry.path}\n")? }
+}
+```
+
+- `shunt.https` lists public S3 and Google Cloud Storage buckets, and folders in them. Other websites cannot be listed,
+  so do not use the option there.
+- A missing file costs two requests instead of one, because it could be a folder.
+- A listing is complete or it fails. It also fails when a local folder could not hold a name, such as a file and a
+  folder with the same name. `log.last` says which one.
+- Listings come in parts of 1,000 names, one after another, so 100,000 files take minutes. If the bucket changes
+  meanwhile, a listing can mix old and new. With `.Newest`, every listing asks again.
+- Listing does not make reading faster: each file is still asked for when it is opened.
 
 ## Working offline, and with the same data every time
 
@@ -74,7 +95,11 @@ shunt.Folder {
 
 - `.Recording` adds every file that is read, and every file that was looked for and is missing. `.Locked` refuses a
   file that is not in the lockfile. If it was only checked and not read, or read only in `.Pieces`, record again.
-- To accept new data, delete the file's line and record again.
+- `.Recording` also adds the names in every folder that is listed. A locked run gets the same names, whatever was added
+  or removed since.
+- To accept new data, delete the file's line and record again. A folder can have two lines, one of them with a `/` after
+  its name: delete both. If a folder "changed" because it is gone, delete the line of the folder above it too.
+- A folder that was looked for before `listing` was on is remembered as missing. Refresh it the same way.
 - To work offline, use `keep: .Folder`. Only what was read before is there.
 - The lockfile cannot bring old data back: if the file changed and there is no local copy, reading it fails. Give locked
   data a local folder of its own, so that refreshing something else does not delete the only copy.
@@ -86,9 +111,12 @@ shunt.Folder {
 
 Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_source.blood) is a short example.
 
-- `describe` gives a file's size and version. Give a version only if it changes whenever the bytes do.
+- `describe` gives a file's size and version. Give a version only if it changes whenever the bytes do. When only a folder
+  has the name, answer `Missing`.
 - `fetch` gives the bytes of the file or of a range, and the version they came from.
-- Pass requests for other source names on to `shunt.Source`.
+- `list` gives what is directly in a folder. You can leave it out: the source then has no listings.
+- Pass requests for other source names on to `shunt.Source`, in `list` too. Otherwise the sources below yours cannot
+  list.
 - If the source itself uses `std.sys.Fs`, install it in a `provide` outside the one with `shunt.Remote`.
 - Name a package `shunt_sftp`, not `shunt.sftp`: Blood reserves `shunt.` for this project.
 
@@ -96,7 +124,7 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 
 - Everything outside the listed folders is refused, local disk included. But a library to which you grant `.Fs`
   can bypass shunt and open the real disk.
-- Listing a folder fails, and folders inside a listed one are not recognized.
+- Without `listing: true`, listing a folder fails, and folders inside it are not recognized.
 - Paths with `..` are refused, every file has the same date, `lock` always succeeds, and memory mapping fetches
   the whole file.
 - Each file is checked separately, so files of one dataset can come from different releases.
