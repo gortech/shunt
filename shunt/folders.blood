@@ -42,6 +42,9 @@ pub struct Folder {
     pub data: Data = .Newest
     /// Report a "forbidden" answer as "not found". Some servers answer that for missing files.
     pub forbidden_is_missing: bool = false
+    /// List this folder and recognize the folders inside it. The source must be able to list, and
+    /// a missing file then costs two requests.
+    pub listing: bool = false
 }
 
 /// A checked list of folders.
@@ -60,8 +63,8 @@ priv enum Spot {
     Outside
     Root(u64)
     File { folder: u64, name: str }
-    /// It ends in `/`, so it can only name a folder inside a listed one, and those are unknown.
-    NotDir(u64)
+    /// It ends in `/`, so it can only name a folder inside a listed one.
+    Inner { folder: u64, name: str }
 }
 
 /// Checks `list`. Folders may not overlap, so that every path belongs to one folder.
@@ -115,8 +118,8 @@ priv fn find(folders: Folders, path: str) -> Spot {
         let root: view str = folders.list[i].path
         if clean == root { return .Root(i) }
         if clean.starts_with("$root/") {
-            if path.ends_with("/") || path.ends_with("/.") { return .NotDir(i) }
-            return .File { folder: i, name: clean[root.len() + 1..].clone() }
+            let name = clean[root.len() + 1..].clone()
+            return if path.ends_with("/") || path.ends_with("/.") { .Inner { folder: i, name } } else { .File { folder: i, name } }
         }
     }
     .Outside

@@ -72,11 +72,13 @@ priv fn logged_answers(rows: u64) -> Vec<str> {
 }
 
 priv fn put_files(dir: str, site: Shared<Mutex<Site>>) needs { std.sys.Fs } fails { std.sys.IoError, bsqlite.Error } {
-    std.sys.Fs.make_dir_all("$dir/sub")?
+    std.sys.Fs.make_dir_all("$dir/sub/deep")?
     put(dir, site, "small.txt", std.bytes.of_str("a few words"))?
     put(dir, site, "large.bin", numbers(200_000))?
     put(dir, site, "empty", [])?
     put(dir, site, "sub/a#b %41?.txt", std.bytes.of_str("odd name"))?
+    put(dir, site, "sub/deep/x", std.bytes.of_str("in two folders"))?
+    put(dir, site, "sub/deep/é & <y>+", std.bytes.of_str("another odd name"))?
     make_database("$dir/items.db", "old", 5_000)?
     put(dir, site, "items.db", std.sys.Fs.read("$dir/items.db")?)?
 }
@@ -155,16 +157,23 @@ test "unchanged code reads the same from a local copy and from every kind of rem
 priv struct Answers {
     contract: Vec<str>
     queries: Vec<str>
+    folders: Vec<str>
+}
+
+priv fn answers_in(root: str, listing: bool) -> Answers needs { std.sys.Fs } {
+    Answers { contract: read_contract(root), queries: queries("$root/items.db"), folders: if listing { folder_contract(root) } else { [] } }
 }
 
 priv fn ask(folder: shunt.Folder, online: bool) -> Answers needs { std.sys.Fs, http.Client } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [] } }
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [], folders: [] } }
     if online {
-        return provide { shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } { Answers { contract: read_contract("/data"), queries: queries("/data/items.db") } }
+        return provide { shunt.Source.End, shunt.https.Https("web"), Disk("disk") } {
+            provide { shunt.Remote(folders, log) } { answers_in("/data", folder.listing) }
+        }
     }
-    provide { shunt.Source.End, shunt.Remote(folders, log) } { Answers { contract: read_contract("/data"), queries: queries("/data/items.db") } }
+    provide { shunt.Source.End, shunt.Remote(folders, log) } { answers_in("/data", folder.listing) }
 }
 
 @timeout(ms: 120_000)
@@ -213,6 +222,50 @@ test "unchanged code gets the same answers again without the server" {
                             for i in 0..same.len() { assert got.contract[i] == same[i] }
                             assert got.queries == answers
                             assert (Shared.with_mutex(site) { mut s => s.requests } > before) == online
+                        }
+                    }
+                }
+            }
+            assert Shared.with_mutex(site) { mut s => s.lists } == 0
+        }
+    }
+}
+
+@timeout(ms: 120_000)
+test "unchanged code finds the same files in a local folder and in every kind of remote one" {
+    provide { Here } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("files")?
+        let site = Shared.new_mutex<Site>(Site {})
+        defer Shared.release_mutex<Site>(move site)
+        put_files(dir, site)?
+        let same = answers_in(dir, true)
+        assert same.folders.contains("walk /sub/deep/x false 3") && same.folders.contains("walk /sub/deep true 2")
+
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server: std.tasks.Task<(), std.tasks.NoError> = fork { serve(listener, site) }
+            defer {
+                stop(port)
+                let _ = std.tasks.Task.join(move server)
+            }
+            for (source, address) in [("web", "http://127.0.0.1:$port"), ("disk", dir.clone())] {
+                for fetch in [shunt.Fetch.Whole, .Pieces] {
+                    let name = "$source ${fetch == .Whole}"
+                    let lockfile = tmp.join("$name.lock")?
+                    let newest = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), fetch, listing: true }
+                    let recording = shunt.Folder { keep: .Folder(tmp.join("recorded $name")?), data: .Recording(lockfile.clone()), ..newest.clone() }
+                    let locked = shunt.Folder { data: .Locked(lockfile), ..recording.clone() }
+                    let kept = shunt.Folder { keep: .Folder(tmp.join("kept $name")?), data: .Kept, ..newest.clone() }
+                    provide { http.ClientFetch(local()) } {
+                        for (folder, online) in [(newest, true), (recording, true), (locked, false), (kept.clone(), true), (kept, false)] {
+                            let got = ask(folder, online)
+                            for i in 0..same.folders.len() { assert got.folders[i] == same.folders[i] }
+                            for i in 0..same.contract.len() { assert got.contract[i] == same.contract[i] }
+                            assert got.queries == same.queries
                         }
                     }
                 }

@@ -4,6 +4,19 @@ namespace shunt
 priv enum Note {
     Missing
     File { known: Described, sha256: Option<str> }
+    /// There is no such file, but a folder.
+    Folder
+    /// What a folder holds, under [[inside]].
+    Listing(Vec<Entry>)
+    /// The source would not list the folder, under [[inside]] too. Only a recording notes this.
+    Forbidden
+}
+
+/// Where the note about a folder's listing stands. No file has such a name, so a name that is both a
+/// file and a folder keeps both notes. For a file, or a listed folder that is not there, it says
+/// `Missing`.
+priv fn inside(folder: Place) -> Place {
+    Place { name: "${folder.name}/", ..folder.clone() }
 }
 
 priv fn note_key(folder: Folder, file: Place) -> str {
@@ -92,10 +105,17 @@ priv struct Line {
     version: Option<str>
     @std.Json(omit_empty)
     sha256: Option<str>
+    @std.Json(omit_empty)
+    folder: Option<bool>
+    /// The names of folders end in `/`.
+    @std.Json(omit_empty)
+    names: Option<Vec<str>>
+    @std.Json(omit_empty)
+    forbidden: Option<bool>
 }
 
 priv fn to_line(file: Place, note: Note) -> str {
-    let line = Line { source: file.source.clone(), address: file.address.clone(), name: file.name.clone(), missing: .None, size: .None, version: .None, sha256: .None }
+    let line = Line { source: file.source.clone(), address: file.address.clone(), name: file.name.clone(), missing: .None, size: .None, version: .None, sha256: .None, folder: .None, names: .None, forbidden: .None }
     match note {
         .Missing => line.missing = .Some(true),
         .File { known, sha256 } => {
@@ -103,6 +123,9 @@ priv fn to_line(file: Place, note: Note) -> str {
             line.version = known.version.clone()
             line.sha256 = sha256.clone()
         },
+        .Folder => line.folder = .Some(true),
+        .Listing(entries) => line.names = .Some(entries.map { entry => if entry.is_folder { "${entry.name}/" } else { entry.name.clone() } }),
+        .Forbidden => line.forbidden = .Some(true),
     }
     std.json.encode(line)
 }
@@ -110,13 +133,29 @@ priv fn to_line(file: Place, note: Note) -> str {
 /// Lockfiles are edited and merged by hand, so a line has to say exactly one thing.
 priv fn from_line(text: str) -> Option<(Place, Note)> {
     let line = std.json.decode<Line>(text) catch { _ => return .None }
+    let is_listing = line.name.ends_with("/")
     let file = Place { source: line.source, address: line.address, name: line.name }
-    if line.missing is .Some(true) && line.size is .None && line.version is .None && line.sha256 is .None { return .Some((file, .Missing)) }
-    let .Some(size) = line.size else { return .None }
-    if line.missing is .Some(_) || (line.sha256 is .Some(sha256) && !is_sha256(sha256)) { return .None }
-    // An empty file is never fetched, so its fingerprint is checked only here.
-    if size == 0 && line.sha256 is .Some(sha256) && sha256 != sha256_of([]) { return .None }
-    .Some((file, .File { known: Described { size, version: line.version }, sha256: line.sha256 }))
+    if line.size is .None && (line.version is .Some(_) || line.sha256 is .Some(_)) { return .None }
+    let note: Note = match (line.missing, line.size, line.folder, line.names, line.forbidden) {
+        (.Some(true), .None, .None, .None, .None) => .Missing,
+        (.None, .Some(size), .None, .None, .None) if !is_listing => {
+            if line.sha256 is .Some(sha256) && !is_sha256(sha256) { return .None }
+            // An empty file is never fetched, so its fingerprint is checked only here.
+            if size == 0 && line.sha256 is .Some(sha256) && sha256 != sha256_of([]) { return .None }
+            .File { known: Described { size, version: line.version.clone() }, sha256: line.sha256.clone() }
+        },
+        (.None, .None, .Some(true), .None, .None) if !is_listing => .Folder,
+        (.None, .None, .None, .Some(names), .None) if is_listing => .Listing(entries_from(names) ?? return .None),
+        (.None, .None, .None, .None, .Some(true)) if is_listing => .Forbidden,
+        _ => return .None,
+    }
+    .Some((file, note))
+}
+
+priv fn entries_from(names: Vec<str>) -> Option<Vec<Entry>> {
+    let entries = names.map { name => Entry { name: std.text.strip_suffix(name, "/") ?? name.clone(), is_folder: name.ends_with("/") } }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    if cannot_hold(entries) is .Some(_) { .None } else { .Some(entries) }
 }
 
 priv fn is_sha256(text: str) -> bool {

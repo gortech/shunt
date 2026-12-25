@@ -18,6 +18,7 @@ pub struct Site {
     pub hides_missing: bool = false
     pub downloads: u64 = 0
     pub requests: u64 = 0
+    pub lists: u64 = 0
 }
 
 pub fn serve(listener: std.os.Fd, site: Shared<Mutex<Site>>) needs { std.sys.Net } {
@@ -63,6 +64,10 @@ priv fn answer(mut site: Site, head: str) -> Vec<u8> {
     let is_head = head.starts_with("HEAD ")
     site.requests += 1
     if !is_head { site.downloads += 1 }
+    if words[1].starts_with("/?list-type=2&") {
+        site.lists += 1
+        return listing(site, words[1][2..])
+    }
     let .Some(file) = site.files.lookup(words[1]) else { return reply(if site.hides_missing { "403 Forbidden" } else { "404 Not Found" }, [], [], false) }
     let etag = "\"v${site.version}\""
     if site.fault != .IgnoreVersion && header(head, "If-Match") is .Some(asked) && asked != etag {
@@ -87,6 +92,34 @@ priv fn answer(mut site: Site, head: str) -> Vec<u8> {
     }
     headers.push("Content-Length: ${body.len()}")
     reply(status, headers, body, site.fault == .Cut)
+}
+
+/// Answers as a public bucket does, but with two names at a time, so that listings need several
+/// replies.
+priv fn listing(site: Site, query: str) -> Vec<u8> {
+    let start = std.url.query_param(query, "prefix") ?? ""
+    let found: Set<str> = Set.new()
+    for path in site.files.keys() {
+        let name = ""
+        std.url.decode_component(path[1..], mut name) catch { std.Malformed { .. } => continue }
+        if !name.starts_with(start) { continue }
+        let rest = name[start.len()..].clone()
+        let parts = rest.split("/")
+        let _ = found.insert(if parts.len() > 1 { "$start${parts[0]}/" } else { name })
+    }
+    let names = found.items()
+    names.sort()
+    let from = std.num.parse_u64(std.url.query_param(query, "continuation-token") ?? "") ?? 0
+    let to = std.num.min(from + 2, names.len())
+    let body = "<ListBucketResult><EncodingType>url</EncodingType>"
+    body.push(if to < names.len() { "<IsTruncated>true</IsTruncated><NextContinuationToken>$to</NextContinuationToken>" } else { "<IsTruncated>false</IsTruncated>" })
+    for name in names[from..to] {
+        let encoded = ""
+        std.enc.push_percent(mut encoded, name, .Form)
+        body.push(if name.ends_with("/") { "<CommonPrefixes><Prefix>$encoded</Prefix></CommonPrefixes>" } else { "<Contents><Key>$encoded</Key></Contents>" })
+    }
+    body.push("</ListBucketResult>")
+    reply("200 OK", ["Content-Length: ${body.len()}"], std.bytes.of_str(body), false)
 }
 
 priv fn ends(range: str) -> (u64, u64) {

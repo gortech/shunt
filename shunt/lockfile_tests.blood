@@ -36,11 +36,16 @@ test "notes come back from a lockfile as they were" {
             ("d", hashed(0, "", "")),
             ("e", .Missing),
             ("é \"quoted\"\n\\", sized(1, "v \"3\"")),
+            ("f", .Folder),
+            ("f/", .Listing([Entry { name: "a", is_folder: false }, Entry { name: "é \"quoted\"\n", is_folder: true }])),
+            ("g/", .Listing([])),
+            ("h/", .Forbidden),
+            ("/", .Missing),
         ]
         for (name, note) in notes { let _ = add_to_lockfile("/data.lock", at_far(name), note)? }
         for (name, note) in notes { assert note_in("/data.lock", at_far(name))? == .Some(note.clone()) }
-        assert load_lockfile("/data.lock", false)?.len() == 6
-        assert std.sys.Fs.read_text("/data.lock")?.split("\n").len() == 8
+        assert load_lockfile("/data.lock", false)?.len() == 11
+        assert std.sys.Fs.read_text("/data.lock")?.split("\n").len() == 13
     }
 }
 
@@ -51,6 +56,11 @@ test "a lockfile does not show the order in which files were read" {
         assert std.sys.Fs.read_text("/one.lock")? == std.sys.Fs.read_text("/two.lock")?
         // Lockfiles are committed, so a later version has to read exactly these names.
         assert to_line(at_far("a"), hashed(3, "v1", "one")) == "{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\",\"size\":3,\"version\":\"v1\",\"sha256\":\"7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed\"}"
+        let place = "\"source\":\"far\",\"address\":\"x://y\",\"name\""
+        assert to_line(at_far("a"), .Folder) == "{$place:\"a\",\"folder\":true}"
+        assert to_line(at_far("a/"), .Listing([Entry { name: "b", is_folder: false }, Entry { name: "c", is_folder: true }])) == "{$place:\"a/\",\"names\":[\"b\",\"c/\"]}"
+        assert to_line(at_far("a/"), .Listing([])) == "{$place:\"a/\",\"names\":[]}"
+        assert to_line(at_far("a/"), .Forbidden) == "{$place:\"a/\",\"forbidden\":true}"
         assert std.sys.Fs.read_text("/one.lock")? == "{\"shunt_lockfile\":1}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"b\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"c\",\"missing\":true}\n"
     }
 }
@@ -70,6 +80,7 @@ test "a lockfile that cannot be read is refused by line and left alone" {
     provide { std.sys.MemFs } {
         let good = to_line(at_far("a"), hashed(1, "v1", "x"))
         let place = "\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\""
+        let inside = "\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a/\""
         for (text, where) in [
             ("{\"shunt_lockfile\":2}\n$good\n", "line 1"),
             ("$good\n", "line 1"),
@@ -82,6 +93,19 @@ test "a lockfile that cannot be read is refused by line and left alone" {
             ("$LOCKFILE\n{$place,\"size\":1,\"sha256\":\"${"A".repeat(64)}\"}\n", "line 2"),
             ("$LOCKFILE\n${to_line(at_far("a"), hashed(0, "v1", "x"))}\n", "line 2"),
             ("$LOCKFILE\n{$place,\"size\":1,\"sise\":1}\n", "line 2"),
+            ("$LOCKFILE\n{$place,\"version\":\"v1\",\"missing\":true}\n", "line 2"),
+            ("$LOCKFILE\n{$place,\"folder\":false}\n", "line 2"),
+            ("$LOCKFILE\n{$place,\"folder\":true,\"size\":1}\n", "line 2"),
+            ("$LOCKFILE\n{$place,\"names\":[]}\n", "line 2"),
+            ("$LOCKFILE\n{$place,\"forbidden\":true}\n", "line 2"),
+            ("$LOCKFILE\n{$inside,\"forbidden\":false}\n", "line 2"),
+            ("$LOCKFILE\n{$inside,\"names\":[\"b\"],\"forbidden\":true}\n", "line 2"),
+            ("$LOCKFILE\n{$inside,\"names\":[\"b\"],\"version\":\"v1\"}\n", "line 2"),
+            ("$LOCKFILE\n{$inside,\"folder\":true}\n", "line 2"),
+            ("$LOCKFILE\n{$inside,\"size\":1}\n", "line 2"),
+            ("$LOCKFILE\n{$inside,\"names\":[\"b\",\"c\",\"b/\"]}\n", "line 2"),
+            ("$LOCKFILE\n{$inside,\"names\":[\"..\"]}\n", "line 2"),
+            ("$LOCKFILE\n{$inside,\"names\":[\"b/c\"]}\n", "line 2"),
             ("$LOCKFILE\n$good\n${to_line(at_far("a"), sized(2, "v2"))}\n", "line 3"),
         ] {
             std.sys.Fs.write("/data.lock", std.bytes.of_str(text))?

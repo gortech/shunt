@@ -37,14 +37,14 @@ pub layer Remote(folders: Folders, log: Shared<Mutex<Log>>): std.sys.Fs needs { 
     fn resolve(path: str) -> str fails { std.sys.IoError } { resolve_path(folders, log, path)? }
     fn read_link(path: str) -> str fails { std.sys.IoError } { not_a_link(folders, log, state, path)? }
 
-    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { fail unsupported(folders, log, "list", dir) }
-    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } { fail unsupported(folders, log, "list_lossless", dir) }
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { list_folder(folders, log, state, "list", dir)? }
+    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } { std.os.DirListing { entries: list_folder(folders, log, state, "list_lossless", dir)?, invalid: [] } }
 
     // Nothing can write, so there is nobody to lock out and nothing to flush.
     fn lock(fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } { let _ = opened_as(log, state, "lock", raw(fd))? }
     fn sync(fd: std.os.Fd, _how: std.os.SyncMode) fails { std.sys.IoError } { let _ = opened_as(log, state, "sync", raw(fd))? }
-    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { sync_folder(folders, log, text(log, "sync_dir_os", dir)?)? }
-    fn make_dir_all(path: str) fails { std.sys.IoError } { make_folder(folders, log, path)? }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { sync_folder(folders, log, state, text(log, "sync_dir_os", dir)?)? }
+    fn make_dir_all(path: str) fails { std.sys.IoError } { make_folder(folders, log, state, path)? }
     fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeFileFd> { .None }
     fn allow_native_child_mutations(_dir: std.os.Fd) -> bool { false }
     fn temp_seed(_leaf: str) -> (i32, u64) { (0, 0) }
@@ -83,26 +83,52 @@ priv struct Found {
     noted: bool = false
 }
 
-priv fn describe(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Found needs { std.sys.Fs, Source } fails { std.sys.IoError } {
-    let (i, name) = match find(folders, path) {
-        .File { folder, name } => (folder, name.clone()),
-        .Root(_) => fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR),
+priv enum Looked {
+    File(Found)
+    Folder(Place)
+}
+
+/// A name that is both a file and a folder at the source counts as the file.
+priv fn look(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Looked needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    let (i, name, inner) = match find(folders, path) {
+        .File { folder, name } => (folder, name.clone(), false),
+        .Inner { folder, name } if folders.list[folder].listing => (folder, name.clone(), true),
+        .Root(folder) => return .Folder(Place { source: folders.list[folder].source.clone(), address: folders.list[folder].address.clone(), name: "" }),
         _ => fail refuse_path(folders, log, op, path, .NotSupported, std.os.ENOTDIR),
     }
     let folder: view Folder = folders.list[i]
     let file = Place { source: folder.source.clone(), address: folder.address.clone(), name }
-    match note_of(folder, log, state, op, path, file)? {
+    let found = match note_of(folder, log, state, op, path, file)? {
         .Some(.Missing) => fail source_failed(log, op, path, folder, .Missing),
-        .Some(.File { known, sha256 }) => return Found { folder: i, file, known, sha256, noted: true },
-        .None => if folder.data is .Locked(_) { fail refuse(log, op, path, folder.source, .NotLocked, std.os.EACCES) },
+        .Some(.File { known, sha256 }) => Found { folder: i, file, known, sha256, noted: true },
+        .Some(_) => return .Folder(file),
+        .None => {
+            if folder.data is .Locked(_) { fail refuse(log, op, path, folder.source, .NotLocked, std.os.EACCES) }
+            let known = Source.describe(file) catch {
+                failure => {
+                    if counts_as_missing(folder, failure) {
+                        if folder.listing && has_folder(folder, log, state, op, path, file)? {
+                            note_down(folder, log, state, op, path, file, .Folder)?
+                            return .Folder(file)
+                        }
+                        note_down(folder, log, state, op, path, file, .Missing)?
+                    }
+                    fail source_failed(log, op, path, folder, failure)
+                }
+            }
+            Found { folder: i, file, known }
+        },
     }
-    let known = Source.describe(file) catch {
-        failure => {
-            if counts_as_missing(folder, failure) { note_down(folder, log, state, op, path, file, .Missing)? }
-            fail source_failed(log, op, path, folder, failure)
-        }
+    if inner {
+        record_seen(folder, log, state, op, path, found)?
+        fail refuse(log, op, path, folder.source, .NotSupported, std.os.ENOTDIR)
     }
-    Found { folder: i, file, known }
+    .File(found)
+}
+
+/// A locked run must be able to give every answer that needs no bytes, too.
+priv fn record_seen(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, found: Found) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if folder.data is .Recording(_) { note_down(folder, log, state, op, path, found.file, unhashed(found.known))? }
 }
 
 priv fn read_file(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<u8> needs { std.sys.Fs, Source } fails { std.sys.IoError } {
@@ -112,18 +138,16 @@ priv fn read_file(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex
 }
 
 priv fn read_file_into(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, mut into: std.bytes.Bytes) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
-    let opened = begin(folders, log, state, op, path)?
+    let .File(found) = look(folders, log, state, op, path)? else { fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR) }
+    let opened = begin(folders, log, state, op, path, move found)?
     defer finish(state, opened)
     let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, mut into)?
 }
 
 priv fn open_file(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
-    match find(folders, path) {
-        .Root(_) => fail unsupported(folders, log, op, path),
-        .File { .. } => if !(how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow) { fail read_only(folders, log, op, path) },
-        _ => (),
-    }
-    let opened = begin(folders, log, state, op, path)?
+    if find(folders, path) is .File { .. } && !(how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow) { fail read_only(folders, log, op, path) }
+    let .File(found) = look(folders, log, state, op, path)? else { fail unsupported(folders, log, op, path) }
+    let opened = begin(folders, log, state, op, path, move found)?
     if folders.list[opened.folder].fetch is .Whole {
         // Reading the first byte fetches the whole file.
         let first = std.bytes.Bytes.new()
@@ -145,15 +169,11 @@ priv fn stat_of(file: Place, known: Described) -> std.sys.Stat {
 }
 
 priv fn stat_path(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> std.sys.Stat needs { std.sys.Fs, Source } fails { std.sys.IoError } {
-    if find(folders, path) is .Root(i) {
-        let folder: view Folder = folders.list[i]
-        let place = Place { source: folder.source.clone(), address: folder.address.clone(), name: "" }
-        return std.sys.Stat { kind: .Dir, ..stat_of(place, Described { size: 0, version: .None }) }
+    let found = match look(folders, log, state, op, path)? {
+        .File(found) => found,
+        .Folder(place) => return std.sys.Stat { kind: .Dir, ..stat_of(place, Described { size: 0, version: .None }) },
     }
-    let found = describe(folders, log, state, op, path)?
-    let folder: view Folder = folders.list[found.folder]
-    // A locked run must be able to answer this too.
-    if folder.data is .Recording(_) { note_down(folder, log, state, op, path, found.file, unhashed(found.known))? }
+    record_seen(folders.list[found.folder], log, state, op, path, found)?
     stat_of(found.file, found.known)
 }
 
@@ -168,6 +188,7 @@ priv fn resolve_path(folders: Folders, log: Shared<Mutex<Log>>, path: str) -> st
     match find(folders, path) {
         .Root(i) => shown(folders.list[i].path),
         .File { folder, name } => "${folders.list[folder].path}/$name",
+        .Inner { folder, name } if folders.list[folder].listing => "${folders.list[folder].path}/$name",
         _ => fail refuse_path(folders, log, "resolve", path, .NotSupported, std.os.ENOTDIR),
     }
 }
@@ -180,7 +201,7 @@ priv fn not_a_link(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mute
 priv fn refuse_path(folders: Folders, log: Shared<Mutex<Log>>, op: str, path: str, move why: Why, code: i32) -> std.sys.IoError {
     let source = match find(folders, path) {
         .Outside => return refuse(log, op, path, "", .NotListed, std.os.EACCES),
-        .Root(i) | .File { folder: i, .. } | .NotDir(i) => folders.list[i].source.clone(),
+        .Root(i) | .File { folder: i, .. } | .Inner { folder: i, .. } => folders.list[i].source.clone(),
     }
     refuse(log, op, path, source, move why, code)
 }
@@ -193,13 +214,24 @@ priv fn read_only(folders: Folders, log: Shared<Mutex<Log>>, op: str, path: str)
     refuse_path(folders, log, op, path, .ReadOnly, std.os.EROFS)
 }
 
-priv fn sync_folder(folders: Folders, log: Shared<Mutex<Log>>, path: str) fails { std.sys.IoError } {
-    if !(find(folders, path) is .Root(_)) { fail unsupported(folders, log, "sync_dir_os", path) }
+priv fn sync_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    if !is_folder(folders, log, state, "sync_dir_os", path)? { fail unsupported(folders, log, "sync_dir_os", path) }
 }
 
 /// Making a folder that is already there changes nothing.
-priv fn make_folder(folders: Folders, log: Shared<Mutex<Log>>, path: str) fails { std.sys.IoError } {
-    if !(find(folders, path) is .Root(_)) { fail read_only(folders, log, "make_dir_all", path) }
+priv fn make_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    if !is_folder(folders, log, state, "make_dir_all", path)? { fail read_only(folders, log, "make_dir_all", path) }
+}
+
+/// Without `listing` only a listed folder is one, and the source is not asked.
+priv fn is_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> bool needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    match find(folders, path) {
+        .Root(_) => true,
+        .File { folder, .. } | .Inner { folder, .. } if folders.list[folder].listing => try { stat_path(folders, log, state, op, path)?.kind is .Dir } catch {
+            e => if e.kind is .NotFound | .NotDir { false } else { fail e }
+        },
+        _ => false,
+    }
 }
 
 priv fn read_only_pair(folders: Folders, log: Shared<Mutex<Log>>, op: str, from: str, to: str) -> std.sys.IoError {

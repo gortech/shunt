@@ -4,11 +4,19 @@ pub struct Server {
     files: Map<str, Vec<u8>> = Map.new()
     version: str = "v1"
     broken: Option<Failure> = .None
+    /// Answers "forbidden" when it is asked about a file that is missing.
+    hides_missing: bool = false
     missing_bytes: u64 = 0
     ignores_range: bool = false
     fetched_version: Option<str> = .None
     fetches: Vec<str> = []
     asked: u64 = 0
+    /// Answers for listings alone, instead of what `files` gives. A name in `files` that ends in `/`
+    /// is an empty folder.
+    listing: Option<Result<Vec<Entry>, Failure>> = .None
+    /// Folders that cannot be listed, by name.
+    closed: Map<str, Failure> = Map.new()
+    lists: Vec<str> = []
 }
 
 pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source } {
@@ -16,7 +24,7 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
         Shared.with_mutex(server) { mut s =>
             s.asked += 1
             if s.broken is .Some(failure) { fail failure.clone() }
-            let .Some(bytes) = s.files.lookup(file.name) else { fail .Missing }
+            let .Some(bytes) = s.files.lookup(file.name) else { fail if s.hides_missing { Failure.Forbidden } else { Failure.Missing } }
             Described { size: bytes.len(), version: given(s.version) }
         }
     }
@@ -32,6 +40,33 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
             Fetched { bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.version) }
         }
     }
+    fn list(folder: Place, enough: Option<u64>) -> Vec<Entry> fails { Failure } {
+        Shared.with_mutex(server) { mut s =>
+            s.lists.push("${folder.name} ${enough ?? 0}")
+            if s.broken is .Some(failure) { fail failure.clone() }
+            if s.closed.lookup(folder.name) is .Some(failure) { fail failure }
+            match s.listing {
+                .Some(.Ok(entries)) => entries.clone(),
+                .Some(.Err(failure)) => fail failure.clone(),
+                .None => entries_in(s.files, folder.name)?,
+            }
+        }
+    }
+}
+
+priv fn entries_in(files: Map<str, Vec<u8>>, folder: str) -> Vec<Entry> fails { Failure } {
+    let start = if folder.is_empty() { "" } else { "$folder/" }
+    let found: Set<(str, bool)> = Set.new()
+    let there = folder.is_empty()
+    for path in files.keys() {
+        if !path.starts_with(start) { continue }
+        there = true
+        let rest = path[start.len()..].clone()
+        let parts = rest.split("/")
+        if !parts[0].is_empty() { let _ = found.insert((parts[0].clone(), parts.len() > 1)) }
+    }
+    if !there { fail .Missing }
+    found.items().map { found => Entry { name: found.0.clone(), is_folder: found.1 } }
 }
 
 priv fn given(version: str) -> Option<str> {
@@ -60,7 +95,7 @@ priv fn fetches(server: Shared<Mutex<Server>>) -> Vec<str> {
 }
 
 priv fn requests(server: Shared<Mutex<Server>>) -> u64 {
-    Shared.with_mutex(server) { mut s => s.asked + s.fetches.len() }
+    Shared.with_mutex(server) { mut s => s.asked + s.fetches.len() + s.lists.len() }
 }
 
 priv fn last(log: Shared<Mutex<Log>>) -> Option<Cause> {
