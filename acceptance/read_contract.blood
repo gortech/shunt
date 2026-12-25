@@ -1,8 +1,8 @@
 namespace acceptance
 
 /// What reading in the folder `root` gives, one line per question. The same files must give the
-/// same lines wherever they are. It asks nothing about dates, listings or changes, where a remote
-/// folder is meant to differ.
+/// same lines wherever they are. It asks nothing about dates or changes, where a remote folder is
+/// meant to differ.
 pub fn read_contract(root: str) -> Vec<str> needs { std.sys.Fs } {
     let lines: Vec<str> = []
     for name in ["small.txt", "large.bin", "empty", "sub/a#b %41?.txt", "./sub//a#b %41?.txt", "missing", "sub/missing", "small.txt/"] {
@@ -16,6 +16,24 @@ pub fn read_contract(root: str) -> Vec<str> needs { std.sys.Fs } {
     lines.push("link ${told(try std.sys.Fs.read_link("$root/small.txt"))}")
     lines.push("folder ${told(try std.sys.Fs.read(root))}")
     lines.push("folder is there ${told(try std.sys.Fs.exists(root))}")
+    lines
+}
+
+/// What finding the files in the folder `root` gives, for folders that can be listed. Opening a
+/// folder is left out, because only a real disk does that.
+pub fn folder_contract(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let lines: Vec<str> = []
+    match try std.fs_ops.walk_dir(root) {
+        .Ok(entries) => for entry in entries { lines.push("walk ${entry.path[root.len()..]} ${entry.is_dir} ${entry.depth}") },
+        .Err(e) => lines.push("walk ${e.kind}"),
+    }
+    for name in ["", "sub", "sub/", "./sub//deep", "sub/deep/x", "sub/deep/x/", "small.txt", "small.txt/", "missing", "missing/"] {
+        let path = "$root/$name"
+        lines.push("list $name ${match try std.sys.Fs.list(path) { .Ok(entries) => "$entries", .Err(e) => "${e.kind}" }}")
+        lines.push("kind $name ${match try std.sys.Fs.stat(path) { .Ok(s) => "${s.kind}", .Err(e) => "${e.kind}" }}")
+        lines.push("exists $name ${told(try std.sys.Fs.exists(path))}")
+        lines.push("read $name ${told(try std.sys.Fs.read(path))}")
+    }
     lines
 }
 
