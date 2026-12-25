@@ -1,0 +1,469 @@
+namespace shunt
+
+pub struct Server {
+    files: Map<str, Vec<u8>> = Map.new()
+    version: str = "v1"
+    broken: Option<Failure> = .None
+    missing_bytes: u64 = 0
+    ignores_range: bool = false
+    fetched_version: Option<str> = .None
+    fetches: Vec<str> = []
+}
+
+pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source } {
+    fn describe(file: Place) -> Described fails { Failure } {
+        Shared.with_mutex(server) { mut s =>
+            if s.broken is .Some(failure) { fail failure.clone() }
+            let .Some(bytes) = s.files.lookup(file.name) else { fail .Missing }
+            Described { size: bytes.len(), version: given(s.version) }
+        }
+    }
+    fn fetch(file: Place, _known: Described, range: Option<Range>) -> Fetched fails { Failure } {
+        Shared.with_mutex(server) { mut s =>
+            if s.broken is .Some(failure) { fail failure.clone() }
+            let .Some(bytes) = s.files.lookup(file.name) else { fail .Missing }
+            let (from, len): (u64, u64) = match range {
+                .Some(r) if !s.ignores_range => (r.from, r.len),
+                _ => (0, bytes.len()),
+            }
+            s.fetches.push(if range is .None { file.name.clone() } else { "${file.name} $from+$len" })
+            Fetched { bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.version) }
+        }
+    }
+}
+
+priv fn given(version: str) -> Option<str> {
+    if version.is_empty() { .None } else { .Some(version.clone()) }
+}
+
+priv fn serving(name: str, text: str) -> Shared<Mutex<Server>> {
+    let server = Server {}
+    server.files.insert(name.clone(), std.bytes.of_str(text))
+    Shared.new_mutex<Server>(server)
+}
+
+priv fn change(server: Shared<Mutex<Server>>, name: str, text: str, version: str) {
+    Shared.with_mutex(server) { mut s =>
+        s.files.insert(name.clone(), std.bytes.of_str(text))
+        s.version = version.clone()
+    }
+}
+
+priv fn break_with(server: Shared<Mutex<Server>>, failure: Option<Failure>) {
+    Shared.with_mutex(server) { mut s => s.broken = failure.clone() }
+}
+
+priv fn fetches(server: Shared<Mutex<Server>>) -> Vec<str> {
+    Shared.with_mutex(server) { mut s => s.fetches.clone() }
+}
+
+priv fn last(log: Shared<Mutex<Log>>) -> Option<Cause> {
+    Shared.with_mutex(log) { mut l => l.last.clone() }
+}
+
+priv fn data() -> Folder {
+    Folder { path: "/data", source: "far", address: "x://y" }
+}
+
+priv fn kind_of<T>(move result: Result<T, std.sys.IoError>) -> Option<std.sys.IoKind> {
+    match move result { .Ok(_) => .None, .Err(e) => .Some(e.kind) }
+}
+
+priv fn part(fd: std.os.Fd, at: u64, len: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let into = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd, at, len, mut into)?
+    assert n == into.len()
+    std.text.from_utf8(std.bytes.Bytes.into_vec(move into))?
+}
+
+test "every way to read a file gives its bytes" {
+    let server = serving("a/f", "hello world")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let path = std.path.OsPath.from_str("/data/a/f")
+        assert std.sys.Fs.read("/data/a/f")? == std.bytes.of_str("hello world")
+        assert std.sys.Fs.read_text("/data/a/f")? == "hello world"
+        let into = std.bytes.Bytes.new()
+        std.sys.Fs.read_into("/data/a/f", mut into)?
+        std.sys.Fs.read_into_os(path, mut into)?
+        assert into.view_of() == std.bytes.of_str("hello worldhello world").view_of()
+        let mapped = std.sys.Fs.mmap_ro_os(path)?
+        defer mapped.close() catch { _ => () }
+        assert mapped.view_of() == std.bytes.of_str("hello world").view_of()
+
+        let fd = std.sys.Fs.open("/data/a/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert part(fd, 6, 3)? == "wor"
+        assert part(fd, 6, 100)? == "world"
+        assert part(fd, 11, 1)? == ""
+        assert part(fd, std.u64.MAX, 1)? == ""
+        assert std.sys.Fs.size(fd)? == 11
+        let map = std.sys.Fs.mmap_ro_fd(fd)?
+        defer map.close() catch { _ => () }
+        assert map.view_of() == std.bytes.of_str("hello world").view_of()
+        let shared = std.sys.Fs.mmap_shm_ro_fd(fd)?
+        defer shared.close() catch { _ => () }
+        assert shared.len() == 11
+        assert shared.load_u32_le(0) == 0x6c6c6568
+    }
+}
+
+test "reading on from the last position ends with nothing" {
+    let server = serving("f", "abcdef")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("/data/f"), .ReadNonBlock, 0)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let into = std.bytes.Bytes.new()
+        assert std.sys.Fs.read_some_max(fd, mut into, 0)? == 0
+        assert std.sys.Fs.read_some_max(fd, mut into, 2)? == 2
+        assert std.sys.Fs.read_some(fd, mut into)? == 4
+        assert std.sys.Fs.read_some(fd, mut into)? == 0
+        assert into.view_of() == std.bytes.of_str("abcdef").view_of()
+    }
+}
+
+test "an empty file has no bytes" {
+    let server = serving("f", "")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert std.sys.Fs.read_text("/data/f")? == ""
+    }
+}
+
+test "opening again fetches nothing until the version changes" {
+    let server = serving("f", "old")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let before = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move before)
+        assert std.sys.Fs.read_text("/data/f")? == "old"
+        assert fetches(server).len() == 1
+        change(server, "f", "newer", "v2")
+        assert std.sys.Fs.read_text("/data/f")? == "newer"
+        assert part(before, 0, 9)? == "old"
+        assert std.sys.Fs.stat_fd(before)?.inode != std.sys.Fs.stat("/data/f")?.inode
+        assert fetches(server).len() == 2
+    }
+}
+
+test "a file without a version is fetched at every open and stays fixed while open" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    change(server, "f", "one", "")
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let first = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move first)
+        change(server, "f", "two", "")
+        if true {
+            let second = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move second)
+            assert part(second, 0, 3)? == "two"
+        }
+        assert part(first, 0, 3)? == "one"
+        assert std.sys.Fs.read_text("/data/f")? == "two"
+        assert fetches(server).len() == 3
+    }
+}
+
+test "a file says its size, and the same identity by path and by descriptor" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let path = std.path.OsPath.from_str("/data/f")
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        for s in [std.sys.Fs.stat("/data/f")?, std.sys.Fs.stat_os(path)?, std.sys.Fs.stat_follow_os(path)?] {
+            assert s == std.sys.Fs.stat_fd(fd)?
+            assert s.kind is .File
+            assert s.len == 3
+            assert s.inode != 0
+        }
+        assert std.sys.Fs.stat("/data")?.kind is .Dir
+        assert std.sys.Fs.exists("/data")?
+        assert std.sys.Fs.exists("/data/f")?
+        assert std.sys.Fs.exists_os(path)?
+        assert !std.sys.Fs.exists("/data/g")?
+        assert !std.sys.Fs.exists("/data/f/")?
+        assert std.sys.Fs.resolve("//data/./f")? == "/data/f"
+        assert std.sys.Fs.resolve("/data/")? == "/data"
+    }
+}
+
+test "only a missing file is not found" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert kind_of(try std.sys.Fs.read("/data/g")) is .Some(.NotFound)
+        assert last(log) == .Some(Cause { op: "read", path: "/data/g", source: "far", why: .Source(.Missing) })
+        let others: Vec<Failure> = [.Forbidden, .Changed, .Unreachable("no route"), .BadReply("odd"), .BadAddress("odd"), .NoSource]
+        for failure in others {
+            break_with(server, .Some(failure.clone()))
+            for kind in [
+                kind_of(try std.sys.Fs.read("/data/f")),
+                open_kind("/data/f", .Read),
+                kind_of(try std.sys.Fs.stat("/data/f")),
+                kind_of(try std.sys.Fs.exists("/data/f")),
+            ] {
+                assert kind is .Some(_)
+                assert !(kind is .Some(.NotFound))
+            }
+            assert last(log) == .Some(Cause { op: "exists", path: "/data/f", source: "far", why: .Source(failure.clone()) })
+        }
+    }
+}
+
+test "a folder can treat forbidden as missing" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    break_with(server, .Some(.Forbidden))
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([Folder { forbidden_is_missing: true, ..data() }])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert !std.sys.Fs.exists("/data/f")?
+        assert kind_of(try std.sys.Fs.read("/data/f")) is .Some(.NotFound)
+    }
+}
+
+test "an answer that is short or of another version is never served or kept" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        Shared.with_mutex(server) { mut s => s.missing_bytes = 1 }
+        assert kind_of(try std.sys.Fs.read("/data/f")) is .Some(_)
+        Shared.with_mutex(server) { mut s => s.missing_bytes = 0 }
+        for wrong in ["v2", ""] {
+            Shared.with_mutex(server) { mut s => s.fetched_version = .Some(wrong.clone()) }
+            let into = std.bytes.Bytes.from_vec(std.bytes.of_str("before"))
+            assert kind_of(try std.sys.Fs.read_into("/data/f", mut into)) is .Some(_)
+            assert into.view_of() == std.bytes.of_str("before").view_of()
+        }
+        Shared.with_mutex(server) { mut s => s.fetched_version = .None }
+        assert std.sys.Fs.read_text("/data/f")? == "abc"
+    }
+    assert last(log) is .Some(Cause { why: .Source(.Changed), .. })
+}
+
+test "nothing reaches the disk below, listed or not" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End } {
+        std.sys.Fs.make_dir_all("/data")?
+        std.sys.Fs.write("/data/g", std.bytes.of_str("local"))?
+        std.sys.Fs.write("/secret", std.bytes.of_str("local"))?
+        provide { Source.Scripted(server), Remote(folders, log) } {
+            assert kind_of(try std.sys.Fs.read("/data/g")) is .Some(.NotFound)
+            for path in ["/secret", "/data/../secret", "secret"] {
+                assert kind_of(try std.sys.Fs.read(path)) is .Some(.Denied)
+                assert kind_of(try std.sys.Fs.exists(path)) is .Some(.Denied)
+                assert kind_of(try std.sys.Fs.list(path)) is .Some(.Denied)
+                assert kind_of(try std.sys.Fs.write(path, [])) is .Some(.Denied)
+                assert kind_of(try std.sys.Fs.resolve(path)) is .Some(.Denied)
+            }
+            assert last(log) is .Some(Cause { op: "resolve", path: "secret", source: "", why: .NotListed })
+        }
+        assert std.sys.Fs.read_text("/secret")? == "local"
+    }
+}
+
+test "every change and every listing is refused" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    let f = "/data/f"
+    let path = std.path.OsPath.from_str(f)
+    let time = std.sys.FileTime.Omit
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        for kind in [
+            kind_of(try std.sys.Fs.write(f, [1])),
+            kind_of(try std.sys.Fs.write_os(path, [1])),
+            kind_of(try std.sys.Fs.remove(f)),
+            kind_of(try std.sys.Fs.remove_os(path)),
+            kind_of(try std.sys.Fs.remove_tree(f)),
+            kind_of(try std.sys.Fs.make_dir_all("/data/d")),
+            kind_of(try std.sys.Fs.create_dir_mode("/data/d", 0)),
+            kind_of(try std.sys.Fs.create_dir_mode_os(std.path.OsPath.from_str("/data/d"), 0)),
+            kind_of(try std.sys.Fs.set_times(f, time, time)),
+            kind_of(try std.sys.Fs.set_times_nofollow(f, time, time)),
+            kind_of(try std.sys.Fs.symlink("t", f)),
+            kind_of(try std.sys.Fs.rename(f, "/data/g")),
+            kind_of(try std.sys.Fs.rename_os(path, path)),
+            kind_of(try std.sys.Fs.exchange(f, "/data/g")),
+            kind_of(try std.sys.Fs.link_os(path, path)),
+            kind_of(try std.sys.Fs.copy_file_with(f, "/data/g", std.sys.CopyOptions {})),
+        ] {
+            assert kind is .Some(.Other { code }) && code == std.os.EROFS
+        }
+        let hows: Vec<std.sys.OpenHow> = [.WriteOnly, .WriteOnlyNoFollow, .ReadWrite, .ReadWriteCreate, .ReadWriteCreateNoFollow, .ReadCreate, .Truncate, .Append, .CreateNew, .ReadWriteNoFollow, .ReadWriteCreateNew, .ReadWriteCreateTrunc]
+        for how in hows {
+            assert open_kind("/data/f", how) is .Some(.Other { code }) && code == std.os.EROFS
+        }
+        let fd = std.sys.Fs.open(f, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert kind_of(try std.sys.Fs.write_all(fd, [1])) is .Some(.Other { code }) && code == std.os.EBADF
+        assert kind_of(try std.sys.Fs.write_at(fd, 0, [1])) is .Some(.Other { code }) && code == std.os.EBADF
+        assert kind_of(try std.sys.Fs.truncate(fd, 0)) is .Some(.Invalid)
+        assert kind_of(try std.sys.Fs.set_times_fd(fd, time, time)) is .Some(.Other { code }) && code == std.os.EROFS
+        assert part(fd, 0, 3)? == "abc"
+        assert kind_of(try std.sys.Fs.list("/data")) is .Some(.Other { code }) && code == std.os.ENOTSUP
+        assert kind_of(try std.sys.Fs.list_lossless("/data")) is .Some(.Other { code }) && code == std.os.ENOTSUP
+        assert open_kind("/data", .Read) is .Some(.Other { code }) && code == std.os.ENOTSUP
+        assert kind_of(try std.sys.Fs.read("/data")) is .Some(.IsDir)
+        assert kind_of(try std.sys.Fs.read("/data/f/")) is .Some(.NotDir)
+        assert kind_of(try std.sys.Fs.read_link("/data/g")) is .Some(.NotFound)
+        assert kind_of(try std.sys.Fs.read_link(f)) is .Some(.Invalid)
+    }
+    assert last(log) is .Some(Cause { op: "read_link", source: "far", why: .NotSupported, .. })
+}
+
+priv fn open_kind(path: str, how: std.sys.OpenHow) -> Option<std.sys.IoKind> needs { std.sys.Fs } {
+    match try std.sys.Fs.open(path, how) {
+        .Ok(fd) => { std.sys.Fs.close_quiet(move fd); .None },
+        .Err(e) => .Some(e.kind),
+    }
+}
+
+test "locks and flushes succeed, because nothing can write" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .SharedNonBlocking)?
+        std.sys.Fs.lock(fd, .RangeShared { start: 0, len: 1 })?
+        std.sys.Fs.lock(fd, .Unlock)?
+        std.sys.Fs.sync(fd, .Stable)?
+        assert std.sys.Fs.native_fd(fd) is .None
+        assert !std.sys.Fs.allow_native_child_mutations(fd)
+        std.sys.Fs.make_dir_all("/data")?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/data"))?
+        assert std.sys.Fs.temp_seed("x").0 == 0
+    }
+}
+
+test "a descriptor from elsewhere is refused by every operation" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    let time = std.sys.FileTime.Omit
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.os.from_raw(3)
+        let into = std.bytes.Bytes.new()
+        match try std.sys.Fs.mmap_ro_fd(fd) {
+            .Ok(map) => { map.close() catch { _ => () }; assert false },
+            .Err(e) => assert e.kind is .Other { code } && code == std.os.EBADF,
+        }
+        match try std.sys.Fs.mmap_shm_ro_fd(fd) {
+            .Ok(map) => { map.close() catch { _ => () }; assert false },
+            .Err(e) => assert e.kind is .Other { code } && code == std.os.EBADF,
+        }
+        for kind in [
+            kind_of(try std.sys.Fs.read_at(fd, 0, 1, mut into)),
+            kind_of(try std.sys.Fs.read_some(fd, mut into)),
+            kind_of(try std.sys.Fs.read_some_max(fd, mut into, 1)),
+            kind_of(try std.sys.Fs.stat_fd(fd)),
+            kind_of(try std.sys.Fs.size(fd)),
+            kind_of(try std.sys.Fs.lock(fd, .Shared)),
+            kind_of(try std.sys.Fs.sync(fd, .Stable)),
+            kind_of(try std.sys.Fs.write_all(fd, [1])),
+            kind_of(try std.sys.Fs.write_at(fd, 0, [1])),
+            kind_of(try std.sys.Fs.truncate(fd, 0)),
+            kind_of(try std.sys.Fs.set_times_fd(fd, time, time)),
+            kind_of(try std.sys.Fs.close(move fd)),
+        ] {
+            assert kind is .Some(.Other { code }) && code == std.os.EBADF
+        }
+    }
+    assert last(log) is .Some(Cause { op: "close", why: .NotOpen, .. })
+}
+
+test "a path that is not valid text is refused" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let bytes = std.bytes.of_str("/data/")
+        bytes.push(0xff)
+        assert kind_of(try std.sys.Fs.stat_os(std.path.OsPath.from_bytes(bytes))) is .Some(.Denied)
+        assert last(log) is .Some(Cause { op: "stat_os", why: .NotListed, .. })
+    }
+}
+
+test "two open files without versions never share bytes" {
+    let server = serving("long", "a".repeat(234))
+    defer Shared.release_mutex<Server>(move server)
+    change(server, "short", "b".repeat(34), "")
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/long", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        for _ in 0..20 { assert std.sys.Fs.read_text("/data/short")? == "b".repeat(34) }
+        assert part(fd, 0, 234)? == "a".repeat(234)
+    }
+}
+
+priv layer Source.Overtaken(state: Shared<Mutex<State>>, fd: i32): Source needs { Source } {
+    fn describe(file: Place) -> Described fails { Failure } { Source.describe(file)? }
+    fn fetch(_file: Place, _known: Described, _range: Option<Range>) -> Fetched fails { Failure } {
+        assert move_position(state, fd, 2) == 2
+        fail .Unreachable("gone")
+    }
+}
+
+test "a failed read does not give another thread's bytes again" {
+    let server = serving("f", "abcdef")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server) } {
+        let fd = open_file(folders, log, state, "open", "/data/f", .Read)?
+        let into = std.bytes.Bytes.new()
+        provide { Source.Overtaken(state, fd) } {
+            assert kind_of(try read_next(folders, log, state, "read_some", fd, 2, mut into)) is .Some(_)
+        }
+        assert read_next(folders, log, state, "read_some", fd, 9, mut into)? == 2
+        assert into.view_of() == std.bytes.of_str("ef").view_of()
+    }
+}

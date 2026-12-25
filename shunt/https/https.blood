@@ -1,0 +1,104 @@
+namespace shunt.https
+
+/// Files at `http://` and `https://` addresses, for folders whose source is `name`.
+pub layer Https(name: str): shunt.Source needs { shunt.Source, http.Client } {
+    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+        if file.source != name { return shunt.Source.describe(file)? }
+        https_describe(file)?
+    }
+
+    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+        if file.source != name { return shunt.Source.fetch(file, known, range)? }
+        https_fetch(file, known, range)?
+    }
+}
+
+priv fn https_describe(file: shunt.Place) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
+    let reply = https_send(http.ClientRequest.head(https_url(file)?))?
+    https_check(reply, 200)?
+    let size = std.num.parse_u64(reply.headers.get("Content-Length") ?? "") catch { _ => fail .BadReply("no stated size") }
+    shunt.Described { size, version: https_etag(reply) }
+}
+
+priv fn https_fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched needs { http.Client } fails { shunt.Failure } {
+    // The default total limit would stop a large download that is still moving.
+    let request = http.ClientRequest.get(https_url(file)?).with_timeout(http.ClientTimeout { total_ms: 0 })
+    if known.version is .Some(version) { https_header(mut request, "If-Match", version)? }
+    let status: u16 = 200
+    let len = known.size
+    let content_range: Option<str> = .None
+    if range is .Some(part) {
+        let last = part.from + part.len - 1
+        https_header(mut request, "Range", "bytes=${part.from}-$last")?
+        status = 206
+        len = part.len
+        content_range = .Some("bytes ${part.from}-$last/${known.size}")
+    }
+    // The client holds error replies to this limit too, so a short range must not shrink it.
+    request.max_response_bytes = std.num.max(len, 65_536)
+    let reply = https_send(move request)?
+    https_check(reply, status)?
+    if content_range is .Some(want) && reply.headers.get("Content-Range") != .Some(want.clone()) {
+        fail .BadReply("Content-Range is not $want")
+    }
+    if reply.body.len() != len { fail .BadReply("${reply.body.len()} bytes, not $len") }
+    shunt.Fetched { version: https_etag(reply), bytes: std.mem.take(mut reply.body) }
+}
+
+/// The file's address. Each part of the name is encoded, so that none of it reads as URL syntax.
+priv fn https_url(file: shunt.Place) -> str fails { shunt.Failure } {
+    let address = file.address
+    let web = address.starts_with("http://") || address.starts_with("https://")
+    // With nothing after "://", the file's name would become the host.
+    if !web || address.ends_with("://") || address.contains("?") || address.contains("#") {
+        fail .BadAddress("not an http:// or https:// folder address: $address")
+    }
+    let url = std.text.strip_suffix(address, "/") ?? address.clone()
+    for part in file.name.split("/") {
+        url.push("/")
+        std.url.encode_component(mut url, part)
+    }
+    url
+}
+
+priv fn https_header(mut request: http.ClientRequest, name: str, value: str) fails { shunt.Failure } {
+    request.headers.set(name, value) catch { _ => fail .BadReply("cannot send $name: $value") }
+}
+
+priv fn https_send(move request: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { shunt.Failure } {
+    https_header(mut request, "Accept-Encoding", "identity")?
+    http.Client.execute(request) catch { e => fail https_failure(e) }
+}
+
+priv fn https_failure(error: http.ClientError) -> shunt.Failure {
+    let text = error.describe()
+    match error {
+        .Request { kind, .. } => match kind {
+            .InvalidUrl(_) | .Insecure => .BadAddress(text),
+            .Connect(_) | .Dns { .. } | .Tls { .. } | .Timeout(_) | .Transport(_) | .Cancelled => .Unreachable(text),
+            _ => .BadReply(text),
+        },
+        .Response { .. } => .BadReply(text),
+    }
+}
+
+priv fn https_check(reply: http.ClientResponse, status: u16) fails { shunt.Failure } {
+    if reply.status == 404 { fail .Missing }
+    if reply.status == 403 { fail .Forbidden }
+    if reply.status == 412 { fail .Changed }
+    if reply.status >= 300 && reply.status < 400 {
+        let target = reply.headers.get("Location") ?? "an unnamed address"
+        fail .BadReply("status ${reply.status}, a redirect to $target")
+    }
+    if reply.status != status { fail .BadReply("status ${reply.status}, not $status") }
+    // Encoded bytes are not the file's bytes, and their count is not the file's size.
+    for coding in reply.headers.get_all("Content-Encoding") {
+        if !std.text.eq_ignore_ascii_case(coding, "identity") { fail .BadReply("the reply is encoded as $coding") }
+    }
+}
+
+/// Only a strong ETag promises the same bytes; a weak one is no version.
+priv fn https_etag(reply: http.ClientResponse) -> Option<str> {
+    let tag = reply.headers.get("ETag") ?? ""
+    if tag.len() > 2 && tag.starts_with("\"") && tag.ends_with("\"") { .Some(tag) } else { .None }
+}

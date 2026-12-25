@@ -1,0 +1,31 @@
+namespace acceptance
+
+priv fn checksum(database: str, name: str, fetch: shunt.Fetch, keep: shunt.Keep) -> str needs { std.sys.Fs, http.Client } fails { std.sys.IoError, shunt.BadFolder } {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "https://physionet-open.s3.amazonaws.com/$database/1.0.0", fetch, keep: keep.clone() }])?
+    provide { std.sys.MemFs, shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+        std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/$name")?))
+    }
+}
+
+@tag("live")
+@timeout(ms: 300_000)
+test "a recording and its header match their published checksums in every combination" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
+        for fetch in [shunt.Fetch.Whole, .Pieces] {
+            for keep in [shunt.Keep.Memory, .Folder("/kept")] {
+                assert checksum("mitdb", "100.dat", fetch, keep)? == "b2ea3c250e56e48f4b7b90697832b8ecd1afa1e0bb31f2dcfea4ed6e1075a639"
+                assert checksum("mitdb", "100.hea", fetch, keep)? == "60ebc904c7bf3e04d142638d3fd5c903e8dc9f10f1ea3264e07926aa089ee75e"
+            }
+        }
+    }
+}
+
+@tag("live")
+@timeout(ms: 300_000)
+test "a file of 10.8 MB is read whole, past the HTTP client's default size limit" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
+        assert checksum("slpdb", "slp01a.dat", .Whole, .Memory)? == "80f04f98de84c6e342ffda59b597c70d956501f1a827cf2fea04d112c8cd7257"
+    }
+}

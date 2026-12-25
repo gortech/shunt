@@ -1,0 +1,101 @@
+namespace shunt
+
+/// How a folder's files are fetched.
+@derive(Copy, Eq)
+pub enum Fetch {
+    /// The whole file when it is opened.
+    Whole
+    /// Only the parts that are read, when they are read. The source must give a version.
+    Pieces
+}
+
+/// Where a folder's fetched bytes are kept.
+@derive(Eq)
+pub enum Keep {
+    Memory
+    /// In this local folder, for later runs too. Only shunt should change what is in it.
+    Folder(str)
+}
+
+/// A remote folder and the local path it appears under.
+pub struct Folder {
+    /// The absolute local path the files appear under.
+    pub path: str
+    /// The name of the source that serves the folder.
+    pub source: str
+    pub address: str
+    pub fetch: Fetch = .Whole
+    pub keep: Keep = .Memory
+    /// Report a "forbidden" answer as "not found". Some servers answer that for missing files.
+    pub forbidden_is_missing: bool = false
+}
+
+/// A checked list of folders.
+pub struct Folders {
+    priv list: Vec<Folder>
+}
+
+/// The first folder in a list that cannot be used, by its local path.
+@derive(Eq, Show)
+pub struct BadFolder {
+    pub path: str
+    pub why: str
+}
+
+priv enum Spot {
+    Outside
+    Root(u64)
+    File { folder: u64, name: str }
+    /// It ends in `/`, so it can only name a folder inside a listed one, and those are unknown.
+    NotDir(u64)
+}
+
+/// Checks `list`. Folders may not overlap, so that every path belongs to one folder.
+pub fn Folders.new(move list: Vec<Folder>) -> Folders fails { BadFolder } {
+    let checked: Vec<Folder> = Vec.with_capacity(list.len())
+    for folder in move list {
+        let .Some(clean) = clean_path(folder.path) else { fail bad(folder, "the local path must be absolute and without `..`") }
+        if folder.source.is_empty() { fail bad(folder, "no source name") }
+        if folder.address.is_empty() { fail bad(folder, "no address") }
+        for other in checked {
+            if clean == other.path || clean.starts_with("${other.path}/") || other.path.starts_with("$clean/") {
+                fail bad(folder, "overlaps ${shown(other.path)}")
+            }
+        }
+        checked.push(Folder { path: clean, ..folder })
+    }
+    Folders { list: checked }
+}
+
+priv fn bad(folder: Folder, why: str) -> BadFolder {
+    BadFolder { path: folder.path.clone(), why: why.clone() }
+}
+
+priv fn clean_path(path: str) -> Option<str> {
+    if !path.starts_with("/") { return .None }
+    let clean = ""
+    for part in path.split("/") {
+        if part == ".." { return .None }
+        if part.is_empty() || part == "." { continue }
+        clean.push("/")
+        clean.push(part)
+    }
+    .Some(clean)
+}
+
+priv fn shown(clean: str) -> str {
+    if clean.is_empty() { "/" } else { clean.clone() }
+}
+
+priv fn find(folders: Folders, path: str) -> Spot {
+    let .Some(clean) = clean_path(path) else { return .Outside }
+    for i in 0..folders.list.len() {
+        let root: view str = folders.list[i].path
+        if clean == root { return .Root(i) }
+        if clean.starts_with("$root/") {
+            if path.ends_with("/") || path.ends_with("/.") { return .NotDir(i) }
+            return .File { folder: i, name: clean[root.len() + 1..].clone() }
+        }
+    }
+    .Outside
+}

@@ -1,0 +1,131 @@
+namespace shunt
+
+priv fn in_pieces() -> Folder {
+    Folder { fetch: .Pieces, ..data() }
+}
+
+priv fn pattern(n: u64) -> str {
+    let out = ""
+    while out.len() < n { out.push("${out.len()};") }
+    out[..n].clone()
+}
+
+test "a small read from a large file fetches one piece, once" {
+    let text = pattern(200_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert fetches(server).is_empty()
+        assert part(fd, 70_000, 10)? == text[70_000..70_010]
+        assert fetches(server) == ["f 65536+65536"]
+        assert part(fd, 131_071, 1)? == text[131_071..131_072]
+        assert std.sys.Fs.size(fd)? == 200_000
+        assert fetches(server).len() == 1
+        assert part(fd, 131_072, 1)? == text[131_072..131_073]
+        assert part(fd, 199_999, 9)? == text[199_999..]
+        assert fetches(server) == ["f 65536+65536", "f 131072+65536", "f 196608+3392"]
+    }
+}
+
+test "a read over several pieces gives the bytes in order" {
+    let text = pattern(200_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert part(fd, 65_535, 65_538)? == text[65_535..131_073]
+        assert std.sys.Fs.read_text("/data/f")? == text
+        assert fetches(server).len() == 4
+    }
+}
+
+test "a file changed while open fails, and a new open reads the new one" {
+    let server = serving("f", pattern(200_000))
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert part(fd, 0, 2)? == "0;"
+        change(server, "f", "x".repeat(200_000), "v2")
+        let into = std.bytes.Bytes.from_vec(std.bytes.of_str("before"))
+        assert kind_of(try std.sys.Fs.read_at(fd, 65_000, 1_000, mut into)) is .Some(.Other { .. })
+        assert into.view_of() == std.bytes.of_str("before").view_of()
+        assert last(log) is .Some(Cause { op: "read_at", why: .Source(.Changed), .. })
+        assert std.sys.Fs.read_text("/data/f")? == "x".repeat(200_000)
+        assert part(fd, 0, 2)? == "0;"
+    }
+}
+
+test "reading in pieces needs a version" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    change(server, "f", "abc", "")
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert open_kind("/data/f", .Read) is .Some(.Other { .. })
+        assert last(log) is .Some(Cause { why: .NoVersion, .. })
+        assert fetches(server).is_empty()
+    }
+}
+
+test "a failed sequential read can be tried again" {
+    let server = serving("f", "abcdef")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let into = std.bytes.Bytes.new()
+        break_with(server, .Some(.Unreachable("gone")))
+        assert kind_of(try std.sys.Fs.read_some_max(fd, mut into, 2)) is .Some(_)
+        break_with(server, .None)
+        assert std.sys.Fs.read_some_max(fd, mut into, 2)? == 2
+        assert into.view_of() == std.bytes.of_str("ab").view_of()
+    }
+}
+
+test "a source that ignores the range is refused" {
+    let server = serving("f", pattern(200_000))
+    defer Shared.release_mutex<Server>(move server)
+    Shared.with_mutex(server) { mut s => s.ignores_range = true }
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let into = std.bytes.Bytes.new()
+        assert kind_of(try std.sys.Fs.read_at(fd, 70_000, 10, mut into)) is .Some(_)
+        assert into.len() == 0
+        assert last(log) is .Some(Cause { why: .Source(.BadReply(_)), .. })
+    }
+}
+
+test "a file that grew under the same version is read whole" {
+    let server = serving("f", pattern(70_000))
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert std.sys.Fs.read_text("/data/f")? == pattern(70_000)
+        change(server, "f", pattern(80_000), "v1")
+        assert std.sys.Fs.read_text("/data/f")? == pattern(80_000)
+    }
+}

@@ -1,0 +1,31 @@
+namespace shunt.https
+
+layer Other(text: str): shunt.Source needs { shunt.Source } {
+    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+        if file.source != "other" { return shunt.Source.describe(file)? }
+        shunt.Described { size: text.len(), version: .None }
+    }
+    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+        if file.source != "other" { return shunt.Source.fetch(file, known, range)? }
+        shunt.Fetched { bytes: std.bytes.of_str(text), version: .None }
+    }
+}
+
+test "two packages, two sources that accept the same address, one file layer" {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    let folders = shunt.Folders.new([
+        shunt.Folder { path: "/a", source: "https", address: "https://h.test/data" },
+        shunt.Folder { path: "/b", source: "other", address: "https://h.test/data" },
+    ])?
+    let headers = http.ClientHeaders.new()
+    headers.set("ETag", "\"v1\"")?
+    headers.set("Content-Length", "9")?
+    let config = http.ClientStubConfig {
+        default_reply: .Some(.Ok { status: 200, headers, body: std.bytes.of_str("from http") }),
+    }
+    provide { std.sys.MemFs, http.Client.Stub(move config), shunt.Source.End, Https("https"), Other("from other"), shunt.Remote(folders, log) } {
+        assert std.sys.Fs.read("/a/f")? == std.bytes.of_str("from http")
+        assert std.sys.Fs.read("/b/f")? == std.bytes.of_str("from other")
+    }
+}

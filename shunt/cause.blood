@@ -1,0 +1,54 @@
+namespace shunt
+
+/// Why an operation was refused or failed.
+@derive(Eq, Show)
+pub enum Why {
+    /// The path is outside every listed folder, or is not valid text.
+    NotListed
+    ReadOnly
+    /// Remote folders cannot do this, such as listing their files.
+    NotSupported
+    /// The descriptor is not a file that is open here.
+    NotOpen
+    /// The folder is read in pieces, and the source gives no version for this file.
+    NoVersion
+    /// The local folder that keeps the files failed.
+    Keep(str)
+    Source(Failure)
+}
+
+/// An operation that was refused or failed.
+@derive(Eq, Show)
+pub struct Cause {
+    pub op: str
+    pub path: str
+    /// The folder's source, or empty when no listed folder is involved.
+    pub source: str
+    pub why: Why
+}
+
+/// The last [[Cause]], shared between the program and [[Remote]].
+pub struct Log {
+    pub last: Option<Cause> = .None
+}
+
+pub fn Log.new() -> Shared<Mutex<Log>> {
+    Shared.new_mutex<Log>(Log {})
+}
+
+/// Records the cause and returns the error for the caller to fail with. Only a file that is
+/// missing may be reported as "not found": callers such as databases act on that answer.
+priv fn refuse(log: Shared<Mutex<Log>>, op: str, path: str, source: str, move why: Why, code: i32) -> std.sys.IoError {
+    let cause = Cause { op: op.clone(), path: path.clone(), source: source.clone(), why }
+    Shared.with_mutex(log) { mut l => l.last = .Some(cause.clone()) }
+    std.sys.io_of(code, path)
+}
+
+priv fn source_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Failure) -> std.sys.IoError {
+    let code = match failure {
+        .Missing => std.os.ENOENT,
+        .Forbidden => if folder.forbidden_is_missing { std.os.ENOENT } else { std.os.EACCES },
+        _ => std.os.EIO,
+    }
+    refuse(log, op, path, folder.source, .Source(failure), code)
+}

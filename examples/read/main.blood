@@ -1,0 +1,26 @@
+namespace read
+
+/// Knows nothing about remote files. It could be in any library.
+fn first_line(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?.split("\n")[0].clone()
+}
+
+fn main() fails { std.sys.IoError, shunt.BadFolder } {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    let folders = shunt.Folders.new([
+        shunt.Folder {
+            path: "/data"
+            source: "web"
+            address: "https://noaa-ghcn-pds.s3.amazonaws.com"
+        },
+    ])?
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        provide { shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+            let line = first_line("/data/ghcnd-countries.txt") catch {
+                _ => "failed: ${Shared.with_mutex(log) { mut l => l.last.clone() }}"
+            }
+            std.sys.Stdio.write_out("$line\n")?
+        }
+    }
+}

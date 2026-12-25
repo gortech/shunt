@@ -1,0 +1,272 @@
+namespace shunt.https
+
+priv fn place(name: str) -> shunt.Place {
+    shunt.Place { source: "https", address: "https://h.test/data", name: name.clone() }
+}
+
+priv fn at(address: str) -> shunt.Place {
+    shunt.Place { source: "https", address: address.clone(), name: "f" }
+}
+
+priv fn headers(pairs: Vec<(str, str)>) -> http.ClientHeaders fails { http.InvalidHeader } {
+    let out = http.ClientHeaders.new()
+    for (name, value) in pairs { out.set(name, value)? }
+    out
+}
+
+priv fn reply(status: u16, pairs: Vec<(str, str)>, body: str) -> http.StubReply fails { http.InvalidHeader } {
+    .Ok { status, headers: headers(pairs)?, body: std.bytes.of_str(body) }
+}
+
+priv fn sized(move pairs: Vec<(str, str)>) -> http.StubReply fails { http.InvalidHeader } {
+    pairs.push(("Content-Length", "9"))
+    reply(200, pairs, "")?
+}
+
+priv fn part(move pairs: Vec<(str, str)>) -> http.StubReply fails { http.InvalidHeader } {
+    pairs.push(("Content-Range", "bytes 2-4/9"))
+    reply(206, pairs, "cde")?
+}
+
+priv fn describe(move answer: http.StubReply, file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+    let config = http.ClientStubConfig { default_reply: .Some(move answer) }
+    provide { http.Client.Stub(move config), shunt.Source.End, Https("https") } {
+        shunt.Source.describe(file)?
+    }
+}
+
+priv fn fetch(move answer: http.StubReply, version: Option<str>, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+    let config = http.ClientStubConfig { default_reply: .Some(move answer) }
+    provide { http.Client.Stub(move config), shunt.Source.End, Https("https") } {
+        shunt.Source.fetch(place("f"), shunt.Described { size: 9, version: version.clone() }, range)?
+    }
+}
+
+priv fn middle() -> Option<shunt.Range> {
+    .Some(shunt.Range { from: 2, len: 3 })
+}
+
+test "describe takes the stated size, and only a strong ETag as the version" {
+    let known = describe(sized([("ETag", "\"v1\"")])?, place("f"))?
+    assert known.size == 9
+    assert known.version == .Some("\"v1\"")
+    for etag in ["W/\"v1\"", "\"\"", "", "v1", "\""] {
+        assert describe(sized([("ETag", etag.clone())])?, place("f"))?.version == .None
+    }
+    assert describe(sized([])?, place("f"))?.version == .None
+}
+
+test "describe refuses a reply without a stated size" {
+    let missing = try describe(reply(200, [("ETag", "\"v1\"")], "")?, place("f"))
+    assert missing.err() is .Some(.BadReply(_))
+    let garbled = try describe(reply(200, [("Content-Length", "many")], "")?, place("f"))
+    assert garbled.err() is .Some(.BadReply(_))
+    let partial = try describe(reply(206, [("Content-Length", "9")], "")?, place("f"))
+    assert partial.err() is .Some(.BadReply(_))
+}
+
+test "a range reply must be that range of a file of the known size" {
+    assert fetch(part([])?, .None, middle())?.bytes == std.bytes.of_str("cde")
+    let wrong = [
+        reply(200, [], "abcdefghi")?,
+        reply(200, [("Content-Range", "bytes 2-4/9")], "cde")?,
+        reply(206, [], "cde")?,
+        reply(206, [("Content-Range", "bytes 0-2/9")], "abc")?,
+        reply(206, [("Content-Range", "bytes 2-5/9")], "cde")?,
+        reply(206, [("Content-Range", "bytes 2-4/10")], "cde")?,
+        reply(206, [("Content-Range", "bytes 2-4/*")], "cde")?,
+        reply(206, [("Content-Range", "bytes 2-4/9")], "cd")?,
+        reply(206, [("Content-Range", "bytes 2-4/9")], "cdef")?,
+    ]
+    for answer in wrong {
+        let got = try fetch(answer.clone(), .None, middle())
+        assert got.err() is .Some(.BadReply(_))
+    }
+}
+
+test "a whole file reply must be a 200 with exactly the known size" {
+    assert fetch(reply(200, [], "abcdefghi")?, .None, .None)?.bytes == std.bytes.of_str("abcdefghi")
+    let wrong = [
+        reply(206, [("Content-Range", "bytes 0-8/9")], "abcdefghi")?,
+        reply(200, [], "abcdefgh")?,
+        reply(200, [], "abcdefghij")?,
+    ]
+    for answer in wrong {
+        let got = try fetch(answer.clone(), .None, .None)
+        assert got.err() is .Some(.BadReply(_))
+    }
+}
+
+test "fetch reports the version of its own reply, never the one it asked for" {
+    let asked: Option<str> = .Some("\"v1\"")
+    assert fetch(part([("ETag", "\"v2\"")])?, asked, middle())?.version == .Some("\"v2\"")
+    assert fetch(part([])?, asked, middle())?.version == .None
+    assert fetch(part([("ETag", "W/\"v1\"")])?, asked, middle())?.version == .None
+    assert fetch(reply(200, [("ETag", "\"v2\"")], "abcdefghi")?, asked, .None)?.version == .Some("\"v2\"")
+    assert fetch(reply(200, [], "abcdefghi")?, asked, .None)?.version == .None
+}
+
+test "requests carry the range, the version condition, no content encoding and no total time limit" {
+    let config = http.ClientStubConfig {
+        routes: [http.StubRoute.any(.Any, sized([("ETag", "\"v1\"")])?)],
+    }
+    provide { http.Client.Stub(move config), shunt.Source.End, Https("https") } {
+        let known = shunt.Source.describe(place("f"))?
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.set_default_reply(.Some(part([])?))
+        let _ = shunt.Source.fetch(place("f"), known, middle())?
+        http.ClientStubCtrl.set_default_reply(.Some(reply(200, [], "abcdefghi")?))
+        let _ = shunt.Source.fetch(place("f"), known, .None)?
+        let _ = shunt.Source.fetch(place("f"), shunt.Described { size: 9, version: .None }, .None)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 4
+        for request in sent {
+            assert request.headers.get("Accept-Encoding") == .Some("identity")
+        }
+        assert sent[0].method is .Head
+        assert sent[0].headers.get("If-Match") == .None
+        assert sent[1].method is .Get
+        assert sent[1].headers.get("Range") == .Some("bytes=2-4")
+        assert sent[1].headers.get("If-Match") == .Some("\"v1\"")
+        assert sent[2].headers.get("Range") == .None
+        assert sent[2].headers.get("If-Match") == .Some("\"v1\"")
+        assert sent[3].headers.get("If-Match") == .None
+        for i in 1..4 {
+            assert sent[i].timeout == http.ClientTimeout { total_ms: 0 }
+        }
+    }
+}
+
+test "a file name stays a literal name below the folder address" {
+    let config = http.ClientStubConfig { default_reply: .Some(sized([])?) }
+    provide { http.Client.Stub(move config), shunt.Source.End, Https("https") } {
+        let cases = [
+            ("a#b", "https://h.test/data/a%23b"),
+            ("a?x=1", "https://h.test/data/a%3Fx%3D1"),
+            ("a b", "https://h.test/data/a%20b"),
+            ("%2e%2e/x", "https://h.test/data/%252e%252e/x"),
+            ("sub/dir/f", "https://h.test/data/sub/dir/f"),
+        ]
+        for (name, _) in cases {
+            let _ = shunt.Source.describe(place(name))?
+        }
+        let _ = shunt.Source.describe(at("https://h.test/data/"))?
+        let _ = shunt.Source.describe(at("http://h.test"))?
+        let sent = http.ClientStubCtrl.requests()
+        for i in 0..cases.len() {
+            assert sent[i].url == cases[i].1
+        }
+        assert sent[5].url == "https://h.test/data/f"
+        assert sent[6].url == "http://h.test/f"
+    }
+}
+
+test "an address this source cannot use sends nothing" {
+    let config = http.ClientStubConfig { default_reply: .Some(sized([])?) }
+    provide { http.Client.Stub(move config), shunt.Source.End, Https("https") } {
+        for address in ["sftp://h.test/data", "h.test/data", "https://", "https://h.test/data?x=1", "https://h.test/data#x"] {
+            let described = try shunt.Source.describe(at(address))
+            assert described.err() is .Some(.BadAddress(_))
+            let fetched = try shunt.Source.fetch(at(address), shunt.Described { size: 9, version: .None }, .None)
+            assert fetched.err() is .Some(.BadAddress(_))
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a place that names another source goes to the source below" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Https("https") } {
+        let other = shunt.Place { source: "other", address: "https://h.test/data", name: "f" }
+        let described = try shunt.Source.describe(other)
+        assert described.err() == .Some(.NoSource)
+        let fetched = try shunt.Source.fetch(other, shunt.Described { size: 9, version: .None }, .None)
+        assert fetched.err() == .Some(.NoSource)
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "each error status has its own cause" {
+    for (status, cause) in [(403u16, shunt.Failure.Forbidden), (404u16, .Missing), (412u16, .Changed)] {
+        let described = try describe(reply(status, [], "")?, place("f"))
+        assert described.err() == .Some(cause.clone())
+        let fetched = try fetch(reply(status, [], "")?, .None, middle())
+        assert fetched.err() == .Some(cause.clone())
+    }
+    let broken = try fetch(reply(500, [], "")?, .None, .None)
+    assert broken.err() is .Some(.BadReply(server)) && server.contains("500")
+    let moved = try describe(reply(302, [("Location", "https://elsewhere.test/f")], "")?, place("f"))
+    assert moved.err() is .Some(.BadReply(redirect)) && redirect.contains("302") && redirect.contains("https://elsewhere.test/f")
+}
+
+test "an error reply longer than the range keeps its cause" {
+    let got = try fetch(reply(404, [], "x".repeat(400))?, .None, middle())
+    assert got.err() == .Some(.Missing)
+}
+
+test "a file longer than the smallest reply limit is read whole" {
+    let big = http.StubReply.Ok { status: 200, body: Vec.filled<u8>(100_000, 'x') }
+    let config = http.ClientStubConfig { default_reply: .Some(move big) }
+    provide { http.Client.Stub(move config), shunt.Source.End, Https("https") } {
+        let got = shunt.Source.fetch(place("f"), shunt.Described { size: 100_000, version: .None }, .None)?
+        assert got.bytes.len() == 100_000
+    }
+}
+
+test "a client error says whether the server was reached and keeps the client's description" {
+    let unreachable: Vec<http.RequestError> = [
+        .Connect { detail: "refused here" },
+        .Dns { host: "h.test", detail: "refused here" },
+        .Tls { kind: .UnknownCa, detail: "refused here" },
+        .Transport { detail: "refused here" },
+    ]
+    for kind in unreachable {
+        let got = try describe(.Err { kind: kind.clone() }, place("f"))
+        assert got.err() is .Some(.Unreachable(text)) && text.contains("refused here")
+    }
+    let slow = try describe(.Err { kind: .Timeout { phase: .Header } }, place("f"))
+    assert slow.err() is .Some(.Unreachable(_))
+
+    let cut = try fetch(.BodyErr { status: 200, kind: .BodyRead { detail: "cut here" } }, .None, .None)
+    assert cut.err() is .Some(.BadReply(text)) && text.contains("cut here")
+    let huge = try fetch(.Ok { status: 206, body: Vec.filled<u8>(70_000, 'x') }, .None, middle())
+    assert huge.err() is .Some(.BadReply(text)) && text.contains("over 65536")
+
+    let invalid = try describe(.Err { kind: .InvalidUrl { detail: "no host" } }, place("f"))
+    assert invalid.err() is .Some(.BadAddress(_))
+    let insecure = try describe(.Err { kind: .Insecure }, at("http://h.test/data"))
+    assert insecure.err() is .Some(.BadAddress(_))
+}
+
+test "a content encoded reply is refused" {
+    let gzip = ("Content-Encoding", "gzip")
+    let described = try describe(sized([gzip.clone()])?, place("f"))
+    assert described.err() is .Some(.BadReply(_))
+    let ranged = try fetch(part([gzip.clone()])?, .None, middle())
+    assert ranged.err() is .Some(.BadReply(_))
+    let whole = try fetch(reply(200, [gzip.clone()], "abcdefghi")?, .None, .None)
+    assert whole.err() is .Some(.BadReply(_))
+    assert fetch(part([("Content-Encoding", "Identity")])?, .None, middle())?.bytes == std.bytes.of_str("cde")
+
+    let twice = headers([("Content-Length", "9")])?
+    twice.append("Content-Encoding", "identity")?
+    twice.append("Content-Encoding", "gzip")?
+    let stacked = try describe(.Ok { status: 200, headers: twice }, place("f"))
+    assert stacked.err() is .Some(.BadReply(_))
+}
+
+test "the redirect layer lets a redirect to a good reply succeed" {
+    let moved = headers([("Location", "https://elsewhere.test/moved")])?
+    let config = http.ClientStubConfig {
+        routes: [http.StubRoute.any(.Exact { path: "/moved" }, part([("ETag", "\"v2\"")])?)],
+        default_reply: .Some(.Ok { status: 302, headers: moved }),
+    }
+    provide { http.Client.Stub(move config), http.Client.Redirects(http.RedirectConfig {}), shunt.Source.End, Https("https") } {
+        let got = shunt.Source.fetch(place("f"), shunt.Described { size: 9, version: .Some("\"v2\"") }, middle())?
+        assert got.bytes == std.bytes.of_str("cde")
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        assert sent[1].url == "https://elsewhere.test/moved"
+        assert sent[1].headers.get("Range") == .Some("bytes=2-4")
+        assert sent[1].headers.get("If-Match") == .Some("\"v2\"")
+    }
+}

@@ -1,0 +1,11 @@
+/// Prints the first line of a public NOAA weather file, read as if it were a local file.
+Package {
+    name: "read"
+    entry: "read.main"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "shunt", caps: [.Fs] }
+        Dep { name: "shunt.https", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

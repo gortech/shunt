@@ -1,0 +1,68 @@
+namespace shunt
+
+/// A file at a source: the source's name, the folder's address there, and the file's name in it.
+///
+/// `name` is a literal file name. It never contains a `..` segment and never starts with `/`.
+/// A source must not let characters such as `#`, `?` or `%` in it mean anything else.
+pub struct Place {
+    pub source: str
+    pub address: str
+    pub name: str
+}
+
+/// What a source knows about a file.
+///
+/// `version` must change whenever the file's bytes change. A source that cannot promise that
+/// answers `.None`: the file is then fetched again at every open, and never in pieces.
+pub struct Described {
+    pub size: u64
+    pub version: Option<str>
+}
+
+@derive(Copy, Eq)
+pub struct Range {
+    pub from: u64
+    pub len: u64
+}
+
+/// Bytes, and the version they came from. Take the version from the reply that carried the
+/// bytes; repeating the version that was asked for hides a change.
+pub struct Fetched {
+    pub bytes: Vec<u8>
+    pub version: Option<str>
+}
+
+/// Why a source could not answer.
+@derive(Eq, Show)
+pub enum Failure {
+    /// The source says the file does not exist. Never use it for anything else.
+    Missing
+    Forbidden
+    /// The file no longer has the version that was asked for.
+    Changed
+    Unreachable(str)
+    /// The reply was incomplete, or not what was asked for.
+    BadReply(str)
+    /// The source cannot use this address.
+    BadAddress(str)
+    /// No installed source has the name the folder gives.
+    NoSource
+}
+
+/// A kind of remote storage.
+///
+/// Every source answers only for places whose `source` is its own name, and passes all others
+/// to the `Source` below it. The chain ends in [[Source.End]].
+pub shareable service Source {
+    fn describe(file: Place) -> Described fails { Failure };
+
+    /// The bytes of `range`, or of the whole file without one, at the version in `known`.
+    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure };
+}
+
+/// The end of every chain of sources: it has no files.
+pub layer Source.End: Source {
+    fn describe(_file: Place) -> Described fails { Failure } { fail .NoSource }
+
+    fn fetch(_file: Place, _known: Described, _range: Option<Range>) -> Fetched fails { Failure } { fail .NoSource }
+}

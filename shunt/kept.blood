@@ -1,0 +1,93 @@
+namespace shunt
+
+/// Names one version of one file. Each part carries its length, so two different files never
+/// share a name. The size is a part too, in case a source changes a file and not its version.
+priv fn file_key(file: Place, known: Described) -> str {
+    let key = ""
+    for part in [file.source.clone(), file.address.clone(), file.name.clone(), (known.version ?? "").clone(), "${known.size}"] {
+        key.push("${part.len()}:$part ")
+    }
+    key
+}
+
+/// Names one piece. The size is part of the name, so pieces cut differently are never mixed up.
+priv fn piece_key(opened: Opened, size: u64, index: u64) -> str {
+    "${opened.key}$size $index"
+}
+
+/// The local folder that keeps the file's bytes. Without a version they cannot be told apart from
+/// those of another run, so they stay in memory.
+priv fn keep_dir(folder: Folder, known: Described) -> Option<str> {
+    match folder.keep {
+        .Folder(dir) if known.version is .Some(_) => .Some(dir.clone()),
+        _ => .None,
+    }
+}
+
+priv fn copy_kept(state: Shared<Mutex<State>>, dir: Option<str>, key: str, size: u64, from: u64, n: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir is .Some(path) { return copy_stored(path, key, size, from, n, mut into)? }
+    Shared.with_mutex(state) { mut s =>
+        match s.kept.get_view(key) {
+            .Some(bytes) => {
+                into.push_bytes(bytes.view_of()[from..from + n])
+                true
+            },
+            .None => false,
+        }
+    }
+}
+
+priv fn keep(state: Shared<Mutex<State>>, dir: Option<str>, key: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir is .Some(path) { return store(path, key, move bytes)? }
+    Shared.with_mutex(state) { mut s => s.kept.insert(key.clone(), std.mem.take(mut bytes)) }
+}
+
+/// A key can hold any character, so its hash is the file name.
+priv fn entry_path(dir: str, key: str) -> str {
+    "$dir/${std.enc.hex_32(std.crypto.sha256(key))}"
+}
+
+/// What follows an entry's bytes. It names the entry and its size, so a file that is cut short,
+/// or that belongs to another entry, is not taken for it.
+priv fn entry_end(key: str, size: u64) -> str {
+    "\n$key $size\n"
+}
+
+priv fn copy_stored(dir: str, key: str, size: u64, from: u64, n: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(entry_path(dir, key), .Read) catch {
+        e => {
+            if e.kind is .NotFound { return false }
+            fail e
+        }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let want = entry_end(key, size)
+    if std.sys.Fs.size(fd)? != size + want.len() { return false }
+    if std.sys.Fs.read_exact_at(fd, size, want.len())? != std.bytes.of_str(want) { return false }
+    if std.sys.Fs.read_at(fd, from, n, mut into)? != n { fail std.sys.io(.UnexpectedEof, "") }
+    true
+}
+
+/// Saves an entry so that it is complete or absent even after a power loss.
+priv fn store(dir: str, key: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { make_private_dir(dir)? }
+    let size = bytes.len()
+    bytes.append_move(std.bytes.of_str(entry_end(key, size)))
+    std.sys.Fs.write_durable(entry_path(dir, key), bytes, .Stable)?
+}
+
+priv fn make_private_dir(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let above = std.path.parent(dir) ?? ""
+    if !above.is_empty() { std.sys.Fs.make_dir_all(above)? }
+    std.sys.Fs.create_dir_mode(dir, 0o700) catch {
+        // Another program made it first.
+        e => if !(e.kind is .Exists) { fail e }
+    }
+}
+
+/// The identity of one version of a file, never 0. Databases compare it between a path and an
+/// open file to notice a replaced file.
+priv fn identity(file: Place, known: Described) -> u64 {
+    let digest = std.crypto.sha256(file_key(file, known))
+    std.num.max(std.bytes.load_u64_be(digest, 0), 1)
+}

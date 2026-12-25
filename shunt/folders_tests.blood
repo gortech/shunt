@@ -1,0 +1,68 @@
+namespace shunt
+
+priv fn at(path: str) -> Folder {
+    Folder { path: path.clone(), source: "s", address: "x://y" }
+}
+
+priv fn refusal(move list: Vec<Folder>) -> str {
+    try { let _ = Folders.new(move list)?; "" } catch { BadFolder { path, why } => "$path: $why" }
+}
+
+priv fn named(path: str) -> str {
+    let folders = Folders.new([at("/data"), at("/database")]) catch { _ => return "bad list" }
+    match find(folders, path) {
+        .Outside => "outside",
+        .Root(i) => "folder $i",
+        .File { folder, name } => "file $folder $name",
+        .NotDir(i) => "not a folder in $i",
+    }
+}
+
+test "folders that overlap are refused" {
+    assert refusal([at("/data"), at("/data/raw")]) == "/data/raw: overlaps /data"
+    assert refusal([at("/data/raw"), at("/data")]) == "/data: overlaps /data/raw"
+    assert refusal([at("/data"), at("/data/")]) == "/data/: overlaps /data"
+    assert refusal([at("/"), at("/data")]) == "/data: overlaps /"
+    assert refusal([at("/data"), at("/database")]) == ""
+}
+
+test "an incomplete folder is refused by name" {
+    assert refusal([at("data")]) == "data: the local path must be absolute and without `..`"
+    assert refusal([at("/data/../etc")]) == "/data/../etc: the local path must be absolute and without `..`"
+    assert refusal([Folder { path: "/a", source: "", address: "x://y" }]) == "/a: no source name"
+    assert refusal([Folder { path: "/a", source: "s", address: "" }]) == "/a: no address"
+}
+
+test "a path names one file in one folder" {
+    assert named("/data/a/b") == "file 0 a/b"
+    assert named("/data/./a//b") == "file 0 a/b"
+    assert named("//data/a") == "file 0 a"
+    assert named("/database/x") == "file 1 x"
+    assert named("/data") == "folder 0"
+    assert named("/data/") == "folder 0"
+    assert named("/data/.") == "folder 0"
+}
+
+test "special characters stay part of the name" {
+    assert named("/data/a#b") == "file 0 a#b"
+    assert named("/data/a?x=1") == "file 0 a?x=1"
+    assert named("/data/%2e%2e/x") == "file 0 %2e%2e/x"
+    assert named("/data/...") == "file 0 ..."
+}
+
+test "paths outside the folders are refused" {
+    for path in ["/etc/passwd", "/", "", "data/a", "/dat", "/datab", "/data/../etc/passwd", "/data/a/../b", "/data/.."] {
+        assert named(path) == "outside"
+    }
+}
+
+test "a path that can only be a folder never names a file" {
+    assert named("/data/a/") == "not a folder in 0"
+    assert named("/data/a/.") == "not a folder in 0"
+}
+
+test "a folder can be the root" {
+    let folders = Folders.new([at("/")])?
+    assert find(folders, "/a/b") is .File { folder: 0, .. }
+    assert find(folders, "/") is .Root(0)
+}

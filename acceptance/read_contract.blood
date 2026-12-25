@@ -1,0 +1,48 @@
+namespace acceptance
+
+/// What reading in the folder `root` gives, one line per question. The same files must give the
+/// same lines wherever they are. It asks nothing about dates, listings or changes, where a remote
+/// folder is meant to differ.
+pub fn read_contract(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let lines: Vec<str> = []
+    for name in ["small.txt", "large.bin", "empty", "sub/a#b %41?.txt", "./sub//a#b %41?.txt", "missing", "sub/missing", "small.txt/"] {
+        let path = "$root/$name"
+        lines.push("read $name ${told(try std.sys.Fs.read(path))}")
+        lines.push("exists $name ${told(try std.sys.Fs.exists(path))}")
+        lines.push("stat $name ${match try std.sys.Fs.stat(path) { .Ok(s) => "${s.kind} ${s.len}", .Err(e) => "${e.kind}" }}")
+        lines.push("open $name ${match try reads(path) { .Ok(all) => all, .Err(e) => "${e.kind}" }}")
+    }
+    lines.push("text ${try { std.sys.Fs.read_text("$root/small.txt")? } catch { _ => "failed" }}")
+    lines.push("link ${told(try std.sys.Fs.read_link("$root/small.txt"))}")
+    lines.push("folder ${told(try std.sys.Fs.read(root))}")
+    lines.push("folder is there ${told(try std.sys.Fs.exists(root))}")
+    lines
+}
+
+priv fn told<T: std.Show>(move result: Result<T, std.sys.IoError>) -> str {
+    match result {
+        .Ok(value) => {
+            let text = "$value"
+            if text.len() < 100 { text } else { std.enc.hex_32(std.crypto.sha256(text)) }
+        },
+        .Err(e) => "${e.kind}",
+    }
+}
+
+priv fn reads(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let stat = std.sys.Fs.stat_fd(fd)?
+    let out = "$size ${stat.len} ${stat.inode == std.sys.Fs.stat(path)?.inode}"
+    let parts: Vec<(u64, u64)> = [(0, 0), (0, 5), (3, 100), (65_530, 20), (100_000, 70_000), (size, 1), (size + 9, 1), (0, size + 9)]
+    for (at, len) in parts {
+        let into = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, at, len, mut into)?
+        out.push(" $n ${std.enc.hex_32(std.crypto.sha256(into))}")
+    }
+    let all = std.bytes.Bytes.new()
+    while std.sys.Fs.read_some(fd, mut all)? > 0 {}
+    out.push(" ${std.enc.hex_32(std.crypto.sha256(all))}")
+    out
+}

@@ -1,0 +1,100 @@
+namespace acceptance
+
+@derive(Copy, Eq, Show)
+pub enum Fault {
+    None
+    IgnoreRange
+    IgnoreVersion
+    NoSize
+    Cut
+    Swap
+}
+
+pub struct Site {
+    pub files: Map<str, Vec<u8>> = Map.new()
+    pub version: u64 = 1
+    pub fault: Fault = .None
+    pub downloads: u64 = 0
+}
+
+pub fn serve(listener: std.os.Fd, site: Shared<Mutex<Site>>) needs { std.sys.Net } {
+    while true {
+        let peer = std.sys.Net.accept(listener) catch { _ => return }
+        defer std.sys.Net.close_quiet(move peer)
+        let head = read_head(peer)
+        if head.starts_with("GET /stop ") { return }
+        let reply = Shared.with_mutex(site) { mut s => answer(mut s, head) }
+        // A client that hangs up early shows in its own result.
+        std.sys.Net.send(peer, reply) catch { _ => () }
+    }
+}
+
+pub fn stop(port: u16) needs { std.sys.Net } {
+    try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, std.bytes.of_str("GET /stop HTTP/1.1\r\n\r\n"))?
+    } catch { _ => () }
+}
+
+priv fn read_head(peer: std.os.Fd) -> str needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Net.recv(peer, mut got) catch { _ => return "" }
+        let text = std.text.from_utf8_lossy(got.view_of())
+        if n == 0 || text.contains("\r\n\r\n") { return text }
+    }
+    ""
+}
+
+priv fn header(head: str, name: str) -> Option<str> {
+    for line in head.split("\r\n") {
+        let field = line.split_once(": ") catch { _ => continue }
+        if std.text.eq_ignore_ascii_case(field.before, name) { return .Some(field.after.clone()) }
+    }
+    .None
+}
+
+priv fn answer(mut site: Site, head: str) -> Vec<u8> {
+    let words = head.split(" ")
+    let is_head = head.starts_with("HEAD ")
+    if !is_head { site.downloads += 1 }
+    let .Some(file) = site.files.lookup(words[1]) else { return reply("404 Not Found", [], [], false) }
+    let etag = "\"v${site.version}\""
+    if site.fault != .IgnoreVersion && header(head, "If-Match") is .Some(asked) && asked != etag {
+        return reply("412 Precondition Failed", [], [], false)
+    }
+    let headers: Vec<str> = ["ETag: $etag"]
+    if is_head {
+        if site.fault != .NoSize { headers.push("Content-Length: ${file.len()}") }
+        if site.fault == .Swap {
+            site.version += 1
+            site.files.insert(words[1].clone(), Vec.filled<u8>(file.len(), 'x'))
+        }
+        return reply("200 OK", headers, [], false)
+    }
+    let status = "200 OK"
+    let body = file.clone()
+    if site.fault != .IgnoreRange && header(head, "Range") is .Some(range) {
+        let (from, last) = ends(range)
+        status = "206 Partial Content"
+        headers.push("Content-Range: bytes $from-$last/${file.len()}")
+        body = file[from..last + 1].to_vec()
+    }
+    headers.push("Content-Length: ${body.len()}")
+    reply(status, headers, body, site.fault == .Cut)
+}
+
+priv fn ends(range: str) -> (u64, u64) {
+    let ends = range[6..].split_once("-") catch { _ => return (0, 0) }
+    (std.num.parse_u64(ends.before) ?? 0, std.num.parse_u64(ends.after) ?? 0)
+}
+
+priv fn reply(status: str, headers: Vec<str>, body: Vec<u8>, cut: bool) -> Vec<u8> {
+    let head = "HTTP/1.1 $status\r\nConnection: close\r\n"
+    for line in headers { head.push("$line\r\n") }
+    head.push("\r\n")
+    let out = std.bytes.of_str(head)
+    out.append_cloned(body[..if cut { body.len() / 2 } else { body.len() }].to_vec())
+    out
+}

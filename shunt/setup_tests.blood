@@ -1,0 +1,43 @@
+namespace shunt
+
+layer Source.Fixed(name: str, text: str): Source needs { Source } {
+    fn describe(file: Place) -> Described fails { Failure } {
+        if file.source != name { return Source.describe(file)? }
+        Described { size: text.len(), version: .Some("1") }
+    }
+    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } {
+        if file.source != name { return Source.fetch(file, known, range)? }
+        Fetched { bytes: std.bytes.of_str(text), version: .Some("1") }
+    }
+}
+
+priv fn listed(path: str, source: str) -> Folder {
+    Folder { path: path.clone(), source: source.clone(), address: "any://same" }
+}
+
+test "each folder is served by the source it names, in both install orders" {
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([listed("/a", "one"), listed("/b", "two")])?
+    provide { std.sys.MemFs, Source.End, Source.Fixed("one", "from one"), Source.Fixed("two", "from two"), Remote(folders, log) } {
+        assert std.sys.Fs.read_text("/a/f")? == "from one"
+        assert std.sys.Fs.read_text("/b/f")? == "from two"
+    }
+    provide { std.sys.MemFs, Source.End, Source.Fixed("two", "from two"), Source.Fixed("one", "from one"), Remote(folders, log) } {
+        assert std.sys.Fs.read_text("/a/f")? == "from one"
+        assert std.sys.Fs.read_text("/b/f")? == "from two"
+    }
+}
+
+test "a folder whose source is not installed fails, and the program can read why" {
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([listed("/a", "nobody")])?
+    provide { std.sys.MemFs, Source.End, Source.Fixed("one", "from one"), Remote(folders, log) } {
+        assert kind_of(try std.sys.Fs.read("/a/f")) is .Some(kind) && !(kind is .NotFound)
+    }
+    let .Some(cause) = last(log) else { fail std.NotFound {} }
+    assert cause.why == Why.Source(.NoSource)
+    assert cause.path == "/a/f"
+    assert cause.source == "nobody"
+}

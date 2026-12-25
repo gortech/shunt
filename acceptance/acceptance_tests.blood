@@ -1,0 +1,240 @@
+namespace acceptance
+
+/// The real machine, with no name lookup and no certificates, so nothing leaves it.
+layer Here = {
+    std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live,
+    std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+}
+
+priv fn local() -> http.ClientFetchConfig {
+    http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+}
+
+priv fn put(dir: str, site: Shared<Mutex<Site>>, name: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("$dir/$name", bytes)?
+    let encoded = ""
+    for part in name.split("/") {
+        encoded.push("/")
+        std.url.encode_component(mut encoded, part)
+    }
+    Shared.with_mutex(site) { mut s => s.files.insert(encoded.clone(), bytes.clone()) }
+}
+
+priv fn numbers(n: u64) -> Vec<u8> {
+    let out = ""
+    while out.len() < n { out.push("${out.len()};") }
+    std.bytes.of_str(out[..n])
+}
+
+priv fn make_database(path: str, tag: str, rows: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)")?
+    let _ = db.exec("CREATE INDEX by_name ON items(name)")?
+    let _ = db.exec("BEGIN")?
+    for i in 0..rows { let _ = db.exec("INSERT INTO items VALUES ($i, '$tag item number $i')")? }
+    let _ = db.exec("COMMIT")?
+}
+
+priv fn query(mut db: bsqlite.Database, sql: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    let got = db.query(sql) catch { _ => return "failed" }
+    for row in got.rows {
+        for value in row.vals {
+            out.push(match value {
+                .Int(n) => "$n ",
+                .Text(bytes) => "${std.text.from_utf8_lossy(bytes)} ",
+                _ => "? ",
+            })
+        }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn queries(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) catch { _ => return ["did not open"] }
+    defer bsqlite.Database.close(move db)
+    let answers: Vec<str> = []
+    for sql in [
+        "SELECT count(*), max(id), sum(length(name)) FROM items",
+        "SELECT id FROM items WHERE name = 'old item number 1234'",
+        "SELECT name FROM items ORDER BY name DESC LIMIT 3",
+        "SELECT * FROM items WHERE id = 4321",
+    ] {
+        answers.push(query(mut db, sql))
+    }
+    answers
+}
+
+priv fn logged_answers(rows: u64) -> Vec<str> {
+    if rows == 1 { ["1 1 4 \n", "", "kept \n", ""] } else { ["2 2 14 \n", "", "kept \nin the log \n", ""] }
+}
+
+@timeout(ms: 120_000)
+test "unchanged code reads the same from a local copy and from every kind of remote folder" {
+    provide { Here } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("files")?
+        std.sys.Fs.make_dir_all("$dir/sub")?
+        let site = Shared.new_mutex<Site>(Site {})
+        defer Shared.release_mutex<Site>(move site)
+        put(dir, site, "small.txt", std.bytes.of_str("a few words"))?
+        put(dir, site, "large.bin", numbers(200_000))?
+        put(dir, site, "empty", [])?
+        put(dir, site, "sub/a#b %41?.txt", std.bytes.of_str("odd name"))?
+        make_database("$dir/items.db", "old", 5_000)?
+        let database = std.sys.Fs.read("$dir/items.db")?
+        assert database.len() > 200_000
+        put(dir, site, "items.db", database)?
+        let logged = bsqlite.Database.open_rw("$dir/logged.db")?
+        defer bsqlite.Database.close(move logged)
+        let _ = logged.exec("PRAGMA journal_mode = WAL")?
+        let _ = logged.exec("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)")?
+        let _ = logged.exec("INSERT INTO items VALUES (1, 'kept')")?
+        let _ = logged.exec("PRAGMA wal_checkpoint(TRUNCATE)")?
+        put(dir, site, "whole.db", std.sys.Fs.read("$dir/logged.db")?)?
+        let _ = logged.exec("INSERT INTO items VALUES (2, 'in the log')")?
+        put(dir, site, "live.db", std.sys.Fs.read("$dir/logged.db")?)?
+        put(dir, site, "live.db-wal", std.sys.Fs.read("$dir/logged.db-wal")?)?
+        put(dir, site, "indexed.db", std.sys.Fs.read("$dir/logged.db")?)?
+        put(dir, site, "indexed.db-wal", std.sys.Fs.read("$dir/logged.db-wal")?)?
+        put(dir, site, "indexed.db-shm", std.sys.Fs.read("$dir/logged.db-shm")?)?
+        let same = read_contract(dir)
+        // A file missing here is missing on both sides, so comparing them would prove nothing.
+        for name in ["small.txt", "large.bin", "empty", "sub/a#b %41?.txt"] { assert same.contains("exists $name true") }
+        let answers = queries("$dir/items.db")
+        assert answers[1] == "1234 \n"
+
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server: std.tasks.Task<(), std.tasks.NoError> = fork { serve(listener, site) }
+            defer {
+                stop(port)
+                let _ = std.tasks.Task.join(move server)
+            }
+            for (source, address) in [("web", "http://127.0.0.1:$port"), ("disk", dir.clone())] {
+                for fetch in [shunt.Fetch.Whole, .Pieces] {
+                    for keep in [shunt.Keep.Memory, .Folder(tmp.join("kept $source ${fetch == .Whole}")?)] {
+                        let log = shunt.Log.new()
+                        defer Shared.release_mutex<shunt.Log>(move log)
+                        let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), fetch, keep: keep.clone() }])?
+                        // The second run is another program that finds what the first one kept.
+                        for run in 0..2 {
+                            let before = Shared.with_mutex(site) { mut s => s.downloads }
+                            // A source that reads the disk goes outside, or it would read through the folders.
+                            provide { http.ClientFetch(local()), shunt.Source.End, shunt.https.Https("web"), Disk("disk") } {
+                                provide { shunt.Remote(folders, log) } {
+                                    let got = read_contract("/data")
+                                    for i in 0..same.len() { assert got[i] == same[i] }
+                                    assert queries("/data/items.db") == answers
+                                    assert queries("/data/whole.db") == logged_answers(1)
+                                    assert queries("/data/live.db") == logged_answers(2)
+                                    // The log's index is there, and SQLite insists on writing to it.
+                                    assert queries("/data/indexed.db") == ["did not open"]
+                                }
+                            }
+                            if run == 1 && keep is .Folder(_) {
+                                assert Shared.with_mutex(site) { mut s => s.downloads } == before
+                            }
+                        }
+                    }
+                }
+            }
+            assert std.sys.Fs.stat(tmp.join("kept web true")?)?.mode & 0o777 == 0o700
+        }
+    }
+}
+
+@timeout(ms: 60_000)
+test "a server that makes mistakes gives errors, never wrong bytes" {
+    provide { Here } {
+        let site = Shared.new_mutex<Site>(Site {})
+        defer Shared.release_mutex<Site>(move site)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server: std.tasks.Task<(), std.tasks.NoError> = fork { serve(listener, site) }
+            defer {
+                stop(port)
+                let _ = std.tasks.Task.join(move server)
+            }
+            for fetch in [shunt.Fetch.Whole, .Pieces] {
+                for fault in [Fault.IgnoreRange, .IgnoreVersion, .NoSize, .Cut, .Swap] {
+                    let good = numbers(100_000)
+                    Shared.with_mutex(site) { mut s =>
+                        s.files.insert("/f", good.clone())
+                        s.fault = fault
+                    }
+                    let log = shunt.Log.new()
+                    defer Shared.release_mutex<shunt.Log>(move log)
+                    let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", fetch }])?
+                    provide { http.ClientFetch(local()), shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+                        let got = try std.sys.Fs.read("/data/f")
+                        // These two change nothing for a request that has no range or finds the same version.
+                        let harmless = fault == .IgnoreVersion || (fault == .IgnoreRange && fetch is .Whole)
+                        if harmless { assert got == .Ok(good.clone()) } else {
+                            assert got is .Err(e) && !(e.kind is .NotFound)
+                            assert Shared.with_mutex(log) { mut l => l.last.clone() } is .Some(shunt.Cause { why: .Source(_), .. })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@timeout(ms: 60_000)
+test "a database replaced under an open connection is never mixed with the new one" {
+    provide { Here } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        make_database(tmp.join("old.db")?, "old", 5_000)?
+        make_database(tmp.join("new.db")?, "new", 5_000)?
+        let old = std.sys.Fs.read(tmp.join("old.db")?)?
+        let new = std.sys.Fs.read(tmp.join("new.db")?)?
+        let site = Shared.new_mutex<Site>(Site {})
+        defer Shared.release_mutex<Site>(move site)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server: std.tasks.Task<(), std.tasks.NoError> = fork { serve(listener, site) }
+            defer {
+                stop(port)
+                let _ = std.tasks.Task.join(move server)
+            }
+            for fault in [Fault.None, .IgnoreVersion] {
+                for fetch in [shunt.Fetch.Whole, .Pieces] {
+                    Shared.with_mutex(site) { mut s =>
+                        s.files.insert("/items.db", old.clone())
+                        s.version += 1
+                        s.fault = fault
+                    }
+                    let log = shunt.Log.new()
+                    defer Shared.release_mutex<shunt.Log>(move log)
+                    let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", fetch }])?
+                    provide { http.ClientFetch(local()), shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+                        let sql = "SELECT count(*) FROM items WHERE name LIKE 'old%'"
+                        let db = bsqlite.Database.open("/data/items.db")?
+                        defer bsqlite.Database.close(move db)
+                        assert query(mut db, "SELECT name FROM items WHERE id = 1") == "old item number 1 \n"
+                        Shared.with_mutex(site) { mut s =>
+                            s.files.insert("/items.db", new.clone())
+                            s.version += 1
+                        }
+                        let after = query(mut db, sql)
+                        assert after == "failed" || after == "5000 \n"
+                        let fresh = bsqlite.Database.open("/data/items.db")?
+                        defer bsqlite.Database.close(move fresh)
+                        assert query(mut fresh, sql) == "0 \n"
+                    }
+                }
+            }
+        }
+    }
+}

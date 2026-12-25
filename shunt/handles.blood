@@ -1,0 +1,176 @@
+namespace shunt
+
+/// Descriptors count up from here, far above the numbers the system gives out, so code that
+/// bypasses the file service fails instead of reaching some other open file.
+const FIRST_FD: i32 = 1_073_741_824
+
+const PIECE: u64 = 65_536
+
+priv struct Opened {
+    folder: u64
+    path: str
+    file: Place
+    known: Described
+    key: str
+    at: u64 = 0
+}
+
+priv struct State {
+    files: Map<i32, Opened> = Map.new()
+    next_fd: i32 = FIRST_FD
+    opens: u64 = 0
+    kept: Map<str, Vec<u8>> = Map.new()
+}
+
+priv fn new_state() -> Shared<Mutex<State>> {
+    Shared.new_mutex<State>(State {})
+}
+
+priv fn piece_size(fetch: Fetch, known: Described) -> u64 {
+    match fetch {
+        .Whole => std.num.max(known.size, 1),
+        .Pieces => PIECE,
+    }
+}
+
+priv fn begin(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Opened needs { Source } fails { std.sys.IoError } {
+    let (i, file, known) = describe(folders, log, op, path)?
+    let folder: view Folder = folders.list[i]
+    let key = match known.version {
+        .Some(_) => file_key(file, known),
+        .None => {
+            if folder.fetch is .Pieces { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
+            Shared.with_mutex(state) { mut s => { s.opens += 1; "open ${s.opens} " } }
+        },
+    }
+    Opened { folder: i, path: path.clone(), file, known, key }
+}
+
+/// Without a version nobody can use the bytes again, so they go with the open file.
+priv fn finish(state: Shared<Mutex<State>>, opened: Opened) {
+    if opened.known.version is .None {
+        // Only a whole file can be open without a version.
+        Shared.with_mutex(state) { mut s => { let _ = s.kept.remove(piece_key(opened, piece_size(.Whole, opened.known), 0)) } }
+    }
+}
+
+/// Appends up to `len` bytes from `at` to `into`: fewer only at the end of the file. A failure
+/// leaves `into` as it was.
+priv fn read_range(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    let size = opened.known.size
+    if at >= size { return 0 }
+    let end = at + std.num.min(len, size - at)
+    let before = into.len()
+    let folder: view Folder = folders.list[opened.folder]
+    let piece = piece_size(folder.fetch, opened.known)
+    let pos = at
+    while pos < end {
+        let from = pos % piece
+        let n = std.num.min(end - pos, piece - from)
+        try { copy_piece(folder, log, state, op, opened, pos / piece, from, n, mut into)? } catch {
+            e => {
+                into.truncate(before)
+                fail e
+            }
+        }
+        pos += n
+    }
+    end - at
+}
+
+/// Appends `n` bytes from `from` in one piece to `into`. No lock is held while the source answers,
+/// so two first reads may both fetch the piece.
+priv fn copy_piece(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, index: u64, from: u64, n: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    let piece = piece_size(folder.fetch, opened.known)
+    let key = piece_key(opened, piece, index)
+    let dir = keep_dir(folder, opened.known)
+    let start = index * piece
+    let want = std.num.min(piece, opened.known.size - start)
+    let kept = copy_kept(state, dir, key, want, from, n, mut into) catch { e => fail keep_failed(log, op, opened, dir, e) }
+    if kept { return }
+    let range: Option<Range> = if folder.fetch is .Pieces { .Some(Range { from: start, len: want }) } else { .None }
+    let bytes = fetch_checked(opened.file, opened.known, range, want) catch {
+        failure => fail source_failed(log, op, opened.path, folder, failure)
+    }
+    into.push_bytes(bytes.view_of()[from..from + n])
+    keep(state, dir, key, move bytes) catch { e => fail keep_failed(log, op, opened, dir, e) }
+}
+
+/// The folder's own error is never passed on: a "not found" from it would read as a missing file.
+priv fn keep_failed(log: Shared<Mutex<Log>>, op: str, opened: Opened, dir: Option<str>, e: std.sys.IoError) -> std.sys.IoError {
+    refuse(log, op, opened.path, opened.file.source, .Keep("${dir ?? ""}: ${e.kind.message()}"), std.os.EIO)
+}
+
+/// Sources come from anyone, so their answers are compared with what was asked for.
+priv fn fetch_checked(file: Place, known: Described, range: Option<Range>, want: u64) -> Vec<u8> needs { Source } fails { Failure } {
+    let Fetched { bytes, version } = Source.fetch(file, known, range)?
+    if known.version is .Some(_) && version != known.version { fail .Changed }
+    if bytes.len() != want { fail .BadReply("${bytes.len()} bytes instead of $want") }
+    bytes
+}
+
+priv fn register(state: Shared<Mutex<State>>, move opened: Opened) -> i32 {
+    Shared.with_mutex(state) { mut s =>
+        let fd = s.next_fd
+        while s.files.contains(fd) { fd = after(fd) }
+        s.next_fd = after(fd)
+        s.files.insert(fd, move opened)
+        fd
+    }
+}
+
+priv fn after(fd: i32) -> i32 {
+    if fd == std.i32.MAX { FIRST_FD } else { fd + 1 }
+}
+
+priv fn raw(fd: std.os.Fd) -> i32 {
+    fd.borrow().raw_fd()
+}
+
+priv fn opened_as(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32) -> Opened fails { std.sys.IoError } {
+    let .Some(opened) = Shared.with_mutex(state) { mut s => s.files.lookup(fd) } else {
+        fail refuse(log, op, "", "", .NotOpen, std.os.EBADF)
+    }
+    opened
+}
+
+priv fn close_file(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32) fails { std.sys.IoError } {
+    let .Some(opened) = Shared.with_mutex(state) { mut s => s.files.remove(fd) } else {
+        fail refuse(log, "close", "", "", .NotOpen, std.os.EBADF)
+    }
+    finish(state, opened)
+}
+
+/// Reads on from where the last such read ended. The position moves before the read, so two
+/// threads that share a descriptor get different bytes. It moves back when the read fails, unless
+/// another thread has read on since: moving back then would give that thread's bytes twice.
+priv fn read_next(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, max_bytes: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    let opened = opened_as(log, state, op, fd)?
+    let n = std.num.min(max_bytes, std.sys.READ_SPARE)
+    let at = move_position(state, fd, n)
+    read_range(folders, log, state, op, opened, at, n, mut into) catch {
+        e => {
+            Shared.with_mutex(state) { mut s =>
+                let _ = s.files.modify(fd) { mut file =>
+                    if file.at == moved(file, at, n) { file.at = at }
+                }
+            }
+            fail e
+        }
+    }
+}
+
+priv fn move_position(state: Shared<Mutex<State>>, fd: i32, n: u64) -> u64 {
+    let at: u64 = 0
+    Shared.with_mutex(state) { mut s =>
+        let _ = s.files.modify(fd) { mut file =>
+            at = file.at
+            file.at = moved(file, at, n)
+        }
+    }
+    at
+}
+
+priv fn moved(file: Opened, at: u64, n: u64) -> u64 {
+    std.num.min(at + n, file.known.size)
+}
