@@ -100,6 +100,8 @@ priv fn from_line(text: str) -> Option<(Place, Note)> {
     if line.missing is .Some(true) && line.size is .None && line.version is .None && line.sha256 is .None { return .Some((file, .Missing)) }
     let .Some(size) = line.size else { return .None }
     if line.missing is .Some(_) || (line.sha256 is .Some(sha256) && !is_sha256(sha256)) { return .None }
+    // An empty file is never fetched, so its fingerprint is checked only here.
+    if size == 0 && line.sha256 is .Some(sha256) && sha256 != sha256_of([]) { return .None }
     .Some((file, .File { known: Described { size, version: line.version }, sha256: line.sha256 }))
 }
 

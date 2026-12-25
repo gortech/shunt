@@ -33,7 +33,7 @@ test "notes come back from a lockfile as they were" {
             ("a", hashed(3, "\"v1\"", "one")),
             ("b", hashed(3, "", "one")),
             ("c", sized(9, "v2")),
-            ("d", sized(0, "")),
+            ("d", hashed(0, "", "")),
             ("e", .Missing),
             ("é \"quoted\"\n\\", sized(1, "v \"3\"")),
         ]
@@ -80,6 +80,7 @@ test "a lockfile that cannot be read is refused by line and left alone" {
             ("$LOCKFILE\n{$place,\"missing\":true,\"size\":1}\n", "line 2"),
             ("$LOCKFILE\n{$place,\"size\":1,\"sha256\":\"abc\"}\n", "line 2"),
             ("$LOCKFILE\n{$place,\"size\":1,\"sha256\":\"${"A".repeat(64)}\"}\n", "line 2"),
+            ("$LOCKFILE\n${to_line(at_far("a"), hashed(0, "v1", "x"))}\n", "line 2"),
             ("$LOCKFILE\n{$place,\"size\":1,\"sise\":1}\n", "line 2"),
             ("$LOCKFILE\n$good\n${to_line(at_far("a"), sized(2, "v2"))}\n", "line 3"),
         ] {
