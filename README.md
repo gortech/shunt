@@ -11,8 +11,8 @@ It is read-only and needs Blood 0.0.23.
 
 ```blood
 deps: [
-    Dep { name: "shunt", source: .Git { url: "<this repository>", rev: "<commit>", path: "shunt" }, caps: [.Fs] }
-    Dep { name: "shunt.https", source: .Git { url: "<this repository>", rev: "<commit>", path: "shunt/https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "shunt", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt" }, caps: [.Fs] }
+    Dep { name: "shunt.https", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 ]
 grants: [
@@ -89,4 +89,4 @@ blood test acceptance --tag live
 
 ## License
 
-Copyright 2026 GorTech. Licensed under the [Apache License 2.0](LICENSE).
+[MIT](LICENSE)
