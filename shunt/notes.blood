@@ -8,31 +8,52 @@ priv enum Note {
     File { known: Described, sha256: Option<str> }
 }
 
-/// Folders that keep their files in different places have separate notes.
+/// Folders share notes only when they have the same lockfile, or keep their files in the same place.
 priv fn note_key(folder: Folder, file: Place) -> str {
+    if lockfile_of(folder) is .Some(path) { return joined(["lockfile", path, place_key(file)]) }
     let place = match folder.keep {
         .Memory => "",
         .Folder(dir) => dir.clone(),
     }
-    joined([place, file.source.clone(), file.address.clone(), file.name.clone()])
+    joined([place, place_key(file)])
 }
 
-priv fn find_note(folder: Folder, state: Shared<Mutex<State>>, file: Place) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn place_key(file: Place) -> str {
+    joined([file.source.clone(), file.address.clone(), file.name.clone()])
+}
+
+priv fn find_note(folder: Folder, state: Shared<Mutex<State>>, file: Place) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError, LockfileError } {
     if folder.data is .Newest { return .None }
+    let lockfile = lockfile_of(folder)
+    if lockfile is .Some(path) { load_once(folder, state, path)? }
     let key = note_key(folder, file)
     let known = Shared.with_mutex(state) { mut s => s.notes.lookup(key) }
-    if known is .Some(_) { return known }
+    if known is .Some(_) || lockfile is .Some(_) { return known }
     let .Folder(dir) = folder.keep else { return .None }
     let .Some(note) = read_note(dir, file)? else { return .None }
     Shared.with_mutex(state) { mut s => s.notes.insert(key.clone(), note.clone()) }
     .Some(note)
 }
 
+priv fn load_once(folder: Folder, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs } fails { LockfileError } {
+    let loaded = Shared.with_mutex(state) { mut s => s.lockfiles.contains(path) }
+    if loaded { return }
+    let notes = load_lockfile(path, folder.data is .Recording(_))?
+    Shared.with_mutex(state) { mut s =>
+        for (file, note) in notes.values_view() { s.notes.insert(note_key(folder, file), note.clone()) }
+        s.lockfiles.insert(path.clone(), true)
+    }
+}
+
 /// The first note stays, so that a path keeps giving the same answers.
-priv fn remember(folder: Folder, state: Shared<Mutex<State>>, file: Place, note: Note) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if folder.data is .Newest { return }
-    if find_note(folder, state, file)? is .Some(first) && !completes(first, note) { return }
-    if folder.keep is .Folder(dir) { store_note(dir, file, note)? }
+priv fn remember(folder: Folder, state: Shared<Mutex<State>>, file: Place, note: Note) needs { std.sys.Fs } fails { std.sys.IoError, LockfileError } {
+    if folder.data is .Newest | .Locked(_) { return }
+    if find_note(folder, state, file)? is .Some(first) && !completes(first, note) {
+        // What this run reads has to be what the lockfile says.
+        if folder.data is .Recording(_) && first != note && !completes(note, first) { fail LockfileError.Differs }
+        return
+    }
+    if folder.data is .Recording(path) { add_to_lockfile(path, file, note)? } else if folder.keep is .Folder(dir) { store_note(dir, file, note)? }
     let key = note_key(folder, file)
     Shared.with_mutex(state) { mut s => s.notes.insert(key.clone(), note.clone()) }
 }
@@ -92,7 +113,7 @@ priv fn is_sha256(text: str) -> bool {
 /// Notes are entries of the local folder too. A file's own entries never have this name, because
 /// their keys start with a number.
 priv fn note_entry(file: Place) -> str {
-    "note ${joined([file.source.clone(), file.address.clone(), file.name.clone()])}"
+    "note ${place_key(file)}"
 }
 
 priv fn store_note(dir: str, file: Place, note: Note) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -101,13 +122,9 @@ priv fn store_note(dir: str, file: Place, note: Note) needs { std.sys.Fs } fails
 
 /// A damaged note is no note.
 priv fn read_note(dir: str, file: Place) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let key = note_entry(file)
-    let bytes = std.sys.Fs.read(entry_path(dir, key)) catch { e => if e.kind is .NotFound { return .None } else { fail e } }
+    let bytes = std.sys.Fs.read(entry_path(dir, note_entry(file))) catch { e => if e.kind is .NotFound { return .None } else { fail e } }
     let text = std.text.from_utf8(bytes) catch { _ => return .None }
-    // JSON has no line breaks of its own, so the first one ends the note.
-    let parts = text.split_once("\n") catch { _ => return .None }
-    if "\n${parts.after}" != entry_end(key, parts.before.len()) { return .None }
-    let .Some((_, note)) = from_line(parts.before) else { return .None }
+    let .Some((_, note)) = from_line(text.split("\n")[0]) else { return .None }
     .Some(note)
 }
 

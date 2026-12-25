@@ -14,6 +14,10 @@ pub enum Why {
     NoVersion
     /// The local folder that keeps the files failed.
     Keep(str)
+    /// The file is not in the lockfile, or only its size is and the whole file was asked for.
+    NotLocked
+    /// The lockfile cannot be used.
+    Lockfile(str)
     Source(Failure)
 }
 

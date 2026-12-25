@@ -92,11 +92,10 @@ priv fn describe(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<
     }
     let folder: view Folder = folders.list[i]
     let file = Place { source: folder.source.clone(), address: folder.address.clone(), name }
-    let note = find_note(folder, state, file) catch { e => fail keep_failed(log, op, path, folder, e) }
-    match note {
+    match note_of(folder, log, state, op, path, file)? {
         .Some(.Missing) => fail source_failed(log, op, path, folder, .Missing),
         .Some(.File { known, sha256 }) => return Found { folder: i, file, known, sha256, noted: true },
-        .None => (),
+        .None => if folder.data is .Locked(_) { fail refuse(log, op, path, folder.source, .NotLocked, std.os.EACCES) },
     }
     let known = Source.describe(file) catch {
         failure => {
@@ -153,6 +152,9 @@ priv fn stat_path(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex
         return std.sys.Stat { kind: .Dir, ..stat_of(place, Described { size: 0, version: .None }) }
     }
     let found = describe(folders, log, state, op, path)?
+    let folder: view Folder = folders.list[found.folder]
+    // A locked run must be able to answer this too.
+    if folder.data is .Recording(_) { note_down(folder, log, state, op, path, found.file, .File { known: found.known.clone(), sha256: .None })? }
     stat_of(found.file, found.known)
 }
 
