@@ -1,0 +1,149 @@
+namespace shunt.https
+
+priv fn folder_at(address: str, name: str) -> shunt.Place {
+    shunt.Place { source: "https", address: address.clone(), name: name.clone() }
+}
+
+/// A reply with these URL-encoded names, those of folders with a `/`, and the token of the next one.
+priv fn page(names: Vec<str>, next: str) -> http.StubReply {
+    let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>b</Name><Prefix>odd/</Prefix>"
+    body.push(if next.is_empty() { "<IsTruncated>false</IsTruncated>" } else { "<IsTruncated>true</IsTruncated><NextContinuationToken>$next</NextContinuationToken>" })
+    body.push("<EncodingType>url</EncodingType>")
+    for name in names {
+        // The entry of a folder itself ends in `/` too, but is a file to the server.
+        let is_folder = name.ends_with("/") && !name.starts_with("self:")
+        let key = std.text.strip_prefix(name, "self:") ?? name.clone()
+        body.push(if is_folder { "<CommonPrefixes><Prefix>$key</Prefix></CommonPrefixes>" } else { "<Contents><Key>$key</Key><ETag>&quot;1&quot;</ETag><Size>1</Size></Contents>" })
+    }
+    .Ok { status: 200, body: std.bytes.of_str("$body</ListBucketResult>") }
+}
+
+priv fn plain(status: u16, body: str) -> http.StubReply {
+    .Ok { status, body: std.bytes.of_str(body) }
+}
+
+/// Gives the replies in this order.
+priv layer InTurn(replies: Vec<http.StubReply>): http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let sent = http.ClientStubCtrl.request_count()
+        assert sent < replies.len()
+        http.ClientStubCtrl.set_default_reply(.Some(replies[sent].clone()))
+        http.Client.open(req)?
+    }
+    ..
+}
+
+/// The names in a folder as the replies give them, or the failure, and the requests that were sent.
+priv fn listed(replies: Vec<http.StubReply>, folder: shunt.Place, enough: Option<u64>) -> (str, Vec<str>) {
+    provide { http.Client.Stub(http.ClientStubConfig {}), InTurn(replies), shunt.Source.End, Https("https") } {
+        let got = try shunt.Source.list(folder, enough)
+        let sent = http.ClientStubCtrl.requests().map { request => request.url.clone() }
+        let text = match got {
+            .Ok(entries) => std.text.join(entries.map { entry => if entry.is_folder { "${entry.name}/" } else { entry.name.clone() } }, " "),
+            .Err(failure) => "$failure",
+        }
+        (text, sent)
+    }
+}
+
+const QUERY: str = "?list-type=2&delimiter=%2F&encoding-type=url&prefix="
+
+test "a folder address says where the bucket is and what the names begin with" {
+    for (address, bucket, start) in [
+        ("https://b.s3.amazonaws.com", "https://b.s3.amazonaws.com", ""),
+        ("https://b.s3.eu-west-1.amazonaws.com/", "https://b.s3.eu-west-1.amazonaws.com", ""),
+        ("https://s3.b.s3.amazonaws.com/a", "https://s3.b.s3.amazonaws.com", "a%2F"),
+        ("https://s3-b.s3-eu-west-1.amazonaws.com/a", "https://s3-b.s3-eu-west-1.amazonaws.com", "a%2F"),
+        ("https://s3.amazonaws.com/b", "https://s3.amazonaws.com/b", ""),
+        ("https://s3.eu-west-1.amazonaws.com/b/a/c", "https://s3.eu-west-1.amazonaws.com/b", "a%2Fc%2F"),
+        ("https://s3-eu-west-1.amazonaws.com/b/", "https://s3-eu-west-1.amazonaws.com/b", ""),
+        ("https://s3.cn-north-1.amazonaws.com.cn/b/a", "https://s3.cn-north-1.amazonaws.com.cn/b", "a%2F"),
+        ("https://storage.googleapis.com/b/a/", "https://storage.googleapis.com/b", "a%2F"),
+        ("https://b.storage.googleapis.com/a", "https://b.storage.googleapis.com", "a%2F"),
+        ("http://127.0.0.1:8080/a%20b", "http://127.0.0.1:8080", "a%20b%2F"),
+    ] {
+        let name = "${std.text.replace(std.text.replace(start, "%2F", "/"), "%20", "+")}x"
+        let (got, sent) = listed([page([name], "")], folder_at(address, ""), .None)
+        assert got == "x"
+        assert sent == ["$bucket/$QUERY$start"]
+    }
+}
+
+test "an address without a bucket sends nothing" {
+    for address in ["https://s3.amazonaws.com", "https://storage.googleapis.com/", "ftp://b.test", "https://b.test/%zz", "https://b.test/?x"] {
+        let (got, sent) = listed([page([], "")], folder_at(address, ""), .None)
+        assert got.contains("BadAddress")
+        assert sent.is_empty()
+    }
+}
+
+test "names come back as the bucket has them, without the folder they are in" {
+    let odd = "a b+c&#%é"
+    let encoded = "a+b%2Bc%26%23%25%C3%A9"
+    let (got, sent) = listed([page(["in/$encoded/", "in/$encoded/$encoded", "in/$encoded/$encoded/", "self:in/$encoded/"][1..].to_vec(), "")], folder_at("https://b.test/in", odd), .None)
+    assert got == "$odd $odd/"
+    assert sent == ["https://b.test/${QUERY}in%2Fa%20b%2Bc%26%23%25%C3%A9%2F"]
+}
+
+test "a long listing is asked for until its end" {
+    let (got, sent) = listed([page(["a", "b/"], "t+/="), page(["c"], "t2"), page([], "t3"), page(["d"], "")], folder_at("https://b.test", ""), .None)
+    assert got == "a b/ c d"
+    assert sent.len() == 4
+    assert sent[1] == "https://b.test/$QUERY&continuation-token=t%2B%2F%3D"
+    assert sent[2] == "https://b.test/$QUERY&continuation-token=t2"
+}
+
+test "a listing that breaks off gives no names" {
+    let whole = "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>c</Key></Contents></ListBucketResult>"
+    assert listed([plain(200, whole)], folder_at("https://b.test", ""), .None).0 == "c"
+    for (last, why) in [
+        (plain(503, ""), "BadReply"),
+        (plain(429, ""), "BadReply"),
+        (plain(301, ""), "BadReply"),
+        (plain(403, ""), "Forbidden"),
+        (http.StubReply.Err { kind: .Transport { detail: "gone" } }, "Unreachable"),
+        (plain(200, whole[..whole.len() - 5]), "BadReply"),
+        (plain(200, std.text.replace(whole, "false", "true")), "BadReply"),
+        (plain(200, std.text.replace(whole, "false", "")), "BadReply"),
+        (plain(200, std.text.replace(whole, "<IsTruncated>false</IsTruncated>", "")), "BadReply"),
+        (plain(200, std.text.replace(whole, ">c<", ">%zz<")), "BadReply"),
+        (plain(200, std.text.replace(whole, ">c<", ">%ff<")), "BadReply"),
+    ] {
+        assert listed([page(["a", "b"], "t"), last.clone()], folder_at("https://b.test", ""), .None).0.contains(why)
+    }
+    assert listed([page(["in/a", "out/b"], "")], folder_at("https://b.test/in", ""), .None).0.contains("BadReply")
+}
+
+test "only a bucket can say that it has no such folder" {
+    let folder = folder_at("https://b.test", "in")
+    assert listed([page([], "")], folder, .None).0.contains("Missing")
+    assert listed([page(["self:in/"], "")], folder, .None).0 == ""
+    assert listed([page([], "")], folder_at("https://b.test", ""), .None).0 == ""
+    assert listed([page([], "")], folder_at("https://b.test/in", ""), .None).0.contains("Missing")
+    assert listed([plain(404, "<Error><Code>NoSuchBucket</Code></Error>")], folder, .None).0.contains("Missing")
+    for reply in [
+        plain(200, "<!doctype html><a href=\"in/\">in/</a>"),
+        plain(200, "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>in/a+b</Key></Contents></ListBucketResult>"),
+        plain(400, ""), plain(404, "not here"), plain(405, ""), plain(412, ""),
+    ] {
+        assert listed([reply.clone()], folder, .None).0.contains("CannotList")
+    }
+}
+
+test "when one name is enough, one name is asked for" {
+    let folder = folder_at("https://b.test", "in")
+    let (got, sent) = listed([page(["in/a"], "t")], folder, .Some(1))
+    assert got == "a"
+    assert sent == ["https://b.test/${QUERY}in%2F&max-keys=1"]
+    let (later, asked) = listed([page([], "t"), page(["in/b/"], "")], folder, .Some(1))
+    assert later == "b/"
+    assert asked[1] == "https://b.test/${QUERY}in%2F&max-keys=1&continuation-token=t"
+}
+
+test "a compressed listing is refused, and a folder of another source is asked for below" {
+    let gzip = headers([("Content-Encoding", "gzip")])?
+    assert listed([.Ok { status: 200, headers: gzip, body: [] }], folder_at("https://b.test", ""), .None).0.contains("BadReply")
+    let (got, sent) = listed([page(["a"], "")], shunt.Place { source: "other", ..folder_at("https://b.test", "") }, .None)
+    assert got.contains("NoSource")
+    assert sent.is_empty()
+}

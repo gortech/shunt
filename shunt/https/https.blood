@@ -11,6 +11,11 @@ pub layer Https(name: str): shunt.Source needs { shunt.Source, http.Client } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         https_fetch(file, known, range)?
     }
+
+    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+        if folder.source != name { return shunt.Source.list(folder, enough)? }
+        https_list(folder, enough)?
+    }
 }
 
 priv fn https_describe(file: shunt.Place) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
@@ -47,18 +52,23 @@ priv fn https_fetch(file: shunt.Place, known: shunt.Described, range: Option<shu
 
 /// The file's address. Each part of the name is encoded, so that none of it reads as URL syntax.
 priv fn https_url(file: shunt.Place) -> str fails { shunt.Failure } {
+    let url = https_address(file)?
+    for part in file.name.split("/") {
+        url.push("/")
+        std.url.encode_component(mut url, part)
+    }
+    url
+}
+
+/// The listed folder's address, without a `/` at the end.
+priv fn https_address(file: shunt.Place) -> str fails { shunt.Failure } {
     let address = file.address
     let web = address.starts_with("http://") || address.starts_with("https://")
     // With nothing after "://", the file's name would become the host.
     if !web || address.ends_with("://") || address.contains("?") || address.contains("#") {
         fail .BadAddress("not an http:// or https:// folder address: $address")
     }
-    let url = std.text.strip_suffix(address, "/") ?? address.clone()
-    for part in file.name.split("/") {
-        url.push("/")
-        std.url.encode_component(mut url, part)
-    }
-    url
+    std.text.strip_suffix(address, "/") ?? address.clone()
 }
 
 priv fn https_header(mut request: http.ClientRequest, name: str, value: str) fails { shunt.Failure } {

@@ -1,0 +1,108 @@
+namespace shunt.https
+
+/// Lists a folder of a public S3 or Google Cloud Storage bucket. Both answer the same request.
+priv fn https_list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
+    let (bucket, start) = https_bucket(folder)?
+    let query = "$bucket/?list-type=2&delimiter=%2F&encoding-type=url&prefix="
+    std.url.encode_component(mut query, start)
+    if enough is .Some(n) { query.push("&max-keys=$n") }
+    let entries: Vec<shunt.Entry> = []
+    // A bucket has no folders, only names that begin alike. The bucket itself may be empty.
+    let there = start.is_empty()
+    let more = ""
+    while true {
+        let page = https_page(https_ask("$query$more")?)?
+        for name in page.names {
+            let .Ok(rest) = try std.text.strip_prefix(name, start) else { fail .BadReply("`$name` is not in the folder that was asked for") }
+            there = true
+            // The entry of the folder itself, which some tools make to keep an empty one.
+            if rest.is_empty() { continue }
+            entries.push(shunt.Entry { name: std.text.strip_suffix(rest, "/") ?? rest.clone(), is_folder: rest.ends_with("/") })
+        }
+        if enough is .Some(n) && entries.len() >= n { break }
+        let .Some(token) = page.next else { break }
+        more = "&continuation-token="
+        std.url.encode_component(mut more, token)
+    }
+    if !there { fail .Missing }
+    entries
+}
+
+/// The address of the bucket, and what every name in the folder begins with.
+priv fn https_bucket(folder: shunt.Place) -> (str, str) fails { shunt.Failure } {
+    let address = https_address(folder)?
+    let parts = address.split("/")
+    // "https:", "", the host, and the bucket when it is not in the host's name.
+    let bucket_parts: u64 = if names_bucket_in_path(parts[2]) { 4 } else { 3 }
+    if parts.len() < bucket_parts { fail .BadAddress("no bucket in $address") }
+    let start = ""
+    for part in parts[bucket_parts..] {
+        std.url.decode_component(part, mut start) catch { _ => fail .BadAddress("not a valid address: $address") }
+        start.push("/")
+    }
+    if !folder.name.is_empty() { start.push("${folder.name}/") }
+    (std.text.join(parts[..bucket_parts].to_vec(), "/"), start)
+}
+
+/// Whether the bucket is the first part of the path, as in `s3.amazonaws.com/bucket`. Everywhere else
+/// the host stands for the bucket, as in `bucket.s3.amazonaws.com`.
+priv fn names_bucket_in_path(host: str) -> bool {
+    let amazon = host.ends_with(".amazonaws.com") || host.ends_with(".amazonaws.com.cn")
+    let without_bucket = (host.starts_with("s3.") || host.starts_with("s3-")) && !host.contains(".s3.") && !host.contains(".s3-")
+    host == "storage.googleapis.com" || (amazon && without_bucket)
+}
+
+priv fn https_ask(url: str) -> str needs { http.Client } fails { shunt.Failure } {
+    let reply = https_send(http.ClientRequest.get(url))?
+    let text = std.text.from_utf8_lossy(reply.body)
+    if reply.status == 404 && text.contains("<Code>NoSuchBucket</Code>") { fail .Missing }
+    // Any other refusal of the request itself comes from a server that is not a bucket.
+    if reply.status >= 400 && reply.status < 500 && reply.status != 403 && reply.status != 429 { fail .CannotList("status ${reply.status}, not a bucket listing") }
+    https_check(reply, 200)?
+    text
+}
+
+priv struct Page {
+    /// Those of folders end in `/`.
+    names: Vec<str>
+    /// The token that asks for what follows.
+    next: Option<str>
+}
+
+/// Reads one reply. The names in it are URL-encoded, so none of them holds XML of its own.
+priv fn https_page(text: str) -> Page fails { shunt.Failure } {
+    if !text.contains("<ListBucketResult") || between(text, "EncodingType") != ["url"] { fail .CannotList("the reply is not a bucket listing") }
+    // Without its end, the reply may lack names.
+    if !text.contains("</ListBucketResult>") { fail .BadReply("the listing is cut short") }
+    let goes_on = between(text, "IsTruncated")
+    if goes_on != ["true"] && goes_on != ["false"] { fail .BadReply("the listing does not say whether it is complete") }
+    let next: Option<str> = .None
+    if goes_on == ["true"] {
+        let token = between(text, "NextContinuationToken")
+        if token.is_empty() { fail .BadReply("the listing goes on, but does not say where") }
+        next = .Some(token[0].clone())
+    }
+    let names: Vec<str> = []
+    for file in between(text, "Contents") {
+        for key in between(file, "Key") { names.push(decoded(key)?) }
+    }
+    for folders in between(text, "CommonPrefixes") {
+        for start in between(folders, "Prefix") { names.push(decoded(start)?) }
+    }
+    Page { names, next }
+}
+
+/// The contents of every `tag` in `text`.
+priv fn between(text: str, tag: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = text.split("<$tag>")
+    for i in 1..parts.len() { out.push(parts[i].split("</$tag>")[0].clone()) }
+    out
+}
+
+/// Both S3 and Google write a space as `+`.
+priv fn decoded(name: str) -> str fails { shunt.Failure } {
+    let out = ""
+    std.enc.push_percent_decode_form(mut out, name) catch { _ => fail .BadReply("a name that is not text: $name") }
+    out
+}
