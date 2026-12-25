@@ -49,7 +49,7 @@ priv fn begin(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<Sta
         return opened
     }
     // Nothing of an empty file is ever fetched, so there is no better moment to note it.
-    if opened.known.size == 0 { remember(folder, state, opened.file, .File { known: opened.known.clone(), sha256: .None }) }
+    if opened.known.size == 0 { note_down(folder, log, state, op, path, opened.file, .File { known: opened.known.clone(), sha256: .None })? }
     opened.key = match opened.known.version {
         .Some(_) => file_key(opened.file, opened.known),
         .None => Shared.with_mutex(state) { mut s => { s.opens += 1; "open ${s.opens} " } },
@@ -67,9 +67,8 @@ priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
         } catch { failure => fail source_failed(log, op, opened.path, folder, failure) }
     }
     fix_bytes(mut opened, sha256_of(bytes))
-    let dir = keep_dir(folder, opened)
-    if known.size > 0 { keep(state, dir, piece_key(opened, known.size, 0), move bytes) catch { e => fail keep_failed(log, op, opened, dir, e) } }
-    remember(folder, state, opened.file, .File { known, sha256: opened.sha256.clone() })
+    if known.size > 0 { keep(state, keep_dir(folder, opened), piece_key(opened, known.size, 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e) } }
+    note_down(folder, log, state, op, opened.path, opened.file, .File { known, sha256: opened.sha256.clone() })?
 }
 
 /// From here on, only exactly these bytes are the file.
@@ -118,16 +117,16 @@ priv fn copy_piece(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
     let dir = keep_dir(folder, opened)
     let start = index * piece
     let want = std.num.min(piece, opened.known.size - start)
-    let kept = copy_kept(state, dir, key, want, from, n, mut into) catch { e => fail keep_failed(log, op, opened, dir, e) }
+    let kept = copy_kept(state, dir, key, want, from, n, mut into) catch { e => fail keep_failed(log, op, opened.path, folder, e) }
     if !kept {
         let range: Option<Range> = if folder.fetch is .Pieces { .Some(Range { from: start, len: want }) } else { .None }
         let bytes = fetch_for(folder, opened, range, want) catch {
             failure => fail source_failed(log, op, opened.path, folder, failure)
         }
         into.push_bytes(bytes.view_of()[from..from + n])
-        keep(state, dir, key, move bytes) catch { e => fail keep_failed(log, op, opened, dir, e) }
+        keep(state, dir, key, move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e) }
     }
-    if folder.fetch is .Pieces { remember(folder, state, opened.file, .File { known: opened.known.clone(), sha256: .None }) }
+    if folder.fetch is .Pieces { note_down(folder, log, state, op, opened.path, opened.file, .File { known: opened.known.clone(), sha256: .None })? }
 }
 
 priv fn fetch_for(folder: Folder, opened: Opened, range: Option<Range>, want: u64) -> Vec<u8> needs { Source } fails { Failure } {
@@ -167,8 +166,16 @@ priv fn gone(folder: Folder, move failure: Failure) -> Failure {
 }
 
 /// The folder's own error is never passed on: a "not found" from it would read as a missing file.
-priv fn keep_failed(log: Shared<Mutex<Log>>, op: str, opened: Opened, dir: Option<str>, e: std.sys.IoError) -> std.sys.IoError {
-    refuse(log, op, opened.path, opened.file.source, .Keep("${dir ?? ""}: ${e.kind.message()}"), std.os.EIO)
+priv fn keep_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, e: std.sys.IoError) -> std.sys.IoError {
+    let dir = match folder.keep {
+        .Memory => "",
+        .Folder(dir) => dir.clone(),
+    }
+    refuse(log, op, path, folder.source, .Keep("$dir: ${e.kind.message()}"), std.os.EIO)
+}
+
+priv fn note_down(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Place, note: Note) needs { std.sys.Fs } fails { std.sys.IoError } {
+    remember(folder, state, file, note) catch { e => fail keep_failed(log, op, path, folder, e) }
 }
 
 /// Sources come from anyone, so their answers are compared with what was asked for.

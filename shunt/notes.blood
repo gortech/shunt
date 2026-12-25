@@ -17,20 +17,24 @@ priv fn note_key(folder: Folder, file: Place) -> str {
     joined([place, file.source.clone(), file.address.clone(), file.name.clone()])
 }
 
-priv fn find_note(folder: Folder, state: Shared<Mutex<State>>, file: Place) -> Option<Note> {
+priv fn find_note(folder: Folder, state: Shared<Mutex<State>>, file: Place) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {
     if folder.data is .Newest { return .None }
     let key = note_key(folder, file)
-    Shared.with_mutex(state) { mut s => s.notes.lookup(key) }
+    let known = Shared.with_mutex(state) { mut s => s.notes.lookup(key) }
+    if known is .Some(_) { return known }
+    let .Folder(dir) = folder.keep else { return .None }
+    let .Some(note) = read_note(dir, file)? else { return .None }
+    Shared.with_mutex(state) { mut s => s.notes.insert(key.clone(), note.clone()) }
+    .Some(note)
 }
 
 /// The first note stays, so that a path keeps giving the same answers.
-priv fn remember(folder: Folder, state: Shared<Mutex<State>>, file: Place, note: Note) {
+priv fn remember(folder: Folder, state: Shared<Mutex<State>>, file: Place, note: Note) needs { std.sys.Fs } fails { std.sys.IoError } {
     if folder.data is .Newest { return }
+    if find_note(folder, state, file)? is .Some(first) && !completes(first, note) { return }
+    if folder.keep is .Folder(dir) { store_note(dir, file, note)? }
     let key = note_key(folder, file)
-    Shared.with_mutex(state) { mut s =>
-        let old = s.notes.lookup(key)
-        if old is .None || (old is .Some(first) && completes(first, note)) { s.notes.insert(key.clone(), note.clone()) }
-    }
+    Shared.with_mutex(state) { mut s => s.notes.insert(key.clone(), note.clone()) }
 }
 
 /// Whether `note` says the same as `first` and adds the fingerprint it lacks.
@@ -39,6 +43,72 @@ priv fn completes(first: Note, note: Note) -> bool {
         (.File { known: a, sha256: .None }, .File { known: b, sha256: .Some(_) }) => a == b,
         _ => false,
     }
+}
+
+/// A note as one line of JSON, the same in a local folder and in a lockfile.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Line {
+    source: str
+    address: str
+    name: str
+    @std.Json(omit_empty)
+    missing: Option<bool>
+    @std.Json(omit_empty)
+    size: Option<u64>
+    @std.Json(omit_empty)
+    version: Option<str>
+    @std.Json(omit_empty)
+    sha256: Option<str>
+}
+
+priv fn to_line(file: Place, note: Note) -> str {
+    let line = Line { source: file.source.clone(), address: file.address.clone(), name: file.name.clone(), missing: .None, size: .None, version: .None, sha256: .None }
+    match note {
+        .Missing => line.missing = .Some(true),
+        .File { known, sha256 } => {
+            line.size = .Some(known.size)
+            line.version = known.version.clone()
+            line.sha256 = sha256.clone()
+        },
+    }
+    std.json.encode(line)
+}
+
+/// Lockfiles are edited and merged by hand, so a line has to say exactly one thing.
+priv fn from_line(text: str) -> Option<(Place, Note)> {
+    let line = std.json.decode<Line>(text) catch { _ => return .None }
+    let file = Place { source: line.source, address: line.address, name: line.name }
+    if line.missing is .Some(true) && line.size is .None && line.version is .None && line.sha256 is .None { return .Some((file, .Missing)) }
+    let .Some(size) = line.size else { return .None }
+    if line.missing is .Some(_) || (line.sha256 is .Some(sha256) && !is_sha256(sha256)) { return .None }
+    .Some((file, .File { known: Described { size, version: line.version }, sha256: line.sha256 }))
+}
+
+priv fn is_sha256(text: str) -> bool {
+    text.len() == 64 && std.bytes.of_str(text).all({ b => std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') })
+}
+
+/// Notes are entries of the local folder too. A file's own entries never have this name, because
+/// their keys start with a number.
+priv fn note_entry(file: Place) -> str {
+    "note ${joined([file.source.clone(), file.address.clone(), file.name.clone()])}"
+}
+
+priv fn store_note(dir: str, file: Place, note: Note) needs { std.sys.Fs } fails { std.sys.IoError } {
+    store(dir, note_entry(file), std.bytes.of_str(to_line(file, note)))?
+}
+
+/// A damaged note is no note.
+priv fn read_note(dir: str, file: Place) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let key = note_entry(file)
+    let bytes = std.sys.Fs.read(entry_path(dir, key)) catch { e => if e.kind is .NotFound { return .None } else { fail e } }
+    let text = std.text.from_utf8(bytes) catch { _ => return .None }
+    // JSON has no line breaks of its own, so the first one ends the note.
+    let parts = text.split_once("\n") catch { _ => return .None }
+    if "\n${parts.after}" != entry_end(key, parts.before.len()) { return .None }
+    let .Some((_, note)) = from_line(parts.before) else { return .None }
+    .Some(note)
 }
 
 priv fn sha256_of(bytes: Vec<u8>) -> str {

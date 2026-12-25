@@ -84,7 +84,7 @@ priv struct Found {
 }
 
 /// What is known about the file at `path`: from its note, or else from the source.
-priv fn describe(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Found needs { Source } fails { std.sys.IoError } {
+priv fn describe(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Found needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let (i, name) = match find(folders, path) {
         .File { folder, name } => (folder, name.clone()),
         .Root(_) => fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR),
@@ -92,14 +92,15 @@ priv fn describe(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<
     }
     let folder: view Folder = folders.list[i]
     let file = Place { source: folder.source.clone(), address: folder.address.clone(), name }
-    match find_note(folder, state, file) {
+    let note = find_note(folder, state, file) catch { e => fail keep_failed(log, op, path, folder, e) }
+    match note {
         .Some(.Missing) => fail source_failed(log, op, path, folder, .Missing),
         .Some(.File { known, sha256 }) => return Found { folder: i, file, known, sha256, noted: true },
         .None => (),
     }
     let known = Source.describe(file) catch {
         failure => {
-            if counts_as_missing(folder, failure) { remember(folder, state, file, .Missing) }
+            if counts_as_missing(folder, failure) { note_down(folder, log, state, op, path, file, .Missing)? }
             fail source_failed(log, op, path, folder, failure)
         }
     }
@@ -145,7 +146,7 @@ priv fn stat_of(file: Place, known: Described) -> std.sys.Stat {
     std.sys.Stat { kind: .File, len: known.size, modified: std.time.Timestamp { ns: 0 }, inode: identity(file, known), nlink: 1 }
 }
 
-priv fn stat_path(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> std.sys.Stat needs { Source } fails { std.sys.IoError } {
+priv fn stat_path(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> std.sys.Stat needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     if find(folders, path) is .Root(i) {
         let folder: view Folder = folders.list[i]
         let place = Place { source: folder.source.clone(), address: folder.address.clone(), name: "" }
@@ -156,7 +157,7 @@ priv fn stat_path(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex
 }
 
 /// Only a missing file answers false: any other failure says nothing about the file.
-priv fn path_exists(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> bool needs { Source } fails { std.sys.IoError } {
+priv fn path_exists(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> bool needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     try { let _ = stat_path(folders, log, state, op, path)?; true } catch {
         e => if e.kind is .NotFound | .NotDir { false } else { fail e }
     }
@@ -170,7 +171,7 @@ priv fn resolve_path(folders: Folders, log: Shared<Mutex<Log>>, path: str) -> st
     }
 }
 
-priv fn not_a_link(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) -> str needs { Source } fails { std.sys.IoError } {
+priv fn not_a_link(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) -> str needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let _ = stat_path(folders, log, state, "read_link", path)?
     fail refuse_path(folders, log, "read_link", path, .NotSupported, std.os.EINVAL)
 }

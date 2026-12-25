@@ -193,6 +193,127 @@ test "of two versions open at once, the one read first answers for the path" {
     }
 }
 
+priv fn kept_in(dir: str, fetch: Fetch) -> Folder {
+    Folder { keep: .Folder(dir.clone()), ..kept_first(fetch) }
+}
+
+/// What a run without any source gives for `/data/f`.
+priv fn offline(folder: Folder) -> str needs { std.sys.Fs } {
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([folder.clone()]) catch { BadFolder { why, .. } => return why }
+    provide { Source.End, Remote(folders, log) } {
+        let size = try std.sys.Fs.stat("/data/f")
+        let text = try std.sys.Fs.read("/data/f")
+        match (size, text) {
+            (.Ok(s), .Ok(bytes)) if s.len == bytes.len() => std.text.from_utf8_lossy(bytes),
+            (.Err(a), .Err(b)) if a.kind is .NotFound && b.kind is .NotFound => "not found",
+            _ => "${last(log)}",
+        }
+    }
+}
+
+test "a later run needs no source" {
+    for fetch in [Fetch.Whole, .Pieces] {
+        for version in ["v1", ""] {
+            if version.is_empty() && fetch is .Pieces { continue }
+            let text = pattern(100_000)
+            let server = serving("f", text)
+            defer Shared.release_mutex<Server>(move server)
+            change(server, "f", text, version)
+            provide { std.sys.MemFs } {
+                assert offline(kept_in("/kept", fetch)).contains("NoSource")
+                assert read_once(kept_in("/kept", fetch), server) == .Ok(text.clone())
+                assert offline(kept_in("/kept", fetch)) == text
+            }
+        }
+    }
+}
+
+test "a later run knows which files are missing, until the folder is deleted" {
+    let server = serving("other", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert read_once(kept_in("/kept", .Whole), server) == .Err("not found")
+        assert offline(kept_in("/kept", .Whole)) == "not found"
+        change(server, "f", "one", "v1")
+        assert read_once(kept_in("/kept", .Whole), server) == .Err("not found")
+        std.sys.Fs.remove_tree("/kept")?
+        assert read_once(kept_in("/kept", .Whole), server) == .Ok("one")
+    }
+}
+
+test "a later run reads the kept pieces and says why it cannot read the others" {
+    let text = pattern(200_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([kept_in("/kept", .Pieces)])?
+    provide { std.sys.MemFs, Source.End } {
+        provide { Source.Scripted(server), Remote(folders, log) } {
+            let fd = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert part(fd, 0, 10)? == text[..10]
+        }
+        provide { Remote(folders, log) } {
+            let fd = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let into = std.bytes.Bytes.new()
+            assert kind_of(try std.sys.Fs.read_at(fd, 100_000, 10, mut into)) is .Some(.Other { .. })
+            assert last(log) is .Some(Cause { why: .Source(.NoSource), .. })
+            assert part(fd, 0, 10)? == text[..10]
+        }
+    }
+}
+
+test "a damaged note is asked for again" {
+    let server = serving("f", "the whole file")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        let folder = kept_in("/kept", .Whole)
+        assert read_once(folder, server) == .Ok("the whole file")
+        let path = entry_path("/kept", note_entry(Place { source: "far", address: "x://y", name: "f" }))
+        let good = std.sys.Fs.read(path)?
+        for bad in [good[..5].to_vec(), good[1..].to_vec(), [], Vec.filled<u8>(good.len(), 0)] {
+            std.sys.Fs.write(path, bad)?
+            assert offline(folder).contains("NoSource")
+            assert read_once(folder, server) == .Ok("the whole file")
+            assert std.sys.Fs.read(path)? == good
+        }
+    }
+}
+
+test "a noted file whose bytes were deleted is fetched again only if it is the same" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        let folder = kept_in("/kept", .Whole)
+        let note = entry_path("/kept", note_entry(Place { source: "far", address: "x://y", name: "f" }))
+        for (text, version, same) in [("one", "v1", true), ("one", "v2", true), ("two", "v3", false), ("longer", "v4", false)] {
+            change(server, "f", "one", "v1")
+            assert read_once(folder, server) == .Ok("one")
+            for entry in std.sys.Fs.list("/kept")? {
+                if "/kept/${entry.name}" != note { std.sys.Fs.remove("/kept/${entry.name}")? }
+            }
+            change(server, "f", text, version)
+            let got = read_once(folder, server)
+            if same { assert got == .Ok("one") } else { assert got is .Err(why) && why.contains("Changed") }
+        }
+    }
+}
+
+test "notes of different addresses are separate" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert read_once(kept_in("/kept", .Whole), server) == .Ok("one")
+        change(server, "f", "two", "v2")
+        assert read_once(Folder { address: "x://z", ..kept_in("/kept", .Whole) }, server) == .Ok("two")
+        assert offline(kept_in("/kept", .Whole)) == "one"
+    }
+}
+
 test "folders that keep their files apart have separate notes" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
