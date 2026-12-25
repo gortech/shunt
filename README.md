@@ -46,13 +46,41 @@ operation, path and source, and why.
 |---|---|---|
 | `fetch` | `.Whole`: the whole file when it is opened | `.Pieces`: 64 KiB at a time, when read |
 | `keep` | `.Memory`: until the `Remote` layer ends | `.Folder("cache")`: in a local folder, for later runs too |
+| `data` | `.Newest`: the source is asked at every open | `.Kept`, `.Recording("data.lock")` or `.Locked("data.lock")`: see below |
 | `forbidden_is_missing` | `false` | `true`: "forbidden" means "not found", as on S3 buckets that cannot be listed |
 
-- Every open asks the source for the file's version. Kept bytes are used only if it is unchanged.
+- With `.Newest`, every open asks the source for the file's version. Kept bytes are used only if it is unchanged.
 - An open file never mixes versions. If it changes while you read it in pieces, the read fails.
-- A file without a version is fetched at every open, never saved to a folder, and refused with `.Pieces`.
+- A file without a version is refused with `.Pieces`. With `.Newest` it is fetched at every open and never saved to a
+  folder.
 - Only shunt and the user running the program should be able to write to a `.Folder`. Old versions are never
   deleted. You can delete the whole folder when no program uses it. If it cannot be written, reads fail.
+
+## Working offline, and with the same data every time
+
+With `data: .Kept`, a file stays as it was when you first read it, and a file that was missing stays missing. shunt
+asks the source only for what it does not have, and never tells you that a file is out of date. To refresh, delete the
+local folder.
+
+With a lockfile, only the data you recorded is accepted. Record once, commit `data.lock`, and run locked from then on:
+
+```blood
+shunt.Folder {
+    path: "/data", source: "web", address: "https://noaa-ghcn-pds.s3.amazonaws.com"
+    keep: .Folder("cache")
+    data: if recording { .Recording("data.lock") } else { .Locked("data.lock") }
+}
+```
+
+- `.Recording` adds every file that is read, and every file that was looked for and is missing. `.Locked` refuses a
+  file that is not in the lockfile. If it was only checked and not read, or read only in `.Pieces`, record again.
+- To accept new data, delete the file's line and record again.
+- To work offline, use `keep: .Folder`. Only what was read before is there.
+- The lockfile cannot bring old data back: if the file changed and there is no local copy, reading it fails. Give locked
+  data a local folder of its own, so that refreshing something else does not delete the only copy.
+- The lockfile contains the addresses, so do not put a secret in one.
+- Downloads of whole files are checked by their SHA-256. Files in `.Pieces` rely on the version the source gives.
+  Copies in the local folder are not checked again: if one may be damaged, delete the folder.
 
 ## Your own source
 

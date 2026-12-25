@@ -1,5 +1,11 @@
 namespace shunt
 
+test "a lockfile needs a path" {
+    for data in [Data.Recording(""), .Locked("")] {
+        assert refusal([Folder { data: data.clone(), ..at("/data") }]) == "/data: no lockfile path"
+    }
+}
+
 priv fn at(path: str) -> Folder {
     Folder { path: path.clone(), source: "s", address: "x://y" }
 }

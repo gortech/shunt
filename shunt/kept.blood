@@ -1,13 +1,25 @@
 namespace shunt
 
-/// Names one version of one file. Each part carries its length, so two different files never
-/// share a name. The size is a part too, in case a source changes a file and not its version.
-priv fn file_key(file: Place, known: Described) -> str {
+/// Each part carries its length, so two different lists never give the same text.
+priv fn joined(parts: Vec<str>) -> str {
     let key = ""
-    for part in [file.source.clone(), file.address.clone(), file.name.clone(), (known.version ?? "").clone(), "${known.size}"] {
-        key.push("${part.len()}:$part ")
-    }
+    for part in parts { key.push("${part.len()}:$part ") }
     key
+}
+
+priv fn place_key(file: Place) -> str {
+    joined([file.source.clone(), file.address.clone(), file.name.clone()])
+}
+
+/// Names one version of one file. The size is a part too, in case a source changes a file and not
+/// its version.
+priv fn file_key(file: Place, known: Described) -> str {
+    "${place_key(file)}${joined([(known.version ?? "").clone(), "${known.size}"])}"
+}
+
+/// Names a whole file by its bytes, for folders that must find exactly those again.
+priv fn bytes_key(file: Place, size: u64, sha256: str) -> str {
+    "${place_key(file)}${joined(["sha256", sha256.clone(), "$size"])}"
 }
 
 /// Names one piece. The size is part of the name, so pieces cut differently are never mixed up.
@@ -15,11 +27,20 @@ priv fn piece_key(opened: Opened, size: u64, index: u64) -> str {
     "${opened.key}$size $index"
 }
 
-/// The local folder that keeps the file's bytes. Without a version they cannot be told apart from
-/// those of another run, so they stay in memory.
-priv fn keep_dir(folder: Folder, known: Described) -> Option<str> {
+priv fn reusable(opened: Opened) -> bool {
+    opened.known.version is .Some(_) || opened.sha256 is .Some(_)
+}
+
+priv fn keep_path(folder: Folder) -> str {
     match folder.keep {
-        .Folder(dir) if known.version is .Some(_) => .Some(dir.clone()),
+        .Memory => "",
+        .Folder(dir) => dir.clone(),
+    }
+}
+
+priv fn keep_dir(folder: Folder, opened: Opened) -> Option<str> {
+    match folder.keep {
+        .Folder(dir) if reusable(opened) => .Some(dir.clone()),
         _ => .None,
     }
 }
@@ -70,13 +91,14 @@ priv fn copy_stored(dir: str, key: str, size: u64, from: u64, n: u64, mut into: 
 
 /// Saves an entry so that it is complete or absent even after a power loss.
 priv fn store(dir: str, key: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !std.sys.Fs.exists(dir)? { make_private_dir(dir)? }
+    make_private_dir(dir)?
     let size = bytes.len()
     bytes.append_move(std.bytes.of_str(entry_end(key, size)))
     std.sys.Fs.write_durable(entry_path(dir, key), bytes, .Stable)?
 }
 
 priv fn make_private_dir(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(dir)? { return }
     let above = std.path.parent(dir) ?? ""
     if !above.is_empty() { std.sys.Fs.make_dir_all(above)? }
     std.sys.Fs.create_dir_mode(dir, 0o700) catch {

@@ -1,0 +1,74 @@
+namespace shunt
+
+/// The first line of every lockfile. A change to the format needs another number.
+const LOCKFILE: str = "{\"shunt_lockfile\":1}"
+
+priv enum LockfileError {
+    Unusable(str)
+    Differs
+}
+
+/// The notes in the lockfile at `path`. While recording it may be missing or have no bytes yet:
+/// that is how a new one starts.
+priv fn load_lockfile(path: str, recording: bool) -> Map<str, (Place, Note)> needs { std.sys.Fs } fails { LockfileError } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if recording && kind is .NotFound { return Map.new() }
+            fail .Unusable("$path: ${kind.message()}")
+        },
+        std.Malformed { .. } => fail .Unusable("$path: not text"),
+    }
+    let notes: Map<str, (Place, Note)> = Map.new()
+    if recording && text.is_empty() { return notes }
+    let lines = text.split("\n")
+    if lines[0] != LOCKFILE { fail .Unusable("$path, line 1: not a lockfile that this version of shunt can read") }
+    for i in 1..lines.len() {
+        if lines[i].is_empty() { continue }
+        let .Some((file, note)) = from_line(lines[i]) else { fail .Unusable("$path, line ${i + 1}: not an entry") }
+        let key = place_key(file)
+        if notes.lookup(key) is .Some((_, other)) && other != note { fail .Unusable("$path, line ${i + 1}: a second entry for ${file.name}") }
+        notes.insert(key, (file, note))
+    }
+    notes
+}
+
+/// Adds a note to the lockfile at `path` and returns the one it then has: another recording may
+/// have added a fuller one.
+/// shortcut: every new note rewrites the whole lockfile, batch them if recording gets too slow.
+priv fn add_to_lockfile(path: str, file: Place, note: Note) -> Note needs { std.sys.Fs } fails { LockfileError } {
+    if add_if_current(path, file, note)? is .Some(saved) { return saved }
+    add_to_lockfile(path, file, note)?
+}
+
+/// None when another recording replaced the lockfile while this one waited for its lock. The lock
+/// then belongs to a file that nobody will read any more.
+priv fn add_if_current(path: str, file: Place, note: Note) -> Option<Note> needs { std.sys.Fs } fails { LockfileError } {
+    try {
+        let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .Exclusive)?
+        if std.sys.Fs.stat(path)?.inode != std.sys.Fs.stat_fd(fd)?.inode { return .None }
+        let notes = load_lockfile(path, true)?
+        let key = place_key(file)
+        if notes.lookup(key) is .Some((_, old)) {
+            if covers(old, note) { return .Some(old) }
+            if !completes(old, note) { fail LockfileError.Differs }
+        }
+        notes.insert(key, (file.clone(), note.clone()))
+        std.sys.Fs.write_durable(path, std.bytes.of_str(lockfile_text(notes)), .Stable)?
+        .Some(note.clone())
+    } catch {
+        std.sys.IoError { kind, .. } => fail .Unusable("$path: ${kind.message()}"),
+        e => fail e,
+    }
+}
+
+/// Sorted, so that the order in which files are read does not show.
+priv fn lockfile_text(notes: Map<str, (Place, Note)>) -> str {
+    let lines: Vec<((str, str, str), str)> = []
+    for (file, note) in notes.values_view() { lines.push(((file.source.clone(), file.address.clone(), file.name.clone()), to_line(file, note))) }
+    lines.sort_by_key { line => line.0.clone() }
+    let text = "$LOCKFILE\n"
+    for (_, line) in lines { text.push("$line\n") }
+    text
+}

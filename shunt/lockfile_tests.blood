@@ -1,0 +1,180 @@
+namespace shunt
+
+priv fn at_far(name: str) -> Place {
+    Place { source: "far", address: "x://y", name: name.clone() }
+}
+
+priv fn sized(size: u64, version: str) -> Note {
+    .File { known: Described { size, version: given(version) }, sha256: .None }
+}
+
+priv fn hashed(size: u64, version: str, text: str) -> Note {
+    .File { known: Described { size, version: given(version) }, sha256: .Some(sha256_of(std.bytes.of_str(text))) }
+}
+
+priv fn note_in(path: str, file: Place) -> Option<Note> needs { std.sys.Fs } fails { LockfileError } {
+    match load_lockfile(path, false)?.lookup(place_key(file)) {
+        .Some((_, note)) => .Some(note),
+        .None => .None,
+    }
+}
+
+priv fn trouble<T>(move result: Result<T, LockfileError>) -> str {
+    match result {
+        .Ok(_) => "none",
+        .Err(.Unusable(why)) => why.clone(),
+        .Err(.Differs) => "differs",
+    }
+}
+
+test "notes come back from a lockfile as they were" {
+    provide { std.sys.MemFs } {
+        let notes: Vec<(str, Note)> = [
+            ("a", hashed(3, "\"v1\"", "one")),
+            ("b", hashed(3, "", "one")),
+            ("c", sized(9, "v2")),
+            ("d", hashed(0, "", "")),
+            ("e", .Missing),
+            ("é \"quoted\"\n\\", sized(1, "v \"3\"")),
+        ]
+        for (name, note) in notes { let _ = add_to_lockfile("/data.lock", at_far(name), note)? }
+        for (name, note) in notes { assert note_in("/data.lock", at_far(name))? == .Some(note.clone()) }
+        assert load_lockfile("/data.lock", false)?.len() == 6
+        assert std.sys.Fs.read_text("/data.lock")?.split("\n").len() == 8
+    }
+}
+
+test "a lockfile does not show the order in which files were read" {
+    provide { std.sys.MemFs } {
+        for name in ["b", "a", "c"] { let _ = add_to_lockfile("/one.lock", at_far(name), .Missing)? }
+        for name in ["c", "b", "a"] { let _ = add_to_lockfile("/two.lock", at_far(name), .Missing)? }
+        assert std.sys.Fs.read_text("/one.lock")? == std.sys.Fs.read_text("/two.lock")?
+        // Lockfiles are committed, so a later version has to read exactly these names.
+        assert to_line(at_far("a"), hashed(3, "v1", "one")) == "{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\",\"size\":3,\"version\":\"v1\",\"sha256\":\"7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed\"}"
+        assert std.sys.Fs.read_text("/one.lock")? == "{\"shunt_lockfile\":1}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"b\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"c\",\"missing\":true}\n"
+    }
+}
+
+test "a blank line is skipped, and a line that a merge left twice is one entry" {
+    provide { std.sys.MemFs } {
+        let a = to_line(at_far("a"), sized(1, "v1"))
+        let b = to_line(at_far("b"), sized(2, "v1"))
+        std.sys.Fs.write("/data.lock", std.bytes.of_str("$LOCKFILE\n$a\n\n$a\n"))?
+        assert load_lockfile("/data.lock", false)?.len() == 1
+        let _ = add_to_lockfile("/data.lock", at_far("b"), sized(2, "v1"))?
+        assert std.sys.Fs.read_text("/data.lock")? == "$LOCKFILE\n$a\n$b\n"
+    }
+}
+
+test "a lockfile that cannot be read is refused by line and left alone" {
+    provide { std.sys.MemFs } {
+        let good = to_line(at_far("a"), hashed(1, "v1", "x"))
+        let place = "\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\""
+        for (text, where) in [
+            ("{\"shunt_lockfile\":2}\n$good\n", "line 1"),
+            ("$good\n", "line 1"),
+            ("$LOCKFILE\n${good[..20]}\n", "line 2"),
+            ("$LOCKFILE\n$good\n<<<<<<< HEAD\n", "line 3"),
+            ("$LOCKFILE\n{$place}\n", "line 2"),
+            ("$LOCKFILE\n{$place,\"missing\":false}\n", "line 2"),
+            ("$LOCKFILE\n{$place,\"missing\":true,\"size\":1}\n", "line 2"),
+            ("$LOCKFILE\n{$place,\"size\":1,\"sha256\":\"abc\"}\n", "line 2"),
+            ("$LOCKFILE\n{$place,\"size\":1,\"sha256\":\"${"A".repeat(64)}\"}\n", "line 2"),
+            ("$LOCKFILE\n${to_line(at_far("a"), hashed(0, "v1", "x"))}\n", "line 2"),
+            ("$LOCKFILE\n{$place,\"size\":1,\"sise\":1}\n", "line 2"),
+            ("$LOCKFILE\n$good\n${to_line(at_far("a"), sized(2, "v2"))}\n", "line 3"),
+        ] {
+            std.sys.Fs.write("/data.lock", std.bytes.of_str(text))?
+            for recording in [true, false] { assert trouble(try load_lockfile("/data.lock", recording)).contains("/data.lock, $where: ") }
+            assert trouble(try add_to_lockfile("/data.lock", at_far("b"), .Missing)).contains(where)
+            assert std.sys.Fs.read_text("/data.lock")? == text
+        }
+        std.sys.Fs.write("/data.lock", [0xff])?
+        assert trouble(try load_lockfile("/data.lock", true)) == "/data.lock: not text"
+    }
+}
+
+test "only a recording may start a new lockfile" {
+    provide { std.sys.MemFs } {
+        assert trouble(try load_lockfile("/data.lock", false)).contains("/data.lock")
+        assert load_lockfile("/data.lock", true)?.is_empty()
+        std.sys.Fs.write("/data.lock", [])?
+        assert trouble(try load_lockfile("/data.lock", false)).contains("line 1")
+        assert load_lockfile("/data.lock", true)?.is_empty()
+        assert trouble(try add_to_lockfile("/nowhere/data.lock", at_far("a"), .Missing)).contains("/nowhere/data.lock")
+    }
+}
+
+test "an entry only ever gains a fingerprint" {
+    provide { std.sys.MemFs } {
+        let file = at_far("a")
+        assert add_to_lockfile("/data.lock", file, sized(3, "v1"))? == sized(3, "v1")
+        assert add_to_lockfile("/data.lock", file, hashed(3, "v1", "one"))? == hashed(3, "v1", "one")
+        assert add_to_lockfile("/data.lock", file, sized(3, "v1"))? == hashed(3, "v1", "one")
+        for other in [sized(3, "v2"), hashed(3, "v1", "two"), hashed(4, "v1", "one"), Note.Missing] {
+            assert trouble(try add_to_lockfile("/data.lock", file, other)) == "differs"
+        }
+        assert note_in("/data.lock", file)? == .Some(hashed(3, "v1", "one"))
+    }
+}
+
+/// Another recording adds a note, and so replaces the lockfile, just before the first lock. A
+/// third one tries to add its note while the first writes.
+priv layer Overtaken(added: Shared<Mutex<Vec<str>>>): std.sys.Fs needs { std.sys.Fs } {
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        add_once(added, "b")
+        std.sys.Fs.lock(fd, how)?
+    }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        Shared.with_mutex(added) { mut names => names.push("opened") }
+        add_once(added, "c")
+        std.sys.Fs.open_mode_os(path, how, mode)?
+    }
+    ..
+}
+
+priv fn add_once(added: Shared<Mutex<Vec<str>>>, name: str) needs { std.sys.Fs } {
+    let before = Shared.with_mutex(added) { mut names => names.contains(name) }
+    if !before && adds(name) { Shared.with_mutex(added) { mut names => names.push(name.clone()) } }
+}
+
+test "a recording that had to wait keeps the notes added meanwhile" {
+    let added = Shared.new_mutex<Vec<str>>([])
+    defer Shared.release_mutex<Vec<str>>(move added)
+    provide { std.sys.MemFs } {
+        provide { Overtaken(added) } { assert adds("a") }
+        assert still_has("a") && still_has("b")
+        // The disk in memory refuses a lock that is taken instead of waiting for it.
+        assert Shared.with_mutex(added) { mut names => names.contains("opened") && !names.contains("c") }
+        assert std.sys.Fs.list("/")?.len() == 1
+    }
+}
+
+priv layer Adding: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { if !adds("a") { fail std.sys.io(.TimedOut, "/data.lock") } }
+    fn run() fails { std.sys.IoError } { if !adds("b") { fail std.sys.io(.TimedOut, "/data.lock") } }
+    fn verify() -> bool fails { std.sys.IoError } { still_has("a") }
+}
+
+priv fn adds(name: str) -> bool needs { std.sys.Fs } {
+    trouble(try add_to_lockfile("/data.lock", at_far(name), sized(3, "v1"))) == "none"
+}
+
+priv fn still_has(name: str) -> bool needs { std.sys.Fs } {
+    (note_in("/data.lock", at_far(name)) catch { _ => return false }) == .Some(sized(3, "v1"))
+}
+
+test "a power loss while adding keeps the notes that were there" {
+    let sweep = provide { std.sim.SimDisk, std.sys.SimFs, Adding } { std.sim.sim_fs_cut_sweep()? }
+    assert sweep.baseline()
+    assert sweep.passed()
+    assert sweep.edges() >= 4
+    for seed in 0..200 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            assert adds("a")
+            assert adds("b")
+            std.sim.Disk.crash(seed)
+            assert still_has("a") && still_has("b")
+        }
+    }
+}

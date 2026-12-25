@@ -1,0 +1,370 @@
+namespace shunt
+
+priv fn kept_first(fetch: Fetch) -> Folder {
+    Folder { fetch, data: .Kept, ..data() }
+}
+
+priv fn remove(server: Shared<Mutex<Server>>, name: str) {
+    Shared.with_mutex(server) { mut s => { let _ = s.files.remove(name) } }
+}
+
+test "a file that was read stays as it was, without asking again" {
+    for fetch in [Fetch.Whole, .Pieces] {
+        let server = serving("f", "old")
+        defer Shared.release_mutex<Server>(move server)
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([kept_first(fetch), Folder { path: "/new", ..data() }])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+            let before = std.sys.Fs.stat("/data/f")?
+            assert std.sys.Fs.read_text("/data/f")? == "old"
+            change(server, "f", "newer", "v2")
+            let asked = requests(server)
+            assert std.sys.Fs.read_text("/data/f")? == "old"
+            assert std.sys.Fs.exists("/data/f")?
+            assert std.sys.Fs.stat("/data/f")? == before
+            let mapped = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("/data/f"))?
+            defer mapped.close() catch { _ => () }
+            assert mapped.view_of() == std.bytes.of_str("old").view_of()
+            let fd = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert std.sys.Fs.stat_fd(fd)? == before
+            assert part(fd, 0, 9)? == "old"
+            assert requests(server) == asked
+            assert std.sys.Fs.read_text("/new/f")? == "newer"
+        }
+    }
+}
+
+test "a missing file is remembered" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([kept_first(.Whole)])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert !std.sys.Fs.exists("/data/g")?
+        change(server, "g", "here now", "v1")
+        assert !std.sys.Fs.exists("/data/g")?
+        assert kind_of(try std.sys.Fs.read("/data/g")) is .Some(.NotFound)
+        assert requests(server) == 1
+    }
+}
+
+test "forbidden is remembered only where it means missing" {
+    for forbidden_is_missing in [true, false] {
+        let server = serving("f", "one")
+        defer Shared.release_mutex<Server>(move server)
+        break_with(server, .Some(.Forbidden))
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([Folder { forbidden_is_missing, ..kept_first(.Whole) }])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+            assert (kind_of(try std.sys.Fs.read("/data/f")) is .Some(.NotFound)) == forbidden_is_missing
+            break_with(server, .None)
+            assert (kind_of(try std.sys.Fs.read("/data/f")) is .Some(.NotFound)) == forbidden_is_missing
+        }
+    }
+}
+
+test "a source that cannot be reached is asked again" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    break_with(server, .Some(.Unreachable("gone")))
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([kept_first(.Whole)])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert kind_of(try std.sys.Fs.exists("/data/f")) is .Some(.Other { .. })
+        break_with(server, .None)
+        assert std.sys.Fs.read_text("/data/f")? == "one"
+    }
+}
+
+test "asking for a file's size does not fix its version" {
+    for fetch in [Fetch.Whole, .Pieces] {
+        let server = serving("f", "one")
+        defer Shared.release_mutex<Server>(move server)
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([kept_first(fetch)])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+            assert std.sys.Fs.stat("/data/f")?.len == 3
+            change(server, "f", "newer", "v2")
+            assert std.sys.Fs.read_text("/data/f")? == "newer"
+        }
+    }
+}
+
+test "a whole file without a version is fetched once" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    change(server, "f", "one", "")
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([kept_first(.Whole)])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert std.sys.Fs.read_text("/data/f")? == "one"
+        change(server, "f", "two", "")
+        assert std.sys.Fs.read_text("/data/f")? == "one"
+        assert fetches(server).len() == 1
+    }
+}
+
+test "the rest of a file that is no longer there has changed, and the kept part still reads" {
+    for how in ["replaced", "removed", "forbidden"] {
+        let text = pattern(200_000)
+        let server = serving("f", text)
+        defer Shared.release_mutex<Server>(move server)
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([Folder { forbidden_is_missing: true, ..kept_first(.Pieces) }])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+            if true {
+                let fd = std.sys.Fs.open("/data/f", .Read)?
+                defer std.sys.Fs.close_quiet(move fd)
+                assert part(fd, 0, 10)? == text[..10]
+            }
+            match how {
+                "replaced" => change(server, "f", "x".repeat(200_000), "v2"),
+                "removed" => remove(server, "f"),
+                _ => break_with(server, .Some(.Forbidden)),
+            }
+            let fd = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let into = std.bytes.Bytes.new()
+            assert kind_of(try std.sys.Fs.read_at(fd, 100_000, 10, mut into)) is .Some(.Other { .. })
+            assert last(log) is .Some(Cause { path: "/data/f", why: .Source(.Changed), .. })
+            assert part(fd, 0, 10)? == text[..10]
+        }
+    }
+}
+
+test "an empty file is remembered" {
+    for fetch in [Fetch.Whole, .Pieces] {
+        let server = serving("f", "")
+        defer Shared.release_mutex<Server>(move server)
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([kept_first(fetch)])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+            assert std.sys.Fs.read_text("/data/f")? == ""
+            change(server, "f", "full", "v2")
+            assert std.sys.Fs.read_text("/data/f")? == ""
+            assert requests(server) == 1
+        }
+    }
+}
+
+test "of two versions open at once, the one read first answers for the path" {
+    for newer_first in [false, true] {
+        let server = serving("f", "older")
+        defer Shared.release_mutex<Server>(move server)
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([kept_first(.Pieces)])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+            let old = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move old)
+            if !newer_first { assert part(old, 0, 9)? == "older" }
+            change(server, "f", "newest", "v2")
+            let new = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move new)
+            let first = if newer_first { "newest" } else { "older" }
+            assert part(new, 0, 9)? == first
+            change(server, "f", "older", "v1")
+            assert part(old, 0, 9)? == "older"
+            assert std.sys.Fs.stat("/data/f")?.len == first.len()
+            assert std.sys.Fs.read_text("/data/f")? == first
+        }
+    }
+}
+
+priv fn kept_in(dir: str, fetch: Fetch) -> Folder {
+    Folder { keep: .Folder(dir.clone()), ..kept_first(fetch) }
+}
+
+priv fn offline(folder: Folder) -> str needs { std.sys.Fs } {
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([folder.clone()]) catch { BadFolder { why, .. } => return why }
+    provide { Source.End, Remote(folders, log) } {
+        let size = try std.sys.Fs.stat("/data/f")
+        let text = try std.sys.Fs.read("/data/f")
+        match (size, text) {
+            (.Ok(s), .Ok(bytes)) if s.len == bytes.len() => std.text.from_utf8_lossy(bytes),
+            (.Err(a), .Err(b)) if a.kind is .NotFound && b.kind is .NotFound => "not found",
+            _ => "${last(log)}",
+        }
+    }
+}
+
+/// Just after the first download, the file changes and another thread reads it.
+priv layer Source.Behind(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, Source } {
+    fn describe(file: Place) -> Described fails { Failure } { Source.describe(file)? }
+    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } {
+        let fetched = Source.fetch(file, known, range)?
+        change(server, "f", "newer", "v2")
+        let _ = read_file(folders, log, state, "read", "/data/f") catch { _ => fail .BadReply("the other thread failed") }
+        fetched
+    }
+}
+
+test "a thread that finishes its first read second does not return another version" {
+    for folder in [kept_first(.Whole), kept_in("/kept", .Whole)] {
+        let server = serving("f", "older")
+        defer Shared.release_mutex<Server>(move server)
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        let folders = Folders.new([folder.clone()])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server) } {
+            provide { Source.Behind(folders, log, state, server) } {
+                assert kind_of(try read_file(folders, log, state, "read", "/data/f")) is .Some(.Other { .. })
+            }
+            assert last(log) is .Some(Cause { why: .Source(.Changed), .. })
+            assert read_file(folders, log, state, "read", "/data/f")? == std.bytes.of_str("newer")
+        }
+    }
+}
+
+/// Another program reads the file just before the first lock, after the file changed if `newer`.
+priv layer Beaten(folder: Folder, server: Shared<Mutex<Server>>, newer: bool, done: Shared<Mutex<bool>>): std.sys.Fs needs { std.sys.Fs } {
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        let before = Shared.with_mutex(done) { mut d => std.mem.replace(mut d, true) }
+        if !before {
+            if newer { change(server, "f", "newer", "v2") }
+            let _ = read_once(folder, server)
+        }
+        std.sys.Fs.lock(fd, how)?
+    }
+    ..
+}
+
+test "of two programs that read a file first, the one that saves its note decides" {
+    let server = serving("f", "older")
+    defer Shared.release_mutex<Server>(move server)
+    let done = Shared.new_mutex<bool>(false)
+    defer Shared.release_mutex<bool>(move done)
+    let folder = kept_in("/kept", .Whole)
+    provide { std.sys.MemFs } {
+        provide { Beaten(folder, server, true, done) } { assert fails_with(read_once(folder, server), "Changed") }
+        assert read_once(folder, server) == .Ok("newer")
+    }
+}
+
+test "a later run needs no source" {
+    for fetch in [Fetch.Whole, .Pieces] {
+        for version in ["v1", ""] {
+            if version.is_empty() && fetch is .Pieces { continue }
+            let text = pattern(100_000)
+            let server = serving("f", text)
+            defer Shared.release_mutex<Server>(move server)
+            change(server, "f", text, version)
+            provide { std.sys.MemFs } {
+                assert offline(kept_in("/kept", fetch)).contains("NoSource")
+                assert read_once(kept_in("/kept", fetch), server) == .Ok(text.clone())
+                assert offline(kept_in("/kept", fetch)) == text
+            }
+        }
+    }
+}
+
+test "a later run knows which files are missing, until the folder is deleted" {
+    let server = serving("other", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert read_once(kept_in("/kept", .Whole), server) == .Err("not found")
+        assert offline(kept_in("/kept", .Whole)) == "not found"
+        change(server, "f", "one", "v1")
+        assert read_once(kept_in("/kept", .Whole), server) == .Err("not found")
+        std.sys.Fs.remove_tree("/kept")?
+        assert read_once(kept_in("/kept", .Whole), server) == .Ok("one")
+    }
+}
+
+test "a later run reads the kept pieces and says why it cannot read the others" {
+    let text = pattern(200_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([kept_in("/kept", .Pieces)])?
+    provide { std.sys.MemFs, Source.End } {
+        provide { Source.Scripted(server), Remote(folders, log) } {
+            let fd = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert part(fd, 0, 10)? == text[..10]
+        }
+        provide { Remote(folders, log) } {
+            let fd = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let into = std.bytes.Bytes.new()
+            assert kind_of(try std.sys.Fs.read_at(fd, 100_000, 10, mut into)) is .Some(.Other { .. })
+            assert last(log) is .Some(Cause { why: .Source(.NoSource), .. })
+            assert part(fd, 0, 10)? == text[..10]
+        }
+    }
+}
+
+test "a damaged note is asked for again" {
+    let server = serving("f", "the whole file")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        let folder = kept_in("/kept", .Whole)
+        assert read_once(folder, server) == .Ok("the whole file")
+        let path = entry_path("/kept", note_entry(at_far("f")))
+        let good = std.sys.Fs.read(path)?
+        for bad in [good[..5].to_vec(), good[1..].to_vec(), [], Vec.filled<u8>(good.len(), 0)] {
+            std.sys.Fs.write(path, bad)?
+            assert offline(folder).contains("NoSource")
+            assert read_once(folder, server) == .Ok("the whole file")
+            assert std.sys.Fs.read(path)? == good
+        }
+    }
+}
+
+test "a noted file whose bytes were deleted is fetched again only if it is the same" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        let folder = kept_in("/kept", .Whole)
+        let note = entry_path("/kept", note_entry(at_far("f")))
+        for (text, version, same) in [("one", "v1", true), ("one", "v2", true), ("two", "v3", false), ("longer", "v4", false)] {
+            change(server, "f", "one", "v1")
+            assert read_once(folder, server) == .Ok("one")
+            for entry in std.sys.Fs.list("/kept")? {
+                if "/kept/${entry.name}" != note { std.sys.Fs.remove("/kept/${entry.name}")? }
+            }
+            change(server, "f", text, version)
+            let got = read_once(folder, server)
+            if same { assert got == .Ok("one") } else { assert got is .Err(why) && why.contains("Changed") }
+        }
+    }
+}
+
+test "notes of different addresses are separate" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert read_once(kept_in("/kept", .Whole), server) == .Ok("one")
+        change(server, "f", "two", "v2")
+        assert read_once(Folder { address: "x://z", ..kept_in("/kept", .Whole) }, server) == .Ok("two")
+        assert offline(kept_in("/kept", .Whole)) == "one"
+    }
+}
+
+test "folders that keep their files apart have separate notes" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([kept_first(.Whole), Folder { path: "/other", keep: .Folder("/kept"), ..kept_first(.Whole) }])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert std.sys.Fs.read_text("/data/f")? == "one"
+        change(server, "f", "two", "v2")
+        assert std.sys.Fs.read_text("/other/f")? == "two"
+        assert std.sys.Fs.read_text("/data/f")? == "one"
+    }
+}

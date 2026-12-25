@@ -14,6 +14,10 @@ pub enum Why {
     NoVersion
     /// The local folder that keeps the files failed.
     Keep(str)
+    /// The file is not in the lockfile, or only its size is and the whole file was asked for.
+    NotLocked
+    /// The lockfile cannot be used.
+    Lockfile(str)
     Source(Failure)
 }
 
@@ -44,10 +48,14 @@ priv fn refuse(log: Shared<Mutex<Log>>, op: str, path: str, source: str, move wh
     std.sys.io_of(code, path)
 }
 
+priv fn counts_as_missing(folder: Folder, failure: Failure) -> bool {
+    failure is .Missing || (failure is .Forbidden && folder.forbidden_is_missing)
+}
+
 priv fn source_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Failure) -> std.sys.IoError {
     let code = match failure {
-        .Missing => std.os.ENOENT,
-        .Forbidden => if folder.forbidden_is_missing { std.os.ENOENT } else { std.os.EACCES },
+        _ if counts_as_missing(folder, failure) => std.os.ENOENT,
+        .Forbidden => std.os.EACCES,
         _ => std.os.EIO,
     }
     refuse(log, op, path, folder.source, .Source(failure), code)

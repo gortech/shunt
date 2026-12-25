@@ -13,7 +13,9 @@ pub struct Place {
 /// What a source knows about a file.
 ///
 /// `version` must change whenever the file's bytes change. A source that cannot promise that
-/// answers `.None`: the file is then fetched again at every open, and never in pieces.
+/// answers `.None`: the file is then never read in pieces, and [[Data.Newest]] fetches it again at
+/// every open.
+@derive(Eq)
 pub struct Described {
     pub size: u64
     pub version: Option<str>
@@ -38,7 +40,8 @@ pub enum Failure {
     /// The source says the file does not exist. Never use it for anything else.
     Missing
     Forbidden
-    /// The file no longer has the version that was asked for.
+    /// The file no longer has the version that was asked for. shunt also reports this when the file
+    /// is not what it noted earlier, or not what the lockfile says.
     Changed
     Unreachable(str)
     /// The reply was incomplete, or not what was asked for.

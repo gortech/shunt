@@ -17,6 +17,19 @@ pub enum Keep {
     Folder(str)
 }
 
+/// Which version of a folder's files is read.
+@derive(Eq)
+pub enum Data {
+    /// The newest one. The source is asked at every open.
+    Newest
+    /// The one that was read first, for as long as its copy is kept.
+    Kept
+    /// The one in this lockfile. A file that is not in it yet is read at its newest and added.
+    Recording(str)
+    /// The one in this lockfile. A file that is not in it is refused.
+    Locked(str)
+}
+
 /// A remote folder and the local path it appears under.
 pub struct Folder {
     /// The absolute local path the files appear under.
@@ -26,6 +39,7 @@ pub struct Folder {
     pub address: str
     pub fetch: Fetch = .Whole
     pub keep: Keep = .Memory
+    pub data: Data = .Newest
     /// Report a "forbidden" answer as "not found". Some servers answer that for missing files.
     pub forbidden_is_missing: bool = false
 }
@@ -57,6 +71,7 @@ pub fn Folders.new(move list: Vec<Folder>) -> Folders fails { BadFolder } {
         let .Some(clean) = clean_path(folder.path) else { fail bad(folder, "the local path must be absolute and without `..`") }
         if folder.source.is_empty() { fail bad(folder, "no source name") }
         if folder.address.is_empty() { fail bad(folder, "no address") }
+        if lockfile_of(folder) == .Some("") { fail bad(folder, "no lockfile path") }
         for other in checked {
             if clean == other.path || clean.starts_with("${other.path}/") || other.path.starts_with("$clean/") {
                 fail bad(folder, "overlaps ${shown(other.path)}")
@@ -65,6 +80,13 @@ pub fn Folders.new(move list: Vec<Folder>) -> Folders fails { BadFolder } {
         checked.push(Folder { path: clean, ..folder })
     }
     Folders { list: checked }
+}
+
+priv fn lockfile_of(folder: Folder) -> Option<str> {
+    match folder.data {
+        .Recording(path) | .Locked(path) => .Some(path.clone()),
+        .Newest | .Kept => .None,
+    }
 }
 
 priv fn bad(folder: Folder, why: str) -> BadFolder {

@@ -8,11 +8,13 @@ pub struct Server {
     ignores_range: bool = false
     fetched_version: Option<str> = .None
     fetches: Vec<str> = []
+    asked: u64 = 0
 }
 
 pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source } {
     fn describe(file: Place) -> Described fails { Failure } {
         Shared.with_mutex(server) { mut s =>
+            s.asked += 1
             if s.broken is .Some(failure) { fail failure.clone() }
             let .Some(bytes) = s.files.lookup(file.name) else { fail .Missing }
             Described { size: bytes.len(), version: given(s.version) }
@@ -55,6 +57,10 @@ priv fn break_with(server: Shared<Mutex<Server>>, failure: Option<Failure>) {
 
 priv fn fetches(server: Shared<Mutex<Server>>) -> Vec<str> {
     Shared.with_mutex(server) { mut s => s.fetches.clone() }
+}
+
+priv fn requests(server: Shared<Mutex<Server>>) -> u64 {
+    Shared.with_mutex(server) { mut s => s.asked + s.fetches.len() }
 }
 
 priv fn last(log: Shared<Mutex<Log>>) -> Option<Cause> {
