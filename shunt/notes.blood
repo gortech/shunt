@@ -4,22 +4,12 @@ namespace shunt
 @derive(Eq)
 priv enum Note {
     Missing
-    /// `sha256` is there once the whole file has been read.
     File { known: Described, sha256: Option<str> }
 }
 
-/// Folders share notes only when they have the same lockfile, or keep their files in the same place.
 priv fn note_key(folder: Folder, file: Place) -> str {
     if lockfile_of(folder) is .Some(path) { return joined(["lockfile", path, place_key(file)]) }
-    let place = match folder.keep {
-        .Memory => "",
-        .Folder(dir) => dir.clone(),
-    }
-    joined([place, place_key(file)])
-}
-
-priv fn place_key(file: Place) -> str {
-    joined([file.source.clone(), file.address.clone(), file.name.clone()])
+    joined([keep_path(folder), place_key(file)])
 }
 
 priv fn find_note(folder: Folder, state: Shared<Mutex<State>>, file: Place) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError, LockfileError } {
@@ -36,12 +26,12 @@ priv fn find_note(folder: Folder, state: Shared<Mutex<State>>, file: Place) -> O
 }
 
 priv fn load_once(folder: Folder, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs } fails { LockfileError } {
-    let loaded = Shared.with_mutex(state) { mut s => s.lockfiles.contains(path) }
+    let loaded = Shared.with_mutex(state) { mut s => s.loaded_lockfiles.contains(path) }
     if loaded { return }
     let notes = load_lockfile(path, folder.data is .Recording(_))?
     Shared.with_mutex(state) { mut s =>
         for (file, note) in notes.values_view() { s.notes.insert(note_key(folder, file), note.clone()) }
-        s.lockfiles.insert(path.clone(), true)
+        let _ = s.loaded_lockfiles.insert(path.clone())
     }
 }
 
@@ -50,7 +40,7 @@ priv fn remember(folder: Folder, state: Shared<Mutex<State>>, file: Place, note:
     if folder.data is .Newest | .Locked(_) { return }
     if find_note(folder, state, file)? is .Some(first) && !completes(first, note) {
         // What this run reads has to be what the lockfile says.
-        if folder.data is .Recording(_) && first != note && !completes(note, first) { fail LockfileError.Differs }
+        if folder.data is .Recording(_) && !covers(first, note) { fail LockfileError.Differs }
         return
     }
     if folder.data is .Recording(path) { add_to_lockfile(path, file, note)? } else if folder.keep is .Folder(dir) { store_note(dir, file, note)? }
@@ -58,7 +48,11 @@ priv fn remember(folder: Folder, state: Shared<Mutex<State>>, file: Place, note:
     Shared.with_mutex(state) { mut s => s.notes.insert(key.clone(), note.clone()) }
 }
 
-/// Whether `note` says the same as `first` and adds the fingerprint it lacks.
+/// Whether `first` already says all that `note` says.
+priv fn covers(first: Note, note: Note) -> bool {
+    first == note || completes(note, first)
+}
+
 priv fn completes(first: Note, note: Note) -> bool {
     match (first, note) {
         (.File { known: a, sha256: .None }, .File { known: b, sha256: .Some(_) }) => a == b,
@@ -66,7 +60,10 @@ priv fn completes(first: Note, note: Note) -> bool {
     }
 }
 
-/// A note as one line of JSON, the same in a local folder and in a lockfile.
+priv fn unhashed(known: Described) -> Note {
+    .File { known: known.clone(), sha256: .None }
+}
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct Line {

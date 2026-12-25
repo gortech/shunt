@@ -23,8 +23,7 @@ priv struct State {
     opens: u64 = 0
     kept: Map<str, Vec<u8>> = Map.new()
     notes: Map<str, Note> = Map.new()
-    /// The lockfiles whose notes are in `notes`.
-    lockfiles: Map<str, bool> = Map.new()
+    loaded_lockfiles: Set<str> = Set.new()
 }
 
 priv fn new_state() -> Shared<Mutex<State>> {
@@ -54,7 +53,7 @@ priv fn begin(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<Sta
         return opened
     }
     // Nothing of an empty file is ever fetched, so there is no better moment to note it.
-    if opened.known.size == 0 || folder.data is .Recording(_) { note_down(folder, log, state, op, path, opened.file, .File { known: opened.known.clone(), sha256: .None })? }
+    if opened.known.size == 0 || folder.data is .Recording(_) { note_down(folder, log, state, op, path, opened.file, unhashed(opened.known))? }
     opened.key = match opened.known.version {
         .Some(_) => file_key(opened.file, opened.known),
         .None => Shared.with_mutex(state) { mut s => { s.opens += 1; "open ${s.opens} " } },
@@ -76,13 +75,11 @@ priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
     note_down(folder, log, state, op, opened.path, opened.file, .File { known, sha256: opened.sha256.clone() })?
 }
 
-/// From here on, only exactly these bytes are the file.
 priv fn fix_bytes(mut opened: Opened, sha256: str) {
     opened.key = bytes_key(opened.file, opened.known.size, sha256)
     opened.sha256 = .Some(sha256.clone())
 }
 
-/// Bytes that nobody can use again go with the open file.
 priv fn finish(state: Shared<Mutex<State>>, opened: Opened) {
     if !reusable(opened) {
         // Only a whole file can be open without a version.
@@ -131,7 +128,8 @@ priv fn copy_piece(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
         into.push_bytes(bytes.view_of()[from..from + n])
         keep(state, dir, key, move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) }
     }
-    if folder.fetch is .Pieces { note_down(folder, log, state, op, opened.path, opened.file, .File { known: opened.known.clone(), sha256: .None })? }
+    // A recording noted the file when it was opened.
+    if folder.fetch is .Pieces && folder.data is .Kept { note_down(folder, log, state, op, opened.path, opened.file, unhashed(opened.known))? }
 }
 
 priv fn fetch_for(folder: Folder, opened: Opened, range: Option<Range>, want: u64) -> Vec<u8> needs { Source } fails { Failure } {
@@ -172,11 +170,7 @@ priv fn gone(folder: Folder, move failure: Failure) -> Failure {
 
 /// The folder's own error is never passed on: a "not found" from it would read as a missing file.
 priv fn keep_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, kind: std.sys.IoKind) -> std.sys.IoError {
-    let dir = match folder.keep {
-        .Memory => "",
-        .Folder(dir) => dir.clone(),
-    }
-    refuse(log, op, path, folder.source, .Keep("$dir: ${kind.message()}"), std.os.EIO)
+    refuse(log, op, path, folder.source, .Keep("${keep_path(folder)}: ${kind.message()}"), std.os.EIO)
 }
 
 priv fn note_of(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Place) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {

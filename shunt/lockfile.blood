@@ -34,6 +34,7 @@ priv fn load_lockfile(path: str, recording: bool) -> Map<str, (Place, Note)> nee
 }
 
 /// Adds a note to the lockfile at `path`. Other recordings may be adding theirs at the same time.
+/// shortcut: every new note rewrites the whole lockfile, batch them if recording gets too slow.
 priv fn add_to_lockfile(path: str, file: Place, note: Note) needs { std.sys.Fs } fails { LockfileError } {
     while !add_if_current(path, file, note)? {}
 }
@@ -49,7 +50,7 @@ priv fn add_if_current(path: str, file: Place, note: Note) -> bool needs { std.s
         let notes = load_lockfile(path, true)?
         let key = place_key(file)
         if notes.lookup(key) is .Some((_, old)) {
-            if old == note || completes(note, old) { return true }
+            if covers(old, note) { return true }
             if !completes(old, note) { fail LockfileError.Differs }
         }
         notes.insert(key, (file.clone(), note.clone()))

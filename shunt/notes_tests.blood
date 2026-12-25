@@ -197,7 +197,6 @@ priv fn kept_in(dir: str, fetch: Fetch) -> Folder {
     Folder { keep: .Folder(dir.clone()), ..kept_first(fetch) }
 }
 
-/// What a run without any source gives for `/data/f`.
 priv fn offline(folder: Folder) -> str needs { std.sys.Fs } {
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
@@ -273,7 +272,7 @@ test "a damaged note is asked for again" {
     provide { std.sys.MemFs } {
         let folder = kept_in("/kept", .Whole)
         assert read_once(folder, server) == .Ok("the whole file")
-        let path = entry_path("/kept", note_entry(Place { source: "far", address: "x://y", name: "f" }))
+        let path = entry_path("/kept", note_entry(at_far("f")))
         let good = std.sys.Fs.read(path)?
         for bad in [good[..5].to_vec(), good[1..].to_vec(), [], Vec.filled<u8>(good.len(), 0)] {
             std.sys.Fs.write(path, bad)?
@@ -289,7 +288,7 @@ test "a noted file whose bytes were deleted is fetched again only if it is the s
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs } {
         let folder = kept_in("/kept", .Whole)
-        let note = entry_path("/kept", note_entry(Place { source: "far", address: "x://y", name: "f" }))
+        let note = entry_path("/kept", note_entry(at_far("f")))
         for (text, version, same) in [("one", "v1", true), ("one", "v2", true), ("two", "v3", false), ("longer", "v4", false)] {
             change(server, "f", "one", "v1")
             assert read_once(folder, server) == .Ok("one")

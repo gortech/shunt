@@ -49,11 +49,13 @@ test "a lockfile does not show the order in which files were read" {
         for name in ["b", "a", "c"] { add_to_lockfile("/one.lock", at_far(name), .Missing)? }
         for name in ["c", "b", "a"] { add_to_lockfile("/two.lock", at_far(name), .Missing)? }
         assert std.sys.Fs.read_text("/one.lock")? == std.sys.Fs.read_text("/two.lock")?
+        // Lockfiles are committed, so a later version has to read exactly these names.
+        assert to_line(at_far("a"), hashed(3, "v1", "one")) == "{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\",\"size\":3,\"version\":\"v1\",\"sha256\":\"7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed\"}"
         assert std.sys.Fs.read_text("/one.lock")? == "{\"shunt_lockfile\":1}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"b\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"c\",\"missing\":true}\n"
     }
 }
 
-test "lines can be deleted, and a line that a merge left twice is one entry" {
+test "a blank line is skipped, and a line that a merge left twice is one entry" {
     provide { std.sys.MemFs } {
         let a = to_line(at_far("a"), sized(1, "v1"))
         let b = to_line(at_far("b"), sized(2, "v1"))
@@ -123,6 +125,7 @@ priv layer Overtaken(added: Shared<Mutex<Vec<str>>>): std.sys.Fs needs { std.sys
         std.sys.Fs.lock(fd, how)?
     }
     fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        Shared.with_mutex(added) { mut names => names.push("opened") }
         add_once(added, "c")
         std.sys.Fs.open_mode_os(path, how, mode)?
     }
@@ -141,7 +144,7 @@ test "a recording that had to wait keeps the notes added meanwhile" {
         provide { Overtaken(added) } { assert adds("a") }
         assert still_has("a") && still_has("b")
         // The disk in memory refuses a lock that is taken instead of waiting for it.
-        assert Shared.with_mutex(added) { mut names => !names.contains("c") }
+        assert Shared.with_mutex(added) { mut names => names.contains("opened") && !names.contains("c") }
         assert std.sys.Fs.list("/")?.len() == 1
     }
 }

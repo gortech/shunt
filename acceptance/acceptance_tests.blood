@@ -71,23 +71,26 @@ priv fn logged_answers(rows: u64) -> Vec<str> {
     if rows == 1 { ["1 1 4 \n", "", "kept \n", ""] } else { ["2 2 14 \n", "", "kept \nin the log \n", ""] }
 }
 
+priv fn put_files(dir: str, site: Shared<Mutex<Site>>) needs { std.sys.Fs } fails { std.sys.IoError, bsqlite.Error } {
+    std.sys.Fs.make_dir_all("$dir/sub")?
+    put(dir, site, "small.txt", std.bytes.of_str("a few words"))?
+    put(dir, site, "large.bin", numbers(200_000))?
+    put(dir, site, "empty", [])?
+    put(dir, site, "sub/a#b %41?.txt", std.bytes.of_str("odd name"))?
+    make_database("$dir/items.db", "old", 5_000)?
+    put(dir, site, "items.db", std.sys.Fs.read("$dir/items.db")?)?
+}
+
 @timeout(ms: 120_000)
 test "unchanged code reads the same from a local copy and from every kind of remote folder" {
     provide { Here } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.join("files")?
-        std.sys.Fs.make_dir_all("$dir/sub")?
         let site = Shared.new_mutex<Site>(Site {})
         defer Shared.release_mutex<Site>(move site)
-        put(dir, site, "small.txt", std.bytes.of_str("a few words"))?
-        put(dir, site, "large.bin", numbers(200_000))?
-        put(dir, site, "empty", [])?
-        put(dir, site, "sub/a#b %41?.txt", std.bytes.of_str("odd name"))?
-        make_database("$dir/items.db", "old", 5_000)?
-        let database = std.sys.Fs.read("$dir/items.db")?
-        assert database.len() > 200_000
-        put(dir, site, "items.db", database)?
+        put_files(dir, site)?
+        assert std.sys.Fs.stat("$dir/items.db")?.len > 200_000
         let logged = bsqlite.Database.open_rw("$dir/logged.db")?
         defer bsqlite.Database.close(move logged)
         let _ = logged.exec("PRAGMA journal_mode = WAL")?
@@ -154,7 +157,6 @@ priv struct Answers {
     queries: Vec<str>
 }
 
-/// What unchanged code gets from `folder`, with the web server or with no source at all.
 priv fn ask(folder: shunt.Folder, online: bool) -> Answers needs { std.sys.Fs, http.Client } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
@@ -171,15 +173,9 @@ test "unchanged code gets the same answers again without the server" {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.join("files")?
-        std.sys.Fs.make_dir_all("$dir/sub")?
         let site = Shared.new_mutex<Site>(Site {})
         defer Shared.release_mutex<Site>(move site)
-        put(dir, site, "small.txt", std.bytes.of_str("a few words"))?
-        put(dir, site, "large.bin", numbers(200_000))?
-        put(dir, site, "empty", [])?
-        put(dir, site, "sub/a#b %41?.txt", std.bytes.of_str("odd name"))?
-        make_database("$dir/items.db", "old", 5_000)?
-        put(dir, site, "items.db", std.sys.Fs.read("$dir/items.db")?)?
+        put_files(dir, site)?
         let same = read_contract(dir)
         let answers = queries("$dir/items.db")
         assert answers[1] == "1234 \n"
@@ -211,8 +207,6 @@ test "unchanged code gets the same answers again without the server" {
                     let refetched = shunt.Folder { keep: .Memory, ..locked.clone() }
                     let kept = shunt.Folder { keep: .Folder(tmp.join("kept $name")?), data: .Kept, ..recording.clone() }
                     provide { http.ClientFetch(local()) } {
-                        // The same questions, first with the server and then without it. Without a
-                        // local folder, the recorded files have to be fetched again.
                         for (folder, online) in [(recording, true), (locked, false), (kept.clone(), true), (kept, false), (refetched, true)] {
                             let before = Shared.with_mutex(site) { mut s => s.requests }
                             let got = ask(folder, online)

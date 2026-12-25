@@ -2,7 +2,7 @@ namespace shunt
 
 test "a lockfile needs a path" {
     for data in [Data.Recording(""), .Locked("")] {
-        assert (try Folders.new([Folder { path: "/data", source: "far", address: "x://y", data: data.clone() }])) is .Err(bad) && bad.why == "no lockfile path"
+        assert refusal([Folder { data: data.clone(), ..at("/data") }]) == "/data: no lockfile path"
     }
 }
 

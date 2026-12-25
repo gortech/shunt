@@ -8,7 +8,6 @@ priv fn locked(fetch: Fetch) -> Folder {
     Folder { data: .Locked("/data.lock"), ..recording(fetch) }
 }
 
-/// What the files `f` and `g` give to code that knows nothing of the lockfile.
 priv fn answers() -> str needs { std.sys.Fs } {
     let out = ""
     for name in ["f", "g"] {
@@ -59,6 +58,7 @@ test "a locked run without a source answers as the recorded run did" {
         provide { std.sys.MemFs } {
             let before = answers_in(recording(fetch), server)
             assert before.starts_with("true 100000 ") && before.contains("\nfalse No such file")
+            assert before.contains(sha256_of(std.bytes.of_str(pattern(100_000))))
             break_with(server, .Some(.NoSource))
             let asked = requests(server)
             assert answers_in(locked(fetch), server) == before
@@ -73,7 +73,10 @@ test "without a local folder a locked run fetches the recorded files again" {
         defer Shared.release_mutex<Server>(move server)
         provide { std.sys.MemFs } {
             let before = answers_in(Folder { keep: .Memory, ..recording(fetch) }, server)
+            assert before.contains(sha256_of(std.bytes.of_str(pattern(100_000))))
+            let fetched = fetches(server).len()
             assert answers_in(Folder { keep: .Memory, ..locked(fetch) }, server) == before
+            assert fetches(server).len() > fetched
         }
     }
 }
@@ -225,7 +228,7 @@ test "an old local copy does not stand in for what the lockfile says now" {
     }
 }
 
-test "entries are for one address" {
+test "a lockfile entry is for one source and one address" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs } {

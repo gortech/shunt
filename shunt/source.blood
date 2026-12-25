@@ -40,7 +40,8 @@ pub enum Failure {
     /// The source says the file does not exist. Never use it for anything else.
     Missing
     Forbidden
-    /// The file no longer has the version that was asked for.
+    /// The file no longer has the version that was asked for. shunt also reports this when the file
+    /// is not what it noted earlier, or not what the lockfile says.
     Changed
     Unreachable(str)
     /// The reply was incomplete, or not what was asked for.

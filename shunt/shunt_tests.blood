@@ -59,7 +59,6 @@ priv fn fetches(server: Shared<Mutex<Server>>) -> Vec<str> {
     Shared.with_mutex(server) { mut s => s.fetches.clone() }
 }
 
-/// How often a source was asked anything.
 priv fn requests(server: Shared<Mutex<Server>>) -> u64 {
     Shared.with_mutex(server) { mut s => s.asked + s.fetches.len() }
 }

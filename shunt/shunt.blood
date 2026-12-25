@@ -83,7 +83,6 @@ priv struct Found {
     noted: bool = false
 }
 
-/// What is known about the file at `path`: from its note, or else from the source.
 priv fn describe(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Found needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let (i, name) = match find(folders, path) {
         .File { folder, name } => (folder, name.clone()),
@@ -154,7 +153,7 @@ priv fn stat_path(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex
     let found = describe(folders, log, state, op, path)?
     let folder: view Folder = folders.list[found.folder]
     // A locked run must be able to answer this too.
-    if folder.data is .Recording(_) { note_down(folder, log, state, op, path, found.file, .File { known: found.known.clone(), sha256: .None })? }
+    if folder.data is .Recording(_) { note_down(folder, log, state, op, path, found.file, unhashed(found.known))? }
     stat_of(found.file, found.known)
 }
 

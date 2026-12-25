@@ -7,15 +7,19 @@ priv fn joined(parts: Vec<str>) -> str {
     key
 }
 
+priv fn place_key(file: Place) -> str {
+    joined([file.source.clone(), file.address.clone(), file.name.clone()])
+}
+
 /// Names one version of one file. The size is a part too, in case a source changes a file and not
 /// its version.
 priv fn file_key(file: Place, known: Described) -> str {
-    joined([file.source.clone(), file.address.clone(), file.name.clone(), (known.version ?? "").clone(), "${known.size}"])
+    "${place_key(file)}${joined([(known.version ?? "").clone(), "${known.size}"])}"
 }
 
 /// Names a whole file by its bytes, for folders that must find exactly those again.
 priv fn bytes_key(file: Place, size: u64, sha256: str) -> str {
-    joined([file.source.clone(), file.address.clone(), file.name.clone(), "sha256", sha256.clone(), "$size"])
+    "${place_key(file)}${joined(["sha256", sha256.clone(), "$size"])}"
 }
 
 /// Names one piece. The size is part of the name, so pieces cut differently are never mixed up.
@@ -28,7 +32,13 @@ priv fn reusable(opened: Opened) -> bool {
     opened.known.version is .Some(_) || opened.sha256 is .Some(_)
 }
 
-/// The local folder that keeps the file's bytes, if they can be used again.
+priv fn keep_path(folder: Folder) -> str {
+    match folder.keep {
+        .Memory => "",
+        .Folder(dir) => dir.clone(),
+    }
+}
+
 priv fn keep_dir(folder: Folder, opened: Opened) -> Option<str> {
     match folder.keep {
         .Folder(dir) if reusable(opened) => .Some(dir.clone()),
