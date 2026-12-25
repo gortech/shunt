@@ -14,7 +14,10 @@ pub struct Site {
     pub files: Map<str, Vec<u8>> = Map.new()
     pub version: u64 = 1
     pub fault: Fault = .None
+    /// Answer "forbidden" for a file that is not there, as some buckets do.
+    pub hides_missing: bool = false
     pub downloads: u64 = 0
+    pub requests: u64 = 0
 }
 
 pub fn serve(listener: std.os.Fd, site: Shared<Mutex<Site>>) needs { std.sys.Net } {
@@ -58,8 +61,9 @@ priv fn header(head: str, name: str) -> Option<str> {
 priv fn answer(mut site: Site, head: str) -> Vec<u8> {
     let words = head.split(" ")
     let is_head = head.starts_with("HEAD ")
+    site.requests += 1
     if !is_head { site.downloads += 1 }
-    let .Some(file) = site.files.lookup(words[1]) else { return reply("404 Not Found", [], [], false) }
+    let .Some(file) = site.files.lookup(words[1]) else { return reply(if site.hides_missing { "403 Forbidden" } else { "404 Not Found" }, [], [], false) }
     let etag = "\"v${site.version}\""
     if site.fault != .IgnoreVersion && header(head, "If-Match") is .Some(asked) && asked != etag {
         return reply("412 Precondition Failed", [], [], false)

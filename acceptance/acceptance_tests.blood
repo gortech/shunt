@@ -149,6 +149,151 @@ test "unchanged code reads the same from a local copy and from every kind of rem
     }
 }
 
+priv struct Answers {
+    contract: Vec<str>
+    queries: Vec<str>
+}
+
+/// What unchanged code gets from `folder`, with the web server or with no source at all.
+priv fn ask(folder: shunt.Folder, online: bool) -> Answers needs { std.sys.Fs, http.Client } {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [] } }
+    if online {
+        return provide { shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } { Answers { contract: read_contract("/data"), queries: queries("/data/items.db") } }
+    }
+    provide { shunt.Source.End, shunt.Remote(folders, log) } { Answers { contract: read_contract("/data"), queries: queries("/data/items.db") } }
+}
+
+@timeout(ms: 120_000)
+test "unchanged code gets the same answers again without the server" {
+    provide { Here } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("files")?
+        std.sys.Fs.make_dir_all("$dir/sub")?
+        let site = Shared.new_mutex<Site>(Site {})
+        defer Shared.release_mutex<Site>(move site)
+        put(dir, site, "small.txt", std.bytes.of_str("a few words"))?
+        put(dir, site, "large.bin", numbers(200_000))?
+        put(dir, site, "empty", [])?
+        put(dir, site, "sub/a#b %41?.txt", std.bytes.of_str("odd name"))?
+        make_database("$dir/items.db", "old", 5_000)?
+        put(dir, site, "items.db", std.sys.Fs.read("$dir/items.db")?)?
+        let same = read_contract(dir)
+        let answers = queries("$dir/items.db")
+        assert answers[1] == "1234 \n"
+
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server: std.tasks.Task<(), std.tasks.NoError> = fork { serve(listener, site) }
+            defer {
+                stop(port)
+                let _ = std.tasks.Task.join(move server)
+            }
+            for hides_missing in [false, true] {
+                Shared.with_mutex(site) { mut s => s.hides_missing = hides_missing }
+                for fetch in [shunt.Fetch.Whole, .Pieces] {
+                    let name = "$hides_missing ${fetch == .Whole}"
+                    let lockfile = tmp.join("$name.lock")?
+                    let recording = shunt.Folder {
+                        path: "/data"
+                        source: "web"
+                        address: "http://127.0.0.1:$port"
+                        fetch
+                        keep: .Folder(tmp.join("recorded $name")?)
+                        data: .Recording(lockfile.clone())
+                        forbidden_is_missing: hides_missing
+                    }
+                    let locked = shunt.Folder { data: .Locked(lockfile), ..recording.clone() }
+                    let refetched = shunt.Folder { keep: .Memory, ..locked.clone() }
+                    let kept = shunt.Folder { keep: .Folder(tmp.join("kept $name")?), data: .Kept, ..recording.clone() }
+                    provide { http.ClientFetch(local()) } {
+                        // The same questions, first with the server and then without it. Without a
+                        // local folder, the recorded files have to be fetched again.
+                        for (folder, online) in [(recording, true), (locked, false), (kept.clone(), true), (kept, false), (refetched, true)] {
+                            let before = Shared.with_mutex(site) { mut s => s.requests }
+                            let got = ask(folder, online)
+                            for i in 0..same.len() { assert got.contract[i] == same[i] }
+                            assert got.queries == answers
+                            assert (Shared.with_mutex(site) { mut s => s.requests } > before) == online
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@timeout(ms: 60_000)
+test "a query that is asked again sends no requests when local copies come first" {
+    provide { Here } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        make_database(tmp.join("items.db")?, "old", 5_000)?
+        let site = Shared.new_mutex<Site>(Site {})
+        defer Shared.release_mutex<Site>(move site)
+        put(tmp.path(), site, "items.db", std.sys.Fs.read(tmp.join("items.db")?)?)?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server: std.tasks.Task<(), std.tasks.NoError> = fork { serve(listener, site) }
+            defer {
+                stop(port)
+                let _ = std.tasks.Task.join(move server)
+            }
+            for fetch in [shunt.Fetch.Whole, .Pieces] {
+                let log = shunt.Log.new()
+                defer Shared.release_mutex<shunt.Log>(move log)
+                let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", fetch, data: .Kept }])?
+                provide { http.ClientFetch(local()), shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+                    let first = queries("/data/items.db")
+                    assert first[1] == "1234 \n"
+                    let before = Shared.with_mutex(site) { mut s => s.requests }
+                    assert queries("/data/items.db") == first
+                    assert Shared.with_mutex(site) { mut s => s.requests } == before
+                }
+            }
+        }
+    }
+}
+
+@timeout(ms: 60_000)
+test "programs that record at the same time all end up in the lockfile" {
+    provide { Here } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all(tmp.join("files")?)?
+        for i in 0..64 { std.sys.Fs.write(tmp.join("files/$i")?, std.bytes.of_str("file $i"))? }
+        let folder = shunt.Folder { path: "/data", source: "disk", address: tmp.join("files")?, data: .Recording(tmp.join("data.lock")?) }
+        let programs: Vec<u64> = [0, 1, 2, 3, 4, 5, 6, 7]
+        let recorded = std.tasks.par_map(programs) { n =>
+            provide { std.sys.SystemFs } { reads_right(folder, n * 8, n * 8 + 8) }
+        }
+        assert recorded.all { fine => fine }
+        assert reads_right(shunt.Folder { data: .Locked(tmp.join("data.lock")?), ..folder }, 0, 64)
+        assert std.sys.Fs.list(tmp.path())?.len() == 2
+    }
+}
+
+priv fn reads_right(folder: shunt.Folder, from: u64, to: u64) -> bool needs { std.sys.Fs } {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    let folders = shunt.Folders.new([folder.clone()]) catch { _ => return false }
+    provide { shunt.Source.End, Disk("disk") } {
+        provide { shunt.Remote(folders, log) } {
+            for i in from..to {
+                let text = std.sys.Fs.read_text("/data/$i") catch { _ => return false }
+                if text != "file $i" { return false }
+            }
+        }
+    }
+    true
+}
+
 @timeout(ms: 60_000)
 test "a server that makes mistakes gives errors, never wrong bytes" {
     provide { Here } {
