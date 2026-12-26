@@ -133,11 +133,36 @@ test "only a service that denies access to a file calls it forbidden" {
             let unknown = shunt.Failure.Refused("no reason given")
             assert failures(at_service(), reply(status, [], "")) == [unknown.clone(), unknown.clone(), unknown]
         }
-        let no_bucket = shunt.Failure.Refused("NoSuchBucket")
-        assert failures(at_service(), refusal(404, "NoSuchBucket")) == [no_bucket.clone(), no_bucket.clone(), no_bucket]
-        assert failures(at_service(), refusal(404, "NoSuchKey")) == [.Missing, .Missing, .Missing]
+        for (next, reason) in [(refusal(404, "NoSuchBucket"), "NoSuchBucket"), (refusal(404, "InvalidAccessKeyId"), "InvalidAccessKeyId"), (reply(404, [], "<h1>Not here</h1>"), "no reason given")] {
+            for why in failures(at_service(), next) { assert why == .Refused(reason.clone()) }
+        }
+        let gone = failures(at_service(), refusal(404, "NoSuchKey"))
+        assert gone.len() == 3 && gone[0] == .Missing && gone[1] == .Missing && gone[2] is .CannotList(_)
         for busy in failures(at_service(), refusal(503, "SlowDown")) { assert busy is .BadReply(_) }
-        for gone in failures(at_service(), .Err { kind: .Transport { detail: "gone" } }) { assert gone is .Unreachable(_) }
+        for cut in failures(at_service(), .Err { kind: .Transport { detail: "cut" } }) { assert cut is .Unreachable(_) }
+    }
+}
+
+test "a large file keeps the limits that its request asks for" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Source.End, S3("s3", at_service()) } {
+        answer(refusal(503, "SlowDown"))
+        let _ = try shunt.Source.fetch(place("s3://b", "f"), shunt.Described { size: 50_000_000_000, version: .None }, .None)
+        let sent = http.ClientStubCtrl.requests()[0].clone()
+        assert sent.max_response_bytes == 50_000_000_000 && sent.timeout == http.ClientTimeout { total_ms: 0 }
+    }
+}
+
+test "redirects for other folders can be kept away from S3" {
+    let moved = reply(302, [("Location", "https://elsewhere.test/moved")], "")
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Source.End, S3("s3", at_service()) } {
+        provide { http.Client.Redirects(http.RedirectConfig {}), shunt.https.Https("web") } {
+            answer(moved.clone())
+            assert (try shunt.Source.describe(place("s3://b", "f"))) is .Err(.Refused(_))
+            assert asked().len() == 1
+            answer(moved)
+            let _ = try shunt.Source.describe(shunt.Place { source: "web", ..place("https://h.test", "f") })
+            assert asked().len() > 1
+        }
     }
 }
 
@@ -156,18 +181,19 @@ test "each source sends only its own keys" {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([
-        shunt.Folder { path: "/mine", source: "mine", address: "s3://b", keep: .Folder("/kept") },
-        shunt.Folder { path: "/theirs", source: "theirs", address: "s3://b", keep: .Folder("/kept") },
-        shunt.Folder { path: "/open", source: "open", address: "https://open.test" },
-        shunt.Folder { path: "/site", source: "site", address: "https://site.test" },
+        shunt.Folder { path: "/mine", source: "mine", address: "s3://b", keep: .Folder("/kept"), listing: true },
+        shunt.Folder { path: "/theirs", source: "theirs", address: "s3://b", keep: .Folder("/kept"), listing: true },
+        shunt.Folder { path: "/open", source: "open", address: "https://open.test", listing: true },
+        shunt.Folder { path: "/site", source: "site", address: "https://site.test", listing: true },
     ])?
     let theirs = Login { id: "OTHER", service: "https://s4.test", session_token: .Some(std.Redacted.new("temporary")), ..example() }
     provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Source.End, S3("mine", at_service()), shunt.https.Https("open"), S3("theirs", theirs), shunt.https.HttpsWithToken("site", std.Redacted.new("token")), shunt.Remote(folders, log) } {
         for (path, host, key) in [("/mine", "https://s3.test/", "Credential=AKIAIOSFODNN7EXAMPLE/"), ("/theirs", "https://s4.test/", "Credential=OTHER/"), ("/open", "https://open.test/", "none"), ("/site", "https://site.test/", "Bearer token")] {
             answer(reply(200, [("Content-Length", "9"), ("ETag", "\"v1\"")], "of $path  "[..9]))
             assert std.sys.Fs.read_text("$path/f")? == "of $path  "[..9]
+            let _ = try std.sys.Fs.list(path)
             let sent = http.ClientStubCtrl.requests()
-            assert sent.len() >= 2
+            assert sent.len() >= 3
             for request in sent {
                 assert request.url.starts_with(host)
                 assert (request.headers.get("Authorization") ?? "none").contains(key)

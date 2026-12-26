@@ -1,9 +1,5 @@
 namespace shunt.https
 
-priv fn page_of(name: str) -> http.StubReply {
-    plain(200, "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>$name</Key></Contents></ListBucketResult>")
-}
-
 /// The `Authorization` of every request that was sent.
 priv fn authorizations() -> Vec<str> needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" }

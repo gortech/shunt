@@ -94,22 +94,17 @@ priv fn https_ask(url: str, keyed: bool) -> str needs { http.Client } fails { sh
     text
 }
 
-/// Fails when an S3 service refuses a signed request. Only `AccessDenied` is about the file. A bucket
-/// that is not there is a refusal too, because some services answer that for a wrong region.
+/// Fails when an S3 service refuses a signed request. Only `NoSuchKey` and `AccessDenied` are about
+/// the file. "No such bucket" can mean a wrong region, and a 404 without a reason another server.
 priv fn s3_refusal(reply: http.ClientResponse) fails { shunt.Failure } {
     let refused = (reply.status >= 300 && reply.status <= 401) || reply.status == 403 || reply.status == 404
     if !refused { return }
     let text = std.text.from_utf8_lossy(reply.body)
-    let reason = first_between(text, "Code") ?? "no reason given"
-    if reply.status == 404 && reason != "NoSuchBucket" { fail .Missing }
+    let reason = between(text, "Code").get(0) ?? "no reason given"
+    if reason == "NoSuchKey" { return }
     if reason == "AccessDenied" { fail .Forbidden }
-    let bucket_region = reply.headers.get("x-amz-bucket-region") ?? first_between(text, "Region") ?? return fail .Refused(reason)
+    let bucket_region = reply.headers.get("x-amz-bucket-region") ?? between(text, "Region").get(0) ?? return fail .Refused(reason)
     fail .Refused("$reason, the bucket is in the region $bucket_region")
-}
-
-priv fn first_between(text: str, tag: str) -> Option<str> {
-    let found = between(text, tag)
-    if found.is_empty() { .None } else { .Some(found[0].clone()) }
 }
 
 priv struct Page {
