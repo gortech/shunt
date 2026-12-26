@@ -75,7 +75,15 @@ wait_until "the account may read" as_account storage cat "gs://$name-files/reade
 
 key=$work/key.json
 skipped=
-if ! cloud iam service-accounts keys create "$key" --iam-account="$account" 2>"$work/why"; then
+# Some of Google's servers know a new key later than others. Each of these is a new sign-in.
+key_works() {
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        CLOUDSDK_CONFIG="$work/gcloud" gcloud --quiet auth activate-service-account --key-file="$key" || return 1
+    done
+}
+if cloud iam service-accounts keys create "$key" --iam-account="$account" 2>"$work/why"; then
+    wait_until "the new key works everywhere" key_works
+else
     cat "$work/why" >&2
     grep -q 'disableServiceAccountKeyCreation' "$work/why" || exit 1
     key=

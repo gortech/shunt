@@ -202,6 +202,7 @@ provide { shunt.Source.End, shunt.gcs.Gcs("private", access), shunt.Remote(folde
   unknown bucket or a closed billing account.
 - If the login may not list the bucket, a missing file is "forbidden". Use `forbidden_is_missing` then.
 - With a key file, shunt asks for a token that can only read. The token of a gcloud login can do everything you can.
+- A new key file can take a minute or more to work. Until then, Google may answer `Invalid JWT Signature`.
 - If the reader pays for a bucket, add the project to bill to `Access`, such as `bill_to: "my-project"`.
 - Files that are downloaded whole are compared with Google's checksum. Files that Google stores compressed are refused.
 - Local copies are not encrypted, and reading them needs no login. After changing the account, use another source name or
