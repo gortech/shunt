@@ -16,17 +16,9 @@ pub struct Login {
 /// The SHA-256 of no bytes: requests that read have no body.
 const NO_BODY: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-/// Signs every request with the keys of `login`.
 priv layer Signed(login: Login): http.Client needs { http.Client, std.sys.Clock } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
-        let signed = http.ClientRequest {
-            method: req.method
-            url: req.url.clone()
-            headers: req.headers.clone()
-            body: req.body.clone()
-            timeout: req.timeout
-            max_response_bytes: req.max_response_bytes
-        }
+        let signed = req.clone()
         sign(login, mut signed) catch { kind => fail .Request { method: req.method, url: req.url.clone(), kind } }
         http.Client.open(signed)?
     }

@@ -23,7 +23,6 @@ test "signatures are those of Amazon's published examples" {
     assert signature("/?lifecycle=", [("x-amz-security-token", "tok/en+1==")]) == "$start;x-amz-security-token, Signature=36429ac3089c11876c1c973f8cb58baaaf18b806a4a175d4696d2f36deab16dd"
 }
 
-/// The request for `url` as it is sent with `login`, or the failure.
 priv fn sent(login: Login, url: str) -> Result<http.ClientRequest, str> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
     http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200 }))
     http.ClientStubCtrl.clear_requests()

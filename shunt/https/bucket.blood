@@ -31,7 +31,7 @@ pub fn list_in_bucket(bucket: str, start: str, enough: Option<u64>) -> Vec<shunt
 }
 
 /// Lists a folder of an S3 or Google Cloud Storage bucket. Both answer the same request.
-priv fn https_list(bucket: str, start: str, enough: Option<u64>, keyed: bool) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
+priv fn https_list(bucket: str, start: str, enough: Option<u64>, signed: bool) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
     let query = "$bucket/?list-type=2&delimiter=%2F&encoding-type=url&prefix="
     std.url.encode_component(mut query, start)
     if enough is .Some(n) { query.push("&max-keys=$n") }
@@ -40,7 +40,7 @@ priv fn https_list(bucket: str, start: str, enough: Option<u64>, keyed: bool) ->
     let there = start.is_empty()
     let more = ""
     while true {
-        let page = https_page(https_ask("$query$more", keyed)?)?
+        let page = https_page(https_ask("$query$more", signed)?)?
         for name in page.names {
             let .Ok(rest) = try std.text.strip_prefix(name, start) else { fail .BadReply("`$name` is not in the folder that was asked for") }
             there = true
@@ -83,14 +83,14 @@ priv fn names_bucket_in_path(host: str) -> bool {
     host == "storage.googleapis.com" || (amazon && without_bucket)
 }
 
-priv fn https_ask(url: str, keyed: bool) -> str needs { http.Client } fails { shunt.Failure } {
+priv fn https_ask(url: str, signed: bool) -> str needs { http.Client } fails { shunt.Failure } {
     let reply = https_send(http.ClientRequest.get(url))?
     let text = std.text.from_utf8_lossy(reply.body)
-    if keyed { s3_refusal(reply)? }
+    if signed { s3_refusal(reply)? }
     if reply.status == 404 && text.contains("<Code>NoSuchBucket</Code>") { fail .Missing }
     // Any other refusal of the request itself comes from a server that is not a bucket.
     if reply.status >= 400 && reply.status < 500 && reply.status != 401 && reply.status != 403 && reply.status != 429 { fail .CannotList("status ${reply.status}, not a bucket listing") }
-    https_check(reply, 200, keyed)?
+    https_check(reply, 200, signed)?
     text
 }
 
