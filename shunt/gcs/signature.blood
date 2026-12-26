@@ -10,9 +10,7 @@ priv fn rs256(pem: str, text: str) -> Vec<u8> fails { std.Malformed } {
     let end = "003031300d060960864801650304020105000420${std.enc.hex_32(std.crypto.sha256(text))}"
     let filled = 2 + end.len() / 2
     if size < filled + 8 { fail std.Malformed { at: 0 } }
-    let block = "0001"
-    for _ in filled..size { block.push("ff") }
-    block.push(end)
+    let block = "0001${std.text.repeat("ff", size - filled)}$end"
 
     let n = std.bigint.BigInt.parse_radix(std.enc.hex_str(modulus), 16)?
     let base = std.bigint.BigInt.parse_radix(block, 16)?
@@ -24,10 +22,7 @@ priv fn rs256(pem: str, text: str) -> Vec<u8> fails { std.Malformed } {
         }
     }
     let hex = out.to_str_radix(16)
-    let whole = ""
-    for _ in hex.len()..2 * size { whole.push("0") }
-    whole.push(hex)
-    std.enc.hex_decode_vec(whole)?
+    std.enc.hex_decode_vec("${std.text.repeat("0", 2 * size - hex.len())}$hex")?
 }
 
 priv fn remainder(a: std.bigint.BigInt, n: std.bigint.BigInt) -> std.bigint.BigInt fails { std.Malformed } {

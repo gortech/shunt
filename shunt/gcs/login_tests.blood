@@ -12,12 +12,8 @@ priv fn login(file: LoginFile) -> Login {
     .File(std.Redacted.new(std.json.encode(file)))
 }
 
-priv fn stub(status: u16, body: str) -> http.StubReply {
-    .Ok { status, body: std.bytes.of_str(body) }
-}
-
 priv fn new_token(name: str) -> http.StubReply {
-    stub(200, "{\"access_token\":\"$name\",\"expires_in\":3600,\"token_type\":\"Bearer\"}")
+    reply(200, [], "{\"access_token\":\"$name\",\"expires_in\":3600,\"token_type\":\"Bearer\"}")
 }
 
 priv fn first_token(login: Login) -> str needs { http.Client, std.sys.Clock, Machine } fails { shunt.Failure } {
@@ -95,7 +91,7 @@ test "a token is shared, and renewed shortly before its end" {
         assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 2
 
         // While renewing fails, the old token still works until its end.
-        http.ClientStubCtrl.set_default_reply(.Some(stub(503, "")))
+        http.ClientStubCtrl.set_default_reply(.Some(reply(503, [], "")))
         std.sys.Clock.TestControl.advance(std.time.seconds(3599))
         assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 5
         std.sys.Clock.TestControl.advance(std.time.seconds(1))
@@ -108,7 +104,7 @@ test "a token is shared, and renewed shortly before its end" {
 
 test "a sign-in is tried again when the service is busy, but not when it refuses the login" {
     let replies: Vec<(http.StubReply, u64)> = [
-        (stub(503, ""), 3), (.Err { kind: .Transport { detail: "cut" } }, 3), (stub(400, "{\"error\":\"invalid_grant\"}"), 1), (stub(403, ""), 1),
+        (reply(503, [], ""), 3), (.Err { kind: .Transport { detail: "cut" } }, 3), (reply(400, [], "{\"error\":\"invalid_grant\"}"), 1), (reply(403, [], ""), 1),
     ]
     for (reply, requests) in replies {
         provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply.clone()) }), std.sys.Clock.Test, ScriptedMachine(500, "", "") } {
@@ -118,10 +114,10 @@ test "a sign-in is tried again when the service is busy, but not when it refuses
 }
 
 test "many files at once sign in once" {
-    for (next, good) in [(new_token("t1"), true), (stub(400, "{\"error\":\"invalid_grant\"}"), false)] {
+    for (next, good) in [(new_token("t1"), true), (reply(400, [], "{\"error\":\"invalid_grant\"}"), false)] {
         provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(next.clone()) }), ScriptedMachine(500, "", "") } {
             let held = nobody_signed_in()
-        defer forget(move held)
+            defer forget(move held)
             let user = login(user_file())
             let files: Vec<u64> = []
             for i in 0u64..64 { files.push(i) }
@@ -155,14 +151,14 @@ test "a sign-in that takes long to fail is not repeated by the files that waited
 test "a login that is refused is never a missing or forbidden file" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Test } {
         for status in [400u16, 401, 403, 404] {
-            http.ClientStubCtrl.set_default_reply(.Some(stub(status, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid grant: account not found\"}")))
+            http.ClientStubCtrl.set_default_reply(.Some(reply(status, [], "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid grant: account not found\"}")))
             provide { ScriptedMachine(status, "Google", "<h1>no account</h1>") } {
                 assert (try first_token(login(key_file()))) == .Err(.Refused("Google's sign-in service, status $status: invalid_grant Invalid grant: account not found"))
                 assert (try first_token(.Machine)) == .Err(.Refused("the Google machine, status $status: "))
             }
         }
         for (status, body) in [(302u16, ""), (412, ""), (500, ""), (200, "<h1>hello</h1>"), (200, "{\"access_token\":\"t\"}")] {
-            http.ClientStubCtrl.set_default_reply(.Some(stub(status, body)))
+            http.ClientStubCtrl.set_default_reply(.Some(reply(status, [], body)))
             provide { ScriptedMachine(status, "Google", body) } {
                 for who in [login(key_file()), login(user_file()), Login.Machine] { assert (try first_token(who)) is .Err(.BadReply(_)) }
             }
@@ -200,9 +196,8 @@ test "messages of Google are shown without the login" {
     let user = login(user_file())
     assert shown("reader@p.iam.gserviceaccount.com does not have access, key se/cret, 1//re=fresh&, token t1\nmore", .Some(user), "t1") == "... does not have access, key ..., ..., token ..."
     assert shown("key-7 of <me@h.test>", .Some(login(key_file())), "") == "... of ..."
-    let long = ""
-    for _ in 0..200 { long.push("\u{e9}\u{20ac}") }
-    assert shown(long, .None, "").len() == 300
+    // The 300th byte is inside a letter.
+    assert shown("x${std.text.repeat("\u{e9}\u{20ac}", 200)}", .None, "").len() == 298
 }
 
 test "a Google machine is asked, and any other computer is told that it is none" {

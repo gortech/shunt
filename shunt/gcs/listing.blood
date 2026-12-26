@@ -24,10 +24,8 @@ priv fn gcs_list(access: Access, token: str, folder: Place, enough: Option<u64>)
     let there = start.is_empty()
     let more = ""
     while true {
-        let reply = shunt.https.send(http.ClientRequest.get(storage_url(access, folder.bucket, "$question$more")))?
-        google_refusal(reply, access, token)?
-        shunt.https.check(reply, 200)?
-        let page = std.json.decode<Page>(std.text.from_utf8_lossy(reply.body)) catch { _ => fail .BadReply("the reply is not a whole listing") }
+        let text = ask(access, token, storage_url(access, folder.bucket, "$question$more"))?
+        let page = std.json.decode<Page>(text) catch { _ => fail .BadReply("the reply is not a whole listing") }
         if page.kind != "storage#objects" { fail .CannotList("the reply is not a listing of a bucket") }
         let names = page.items.map { item => item.name.clone() }
         names.append_cloned(page.prefixes)

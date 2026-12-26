@@ -54,7 +54,6 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
             let newest = shunt.Folder { path: "/data", source: "google", address: "gs://${google("FILES")}/in", fetch, listing: true }
             let recording = shunt.Folder { keep: .Folder(tmp.join("kept ${fetch == .Whole}")?), data: .Recording(lockfile.clone()), ..newest.clone() }
             let locked = shunt.Folder { data: .Locked(lockfile), ..recording.clone() }
-            // Without a login, a locked run cannot ask Google for anything.
             for (folder, used) in [(newest, access.clone()), (recording, access.clone()), (locked, shunt.gcs.Access {})] {
                 let got = ask_google(folder, used)
                 for i in 0..same.contract.len() { assert got.contract[i] == same.contract[i] }

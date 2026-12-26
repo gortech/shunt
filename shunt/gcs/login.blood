@@ -140,12 +140,7 @@ priv fn sign_in_request(file: LoginFile, now: i64) -> http.ClientRequest fails {
     } else {
         [("grant_type", "refresh_token"), ("client_id", file.client_id.clone()), ("client_secret", file.client_secret.clone()), ("refresh_token", file.refresh_token.clone())]
     }
-    let body = ""
-    for (name, value) in fields {
-        if !body.is_empty() { body.push("&") }
-        body.push("$name=")
-        std.url.encode_component(mut body, value)
-    }
+    let body = std.text.join(["$name=${encoded(value)}" for (name, value) in fields], "&")
     let request = http.ClientRequest.post(SIGN_IN).with_text_body(body)
     request.headers.set("Content-Type", "application/x-www-form-urlencoded") catch { _ => fail .BadReply("cannot send Content-Type") }
     request

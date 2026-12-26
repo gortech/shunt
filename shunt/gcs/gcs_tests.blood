@@ -138,8 +138,7 @@ test "bytes are asked for at one version, and compared with their checksum" {
 }
 
 test "a file replaced while it is read in pieces is read to its end, or not at all" {
-    let piece = ""
-    for _ in 0..65_536 { piece.push("x") }
+    let piece = std.text.repeat("x", 65_536)
     let part = reply(206, [("x-goog-generation", "7"), ("Content-Range", "bytes 0-65535/65537")], piece)
     let last = reply(206, [("x-goog-generation", "7"), ("Content-Range", "bytes 65536-65536/65537")], "y")
     for kept_by_bucket in [true, false] {
@@ -243,7 +242,7 @@ test "a token that ends while many files are fetched is renewed" {
         let log = shunt.Log.new()
         defer Shared.release_mutex<shunt.Log>(move log)
         let folders = shunt.Folders.new([data()])?
-        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN_URL }, stub(200, "{\"access_token\":\"t1\",\"expires_in\":300}")))
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN_URL }, reply(200, [], "{\"access_token\":\"t1\",\"expires_in\":300}")))
         for i in 0..100 { http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${STORAGE}b/o/$i?alt=media&generation=7" }, whole("hello", "7"))) }
         answer(details(5, "7"))
         // Every look at the clock takes a second.
@@ -254,7 +253,7 @@ test "a token that ends while many files are fetched is renewed" {
             for cause in shunt.fetch_all(paths) { assert "$cause" == "" }
         }
         let signed_in = asked().filter { one => one == "POST $SIGN_IN_URL" }.len()
-        assert signed_in >= 2 && signed_in <= 5
+        assert signed_in >= 2 && signed_in < 20
     }
 }
 

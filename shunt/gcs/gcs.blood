@@ -67,14 +67,8 @@ priv fn gcs_place(place: shunt.Place) -> Place fails { shunt.Failure } {
 
 /// The address of a question about the bucket, such as `o?prefix=csv`.
 priv fn storage_url(access: Access, bucket: str, question: str) -> str {
-    let url = "https://storage.googleapis.com/storage/v1/b/"
-    std.url.encode_component(mut url, bucket)
-    url.push("/$question")
-    if !access.bill_to.is_empty() {
-        url.push("&userProject=")
-        std.url.encode_component(mut url, access.bill_to)
-    }
-    url
+    let payer = if access.bill_to.is_empty() { "" } else { "&userProject=${encoded(access.bill_to)}" }
+    "https://storage.googleapis.com/storage/v1/b/${encoded(bucket)}/$question$payer"
 }
 
 priv fn encoded(text: str) -> str {
@@ -93,6 +87,14 @@ priv fn versioned(access: Access, name: str) -> (str, Option<str>) {
     (cut.before.clone(), .Some(cut.after.clone()))
 }
 
+/// Google's answer to a question about a bucket.
+priv fn ask(access: Access, token: str, url: str) -> str needs { http.Client } fails { shunt.Failure } {
+    let reply = shunt.https.send(http.ClientRequest.get(url))?
+    google_refusal(reply, access, token)?
+    shunt.https.check(reply, 200)?
+    std.text.from_utf8_lossy(reply.body)
+}
+
 @derive(std.Json)
 priv struct Details {
     size: str
@@ -106,14 +108,11 @@ priv fn gcs_describe(access: Access, token: str, place: Place) -> shunt.Describe
     let question = "o/${encoded(name)}?fields=size,generation,contentEncoding"
     if version is .Some(asked) {
         // Google answers 0 with the newest version, and too large a number with an error.
-        let number = std.num.parse_u64(asked) ?? 0
-        if number == 0 || number > 9_223_372_036_854_775_807 { fail .Missing }
+        if (std.num.parse_i64(asked) ?? 0) == 0 { fail .Missing }
         question.push("&generation=$asked")
     }
-    let reply = shunt.https.send(http.ClientRequest.get(storage_url(access, place.bucket, question)))?
-    google_refusal(reply, access, token)?
-    shunt.https.check(reply, 200)?
-    let details = std.json.decode<Details>(std.text.from_utf8_lossy(reply.body)) catch { _ => fail .BadReply("no size and version") }
+    let text = ask(access, token, storage_url(access, place.bucket, question))?
+    let details = std.json.decode<Details>(text) catch { _ => fail .BadReply("no size and version") }
     not_compressed(details.encoding)?
     let size = std.num.parse_u64(details.size) catch { _ => fail .BadReply("no stated size") }
     shunt.Described { size, version: .Some(details.generation.clone()) }
