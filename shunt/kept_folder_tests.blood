@@ -133,15 +133,16 @@ test "damaged pieces are fetched again, all in one request" {
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs } {
         assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text.clone())
-        for one_byte in [false, true] {
+        // Nothing left, one wrong byte, and a wrong byte without the last 65, as many as a checksum has.
+        for (wrong, lost) in [(false, 0u64), (true, 0u64), (true, 65u64)] {
             for entry in std.sys.Fs.list("/kept")? {
                 let bytes = std.sys.Fs.read("/kept/${entry.name}")?
-                if one_byte { bytes[0] = 'x' } else { bytes = [] }
-                std.sys.Fs.write("/kept/${entry.name}", bytes)?
+                if wrong { bytes[0] = 'x' } else { bytes = [] }
+                std.sys.Fs.write("/kept/${entry.name}", bytes[..bytes.len() - lost].to_vec())?
             }
             assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text.clone())
         }
-        assert fetches(server) == ["f 0+200000", "f 0+200000", "f 0+200000"]
+        assert fetches(server) == ["f 0+200000", "f 0+200000", "f 0+200000", "f 0+200000"]
     }
 }
 
@@ -153,8 +154,12 @@ test "pieces that version 0.1.0 saved are still used" {
         assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text.clone())
         for entry in std.sys.Fs.list("/kept")? {
             let bytes = std.sys.Fs.read("/kept/${entry.name}")?
-            // It ended them after the key and the size, without a checksum.
-            std.sys.Fs.write("/kept/${entry.name}", bytes[..bytes.len() - 65].to_vec())?
+            // It wrote no checksum between the bytes and the last line, which ends in their number.
+            let words = std.text.from_utf8(bytes)?.trim().split(" ")
+            let size = std.num.parse_u64(words[words.len() - 1]) ?? 0
+            let old = bytes[..size].to_vec()
+            old.append_move(bytes[size + 65..].to_vec())
+            std.sys.Fs.write("/kept/${entry.name}", old)?
         }
         assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text)
         assert fetches(server).len() == 1

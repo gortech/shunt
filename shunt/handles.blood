@@ -265,7 +265,6 @@ priv fn read_fd(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<S
     let size = opened.known.size
     let to = at + std.num.min(len, std.u64.saturating_sub(size, at))
     let extra: u64 = 0
-    // This happens before the read, so trying again after a failure asks for nothing extra.
     Shared.with_mutex(state) { mut s =>
         let _ = s.files.modify(fd) { mut file =>
             if file.read_to != at { file.in_order = 0 }
@@ -274,7 +273,13 @@ priv fn read_fd(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<S
             file.read_to = to
         }
     }
-    read_range(folders, log, state, op, opened, at, len, extra, mut into)?
+    read_range(folders, log, state, op, opened, at, len, extra, mut into) catch {
+        e => {
+            // What failed was not read, so it earns nothing extra.
+            Shared.with_mutex(state) { mut s => let _ = s.files.modify(fd) { mut file => file.in_order = 0 } }
+            fail e
+        }
+    }
 }
 
 /// Reads on from where the last such read ended. The position moves before the read, so two

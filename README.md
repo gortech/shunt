@@ -101,7 +101,7 @@ let failed = shunt.fetch_all(["/data/ghcnd-countries.txt", "/data/ghcnd-states.t
 for cause in failed { std.sys.Stdio.write_out("${cause.path}: ${cause.why}\n")? }
 ```
 
-- It fetches 32 files at once. `shunt.fetch_all(paths, 8)` fetches 8 at once.
+- It fetches 32 files at once. `shunt.fetch_all(paths, 8)` fetches 8 at once. The most is 64.
 - It fetches everything it can and returns the files that failed. They do not show in `log.last`. To try again, call it
   again: files that were fetched are not downloaded twice.
 - With `data: .Kept`, opening a fetched file sends no request. With `.Newest`, every open still asks whether the file
@@ -173,7 +173,7 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 
 - `describe` gives a file's size and version. Give a version only if it changes whenever the bytes do. When only a folder
   has the name, answer `Missing`.
-- `fetch` gives the bytes of the file or of a range, and the version they came from.
+- `fetch` gives the bytes of the file or of a range, and the version they came from. A range can be as long as the file.
 - `list` gives what is directly in a folder. You can leave it out: the source then has no listings.
 - Pass requests for other source names on to `shunt.Source`, in `list` too. Otherwise the sources below yours cannot
   list.

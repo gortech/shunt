@@ -109,11 +109,12 @@ priv fn store(dir: str, key: str, move bytes: Vec<u8>) needs { std.sys.Fs } fail
     std.sys.Fs.write_durable(entry_path(dir, key), bytes, .Stable)?
 }
 
-/// The SHA-256 at the end of a piece, and a line break.
+/// A line break and the SHA-256 of a piece.
 const CHECKSUM: u64 = 65
 
+/// The checksum comes first, so a piece that lost its end never looks like one without a checksum.
 priv fn piece_end(key: str, bytes: [u8]) -> str {
-    "${entry_end(key, bytes.len())}${sha256_of(bytes)}\n"
+    "\n${sha256_of(bytes)}${entry_end(key, bytes.len())}"
 }
 
 /// Saves a piece without waiting for the disk, which took longer than fetching when there are many.

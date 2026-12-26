@@ -219,6 +219,13 @@ test "a read somewhere else, or one that failed, starts again without extra byte
         Shared.with_mutex(server) { mut s => s.fetches = [] }
         assert part(fd, 19 * PIECE, PIECE)? == text[19 * PIECE..20 * PIECE]
         assert fetches(server) == ["f 1245184+65536"]
+
+        break_with(server, .Some(.Unreachable("gone")))
+        assert kind_of(try std.sys.Fs.read_at(fd, 24 * PIECE, PIECE, mut into)) is .Some(_)
+        break_with(server, .None)
+        // What failed was not read, so it does not count for the read after it.
+        let _ = part(fd, 25 * PIECE, PIECE)?
+        assert fetches(server) == ["f 1245184+65536", "f 1638400+65536"]
     }
 }
 

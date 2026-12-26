@@ -8,6 +8,7 @@ pub shareable service Fetcher {
 
 /// Fetches the files at these local paths in parallel and keeps them, so that opening them later
 /// does not download them again. Files stay in memory unless their folder has `keep: .Folder`.
+/// It fetches `at_once` files at a time, but never more than 64.
 ///
 /// Returns the files that failed, in the order of `paths`: none means that every file was fetched.
 /// A failure does not stop the others, and it does not show in the [[Log]].
