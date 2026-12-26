@@ -31,11 +31,11 @@ priv fn s3_list(bucket: str, start: str, enough: Option<u64>) -> Vec<shunt.Entry
 }
 
 priv fn ask_for_listing(url: str) -> str needs { http.Client } fails { shunt.Failure } {
-    let reply = shunt.over_http.send(http.ClientRequest.get(url))?
+    let reply = shunt.https.send(http.ClientRequest.get(url))?
     s3_refusal(reply)?
     // Any other refusal of the request itself comes from a server that is not a bucket.
     if reply.status >= 400 && reply.status < 500 && reply.status != 429 { fail .CannotList("status ${reply.status}, not a bucket listing") }
-    shunt.over_http.check(reply, 200)?
+    shunt.https.check(reply, 200)?
     std.text.from_utf8_lossy(reply.body)
 }
 

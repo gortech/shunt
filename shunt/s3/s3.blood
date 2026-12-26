@@ -6,16 +6,16 @@ pub layer S3(name: str, service: Service): shunt.Source needs { shunt.Source, ht
     fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
         if file.source != name { return shunt.Source.describe(file)? }
         let (bucket, key) = s3_place(service, file)?
-        provide { Signed(service) } { s3_describe(shunt.over_http.file_url(bucket, key)?)? }
+        provide { Signed(service) } { s3_describe(shunt.https.file_url(bucket, key)?)? }
     }
 
     fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         let (bucket, key) = s3_place(service, file)?
         provide { Signed(service) } {
-            let reply = shunt.over_http.ask_for_file(shunt.over_http.file_url(bucket, key)?, known, range)?
+            let reply = shunt.https.ask_for_file(shunt.https.file_url(bucket, key)?, known, range)?
             s3_refusal(reply)?
-            shunt.over_http.fetched(move reply, known, range)?
+            shunt.https.fetched(move reply, known, range)?
         }
     }
 
@@ -46,18 +46,18 @@ priv fn s3_describe(url: str) -> shunt.Described needs { http.Client } fails { s
     // A refused HEAD gives no reason. The first byte costs the same, and its reply gives one.
     request.headers.set("Range", "bytes=0-0") catch { _ => fail .BadReply("cannot send Range") }
     request.max_response_bytes = 65_536
-    let reply = shunt.over_http.send(move request)?
+    let reply = shunt.https.send(move request)?
     s3_refusal(reply)?
     // An empty file has no first byte.
     if reply.status == 416 || reply.status == 200 {
-        let whole = shunt.over_http.send(http.ClientRequest.head(url))?
+        let whole = shunt.https.send(http.ClientRequest.head(url))?
         s3_refusal(whole)?
-        return shunt.over_http.described(whole)?
+        return shunt.https.described(whole)?
     }
-    shunt.over_http.check(reply, 206)?
+    shunt.https.check(reply, 206)?
     let total = std.text.strip_prefix(reply.headers.get("Content-Range") ?? "", "bytes 0-0/") ?? ""
     let size = std.num.parse_u64(total) catch { _ => fail .BadReply("no stated size") }
-    shunt.Described { size, version: shunt.over_http.version(reply) }
+    shunt.Described { size, version: shunt.https.version(reply) }
 }
 
 /// Fails when an S3 service refuses a request. Only `NoSuchKey` and `AccessDenied` are about the file.

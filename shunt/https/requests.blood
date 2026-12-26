@@ -1,4 +1,6 @@
-namespace shunt.over_http
+namespace shunt.https
+
+// What every source that works over HTTP needs. None of it knows a storage service.
 
 /// The web address of the file `name` in the folder at `address`. Each part of the name is encoded, so
 /// that none of it reads as URL syntax.

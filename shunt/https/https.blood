@@ -40,11 +40,11 @@ pub layer HttpsWithToken(name: str, token: std.Redacted<str>): shunt.Source need
 const NO_LISTINGS: str = "websites cannot be listed"
 
 priv fn https_describe(file: shunt.Place) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
-    let url = shunt.over_http.file_url(file.address, file.name)?
-    shunt.over_http.described(shunt.over_http.send(http.ClientRequest.head(url))?)?
+    let url = file_url(file.address, file.name)?
+    described(send(http.ClientRequest.head(url))?)?
 }
 
 priv fn https_fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched needs { http.Client } fails { shunt.Failure } {
-    let url = shunt.over_http.file_url(file.address, file.name)?
-    shunt.over_http.fetched(shunt.over_http.ask_for_file(url, known, range)?, known, range)?
+    let url = file_url(file.address, file.name)?
+    fetched(ask_for_file(url, known, range)?, known, range)?
 }

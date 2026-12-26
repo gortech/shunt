@@ -52,16 +52,15 @@ grants: [
 
 This page describes the version after `v0.1.0`. Its packages are:
 
-| Package | What it is for | Needed |
-|---|---|---|
-| `shunt` | Folders, local copies and lockfiles | always |
-| `shunt.https` | Websites, with or without an access token | for websites |
-| `shunt.s3` | S3 buckets, with or without keys: see [S3 buckets](#s3-buckets) | for buckets |
-| `shunt.over_http` | What `shunt.https` and `shunt.s3` share | with either of them |
+| Package | What it is for |
+|---|---|
+| `shunt` | Folders, local copies and lockfiles |
+| `shunt.https` | Websites, with or without an access token |
+| `shunt.s3` | S3 buckets, with or without keys: see [S3 buckets](#s3-buckets) |
 
-Every package is one line in `deps`. For `shunt.s3` and `shunt.over_http`, copy the line of `shunt.https` and change the
-name and the path, which is `shunt/s3` or `shunt/over_http`. `shunt` itself then needs `caps: [.Fs, .Scheduler]`. With
-your own source, you need only `shunt` and no grants.
+`shunt` now needs `caps: [.Fs, .Scheduler]`. For S3 buckets, add a line for `shunt.s3`: copy the one of `shunt.https`, and
+change the name and the path to `shunt/s3`. Keep the line of `shunt.https`, because `shunt.s3` uses it. With your own
+source, you need only `shunt` and no grants.
 
 ## Folder options
 
@@ -238,8 +237,8 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 - Pass requests for other source names on to `shunt.Source`, in `list` too. Otherwise the sources below yours cannot
   list.
 - Answer `Refused` when a key is wrong, and `Forbidden` only when a good key may not read the file.
-- If the source works over HTTP, use `shunt.over_http`. It sends the requests and checks that a reply holds exactly the
-  bytes that were asked for. [shunt/https/https.blood](shunt/https/https.blood) is a short example.
+- If the source works over HTTP, use the functions in [shunt/https/requests.blood](shunt/https/requests.blood). They send
+  the requests and check that a reply holds exactly the bytes that were asked for, as `shunt.https` and `shunt.s3` do.
 - If the source itself uses `std.sys.Fs`, install it in a `provide` outside the one with `shunt.Remote`.
 - Name a package `shunt_sftp`, not `shunt.sftp`: Blood reserves `shunt.` for this project.
 
