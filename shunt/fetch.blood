@@ -1,8 +1,5 @@
 namespace shunt
 
-/// How many files [[fetch_all]] fetches at once when it is not told.
-const AT_ONCE: u64 = 32
-
 /// What [[fetch_all]] needs. [[Remote]] provides it.
 pub shareable service Fetcher {
     /// Fetches one file and keeps it. Returns why it could not.
@@ -14,7 +11,7 @@ pub shareable service Fetcher {
 ///
 /// Returns the files that failed, in the order of `paths`: none means that every file was fetched.
 /// A failure does not stop the others, and it does not show in the [[Log]].
-pub fn fetch_all(paths: [str], at_once: u64 = AT_ONCE) -> Vec<Cause> needs { Fetcher, std.tasks.Tasks } requires at_once > 0 {
+pub fn fetch_all(paths: [str], at_once: u64 = 32) -> Vec<Cause> needs { Fetcher, std.tasks.Tasks } requires at_once > 0 {
     let answers = std.tasks.for_n_bounded(paths.len(), at_once) { i => Fetcher.fetch_one(paths[i]) }
     let failed: Vec<Cause> = []
     for answer in answers { if answer is .Some(cause) { failed.push(cause.clone()) } }

@@ -260,10 +260,10 @@ priv fn close_file(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32
 
 /// Reads from an open file. A program that reads in order gets extra bytes fetched, but never more
 /// than it has read in order so far, so jumping around costs nothing and stopping early wastes little.
-priv fn read_open(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn read_fd(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let opened = opened_as(log, state, op, fd)?
     let size = opened.known.size
-    let to = at + if at < size { std.num.min(len, size - at) } else { 0 }
+    let to = at + std.num.min(len, std.u64.saturating_sub(size, at))
     let extra: u64 = 0
     // This happens before the read, so trying again after a failure asks for nothing extra.
     Shared.with_mutex(state) { mut s =>
@@ -283,7 +283,7 @@ priv fn read_open(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex
 priv fn read_next(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, max_bytes: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let n = std.num.min(max_bytes, std.sys.READ_SPARE)
     let at = move_position(state, fd, n)
-    read_open(folders, log, state, op, fd, at, n, mut into) catch {
+    read_fd(folders, log, state, op, fd, at, n, mut into) catch {
         e => {
             Shared.with_mutex(state) { mut s =>
                 let _ = s.files.modify(fd) { mut file =>

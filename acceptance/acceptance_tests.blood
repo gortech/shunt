@@ -362,7 +362,6 @@ priv struct Busy {
     most: u64 = 0
 }
 
-/// Takes a moment for every answer, and counts how many it is giving at the same time.
 priv layer Slow(busy: Shared<Mutex<Busy>>): shunt.Source needs { shunt.Source, std.tasks.Tasks } {
     fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } { shunt.Source.describe(file)? }
     fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
