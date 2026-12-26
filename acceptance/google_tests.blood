@@ -15,6 +15,11 @@ priv fn from_token(token: str) -> shunt.gcs.Access {
     shunt.gcs.Access { login: .Some(.Token(std.Redacted.new(token.clone()))) }
 }
 
+/// The test account: by its key file, or by a token where the organization forbids key files.
+priv fn account() -> shunt.gcs.Access needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if google("KEY").is_empty() { from_token(google("TOKEN")) } else { from_file("KEY")? }
+}
+
 priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse needs { std.sys.Env, http.Client } fails { http.ClientError, shunt.Failure } {
     let url = shunt.https.file_url("https://storage.googleapis.com/${google("FILES")}", name)?
     provide { http.Client.Bearer(token.clone()) } { http.Client.put(url, .Bytes { data: data.clone() })? }
@@ -43,7 +48,7 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
         for entry in std.fs_ops.walk_dir(dir)? {
             if !entry.is_dir { assert upload("in${entry.path[dir.len()..]}", std.sys.Fs.read(entry.path)?, google("OWNER"))?.status == 200 }
         }
-        let access = from_file("KEY")?
+        let access = account()?
         for fetch in [shunt.Fetch.Whole, .Pieces] {
             let lockfile = tmp.join("${fetch == .Whole}.lock")?
             let newest = shunt.Folder { path: "/data", source: "google", address: "gs://${google("FILES")}/in", fetch, listing: true }
@@ -79,22 +84,16 @@ priv fn read_google(path: str, access: shunt.gcs.Access, data: shunt.Data) -> st
 @timeout(ms: 300_000)
 test "a Google bucket lets each login in, and says why it refuses others" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
-        let key = from_file("KEY")?
-        for access in [key.clone(), from_file("USER")?, from_token(google("TOKEN"))] {
+        let reader = account()?
+        for access in [reader.clone(), from_file("USER")?, from_token(google("TOKEN"))] {
             assert read_google("/files/readers.txt", access, .Newest) == "for readers"
             assert read_google("/files/missing.txt", access, .Newest).contains("Missing")
         }
-        assert read_google("/closed/readers.txt", key, .Newest).contains("Forbidden")
-        assert read_google("/none/readers.txt", key, .Newest).contains("Refused")
+        assert read_google("/closed/readers.txt", reader, .Newest).contains("Forbidden")
+        assert read_google("/none/readers.txt", reader, .Newest).contains("Refused")
         assert read_google("/lenient/readers.txt", shunt.gcs.Access {}, .Newest).contains("Refused")
 
-        // One letter in the private exponent is another one.
-        let lines = std.sys.Fs.read_text(google("KEY"))?.split("\\n").map { line => line.clone() }
-        lines[8] = "${if lines[8].starts_with("A") { "B" } else { "A" }}${lines[8][1..]}"
-        let spoiled = shunt.gcs.Access { login: .Some(.File(std.Redacted.new(std.text.join(lines, "\\n")))) }
-        for wrong in [spoiled, from_token("${google("TOKEN")}x")] {
-            assert read_google("/lenient/readers.txt", wrong, .Newest).contains("Refused")
-        }
+        assert read_google("/lenient/readers.txt", from_token("${google("TOKEN")}x"), .Newest).contains("Refused")
     }
 }
 
@@ -105,7 +104,7 @@ test "a replaced file comes back in its recorded version, and by its number" {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let lockfile = tmp.join("data.lock")?
-        let access = from_file("KEY")?
+        let access = account()?
         let first = upload("report.csv", std.bytes.of_str("first"), google("OWNER"))?
         let number = first.headers.get("x-goog-generation") ?? ""
         assert first.status == 200 && !number.is_empty()
@@ -129,8 +128,9 @@ priv layer Overheard(token: Shared<Mutex<str>>): http.Client needs { http.Client
 
 @tag("google")
 @timeout(ms: 300_000)
-test "the token from a key file can only read, although the account may write" {
+test "the token from a key file can only read, and a damaged key is refused" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        if google("KEY").is_empty() { return }
         let heard = Shared.new_mutex<str>("")
         defer Shared.release_mutex<str>(move heard)
         let access = from_file("KEY")?
@@ -139,5 +139,11 @@ test "the token from a key file can only read, although the account may write" {
         assert !token.is_empty() && upload("by-key.txt", [], token)?.status == 403
         // gcloud asks for more, so the account itself is not what stops the upload.
         assert upload("by-gcloud.txt", [], google("TOKEN"))?.status == 200
+
+        // One letter in the private exponent is another one.
+        let lines = std.sys.Fs.read_text(google("KEY"))?.split("\\n").map { line => line.clone() }
+        lines[8] = "${if lines[8].starts_with("A") { "B" } else { "A" }}${lines[8][1..]}"
+        let spoiled = shunt.gcs.Access { login: .Some(.File(std.Redacted.new(std.text.join(lines, "\\n")))) }
+        assert read_google("/lenient/readers.txt", spoiled, .Newest).contains("Refused")
     }
 }

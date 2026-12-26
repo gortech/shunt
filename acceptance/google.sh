@@ -12,7 +12,7 @@
 # Then:                      acceptance/google.sh MY-PROJECT
 # When you are done with it: gcloud projects delete MY-PROJECT
 #
-# The machine tries the last commit.
+# The machine tries the last commit. Many organizations forbid key files; the script then tries the other logins.
 set -eu
 
 project=${1:?"usage: acceptance/google.sh PROJECT"}
@@ -52,7 +52,7 @@ wait_until() {
     done
 }
 
-cloud services enable storage.googleapis.com iam.googleapis.com compute.googleapis.com
+cloud services enable storage.googleapis.com iam.googleapis.com iamcredentials.googleapis.com compute.googleapis.com
 
 for bucket in "$name-files" "$name-closed"; do
     later "cloud storage rm --recursive gs://$bucket" "bucket $bucket"
@@ -67,16 +67,24 @@ cloud iam service-accounts create "$name"
 # The account may write as well, so that only its token can be what forbids that.
 wait_until "the bucket knows the account" cloud storage buckets add-iam-policy-binding "gs://$name-files" \
     --member="serviceAccount:$account" --role=roles/storage.objectAdmin
-wait_until "the account can get a key" cloud iam service-accounts keys create "$work/key.json" --iam-account="$account"
-
-# A gcloud of its own, so that yours stays signed in as you.
-as_account() { CLOUDSDK_CONFIG="$work/gcloud" gcloud --quiet "$@"; }
-as_account auth activate-service-account --key-file="$work/key.json"
+# Lets you act as the account, also where it can have no key.
+cloud iam service-accounts add-iam-policy-binding "$account" \
+    --member="user:$(gcloud config get-value account 2>/dev/null)" --role=roles/iam.serviceAccountTokenCreator >/dev/null
+as_account() { gcloud --quiet --impersonate-service-account="$account" "$@"; }
 wait_until "the account may read" as_account storage cat "gs://$name-files/readers.txt"
+
+key=$work/key.json
+skipped=
+if ! cloud iam service-accounts keys create "$key" --iam-account="$account" 2>"$work/why"; then
+    cat "$work/why" >&2
+    grep -q 'disableServiceAccountKeyCreation' "$work/why" || exit 1
+    key=
+    skipped=", but the key file was not tried: your organization forbids making one"
+fi
 
 cd "$repo"
 SHUNT_GOOGLE_FILES="$name-files" SHUNT_GOOGLE_CLOSED="$name-closed" \
-    SHUNT_GOOGLE_KEY="$work/key.json" SHUNT_GOOGLE_USER="$user_login" \
+    SHUNT_GOOGLE_KEY="$key" SHUNT_GOOGLE_USER="$user_login" \
     SHUNT_GOOGLE_TOKEN="$(as_account auth print-access-token)" SHUNT_GOOGLE_OWNER="$(cloud auth print-access-token)" \
     blood test acceptance --tag google
 
@@ -127,4 +135,4 @@ cloud compute instances create "$name" --zone="$zone" --machine-type=e2-micro \
 wait_until "the machine answers" cloud compute scp --zone="$zone" --ssh-key-file="$work/ssh" "$work/machine/read" "$name:read"
 said=$(cloud compute ssh "$name" --zone="$zone" --ssh-key-file="$work/ssh" --command=./read)
 [ "$said" = "for readers" ] || { echo "On the machine: $said" >&2; exit 1; }
-echo "Every login works"
+echo "Every login works$skipped"
