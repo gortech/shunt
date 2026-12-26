@@ -91,10 +91,11 @@ else
 fi
 
 cd "$repo"
+failed=0
 SHUNT_GOOGLE_FILES="$name-files" SHUNT_GOOGLE_CLOSED="$name-closed" \
     SHUNT_GOOGLE_KEY="$key" SHUNT_GOOGLE_USER="$user_login" \
     SHUNT_GOOGLE_TOKEN="$(as_account auth print-access-token)" SHUNT_GOOGLE_OWNER="$(cloud auth print-access-token)" \
-    blood test acceptance --tag google
+    blood test acceptance --tag google || failed=1
 
 mkdir "$work/machine"
 web='[.Clock, .Fs, .Net, .Process, .Random, .Scheduler]'
@@ -143,4 +144,5 @@ cloud compute instances create "$name" --zone="$zone" --machine-type=e2-micro \
 wait_until "the machine answers" cloud compute scp --zone="$zone" --ssh-key-file="$work/ssh" "$work/machine/read" "$name:read"
 said=$(cloud compute ssh "$name" --zone="$zone" --ssh-key-file="$work/ssh" --command=./read)
 [ "$said" = "for readers" ] || { echo "On the machine: $said" >&2; exit 1; }
+[ "$failed" = 0 ] || { echo "The Google machine works, but tests before it failed" >&2; exit 1; }
 echo "Every login works$skipped"

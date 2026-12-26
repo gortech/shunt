@@ -80,6 +80,14 @@ priv fn read_google(path: str, access: shunt.gcs.Access, data: shunt.Data) -> st
     }
 }
 
+/// The kind of failure in `got`, or all of it, so that a failed test shows what Google said.
+priv fn outcome(got: str) -> str {
+    for kind in ["Missing", "Forbidden", "Refused"] {
+        if got.contains("Failure.$kind") { return kind.clone() }
+    }
+    got.clone()
+}
+
 @tag("google")
 @timeout(ms: 300_000)
 test "a Google bucket lets each login in, and says why it refuses others" {
@@ -87,13 +95,14 @@ test "a Google bucket lets each login in, and says why it refuses others" {
         let reader = account()?
         for access in [reader.clone(), from_file("USER")?, from_token(google("TOKEN"))] {
             assert read_google("/files/readers.txt", access, .Newest) == "for readers"
-            assert read_google("/files/missing.txt", access, .Newest).contains("Missing")
+            assert outcome(read_google("/files/missing.txt", access, .Newest)) == "Missing"
         }
-        assert read_google("/closed/readers.txt", reader, .Newest).contains("Forbidden")
-        assert read_google("/none/readers.txt", reader, .Newest).contains("Refused")
-        assert read_google("/lenient/readers.txt", shunt.gcs.Access {}, .Newest).contains("Refused")
+        assert outcome(read_google("/closed/readers.txt", reader, .Newest)) == "Forbidden"
+        assert outcome(read_google("/none/readers.txt", reader, .Newest)) == "Refused"
+        assert outcome(read_google("/lenient/readers.txt", shunt.gcs.Access {}, .Newest)) == "Refused"
 
-        assert read_google("/lenient/readers.txt", from_token("${google("TOKEN")}x"), .Newest).contains("Refused")
+        // Only the beginning: Google fills a token up with dots, so a change at its end may not matter.
+        assert outcome(read_google("/lenient/readers.txt", from_token(google("TOKEN")[..20].clone()), .Newest)) == "Refused"
     }
 }
 
@@ -144,6 +153,6 @@ test "the token from a key file can only read, and a damaged key is refused" {
         let lines = std.sys.Fs.read_text(google("KEY"))?.split("\\n").map { line => line.clone() }
         lines[8] = "${if lines[8].starts_with("A") { "B" } else { "A" }}${lines[8][1..]}"
         let spoiled = shunt.gcs.Access { login: .Some(.File(std.Redacted.new(std.text.join(lines, "\\n")))) }
-        assert read_google("/lenient/readers.txt", spoiled, .Newest).contains("Refused")
+        assert outcome(read_google("/lenient/readers.txt", spoiled, .Newest)) == "Refused"
     }
 }
