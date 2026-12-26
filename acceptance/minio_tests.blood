@@ -1,0 +1,104 @@
+namespace acceptance
+
+// Run these with minio.sh, which starts the server and sets the variables.
+
+priv fn setting(name: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var("SHUNT_MINIO_$name") ?? ""
+}
+
+/// The keys of a user who may read everything except `denied.txt`.
+priv fn reader() -> shunt.s3.Login needs { std.sys.Env } {
+    shunt.s3.Login { id: setting("ID"), secret: std.Redacted.new(setting("SECRET")), s3_region: "us-east-1", service: setting("SERVICE") }
+}
+
+priv fn ask_private(folder: shunt.Folder, login: shunt.s3.Login) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [], folders: [] } }
+    provide { shunt.Source.End, shunt.s3.S3("private", login), shunt.Remote(folders, log) } { answers_in("/data", true) }
+}
+
+@tag("minio")
+@timeout(ms: 300_000)
+test "unchanged code finds the same files in a private bucket as in a local folder" {
+    provide { Here } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("files")?
+        let site = Shared.new_mutex<Site>(Site {})
+        defer Shared.release_mutex<Site>(move site)
+        put_files(dir, site)?
+        put(dir, site, "sub/a#b %41+é.txt", std.bytes.of_str("odd in a bucket"))?
+        let same = answers_in(dir, true)
+        assert same.folders.contains("walk /sub/a#b %41+é.txt false 2")
+        let login = reader()
+        provide { http.ClientFetch(local()) } {
+            // Anyone may write to this bucket, so that the test needs no other way to sign.
+            let files = Shared.with_mutex(site) { mut s => s.files.clone() }
+            for path in files.keys() {
+                assert http.Client.put("${login.service}/files/in$path", .Bytes { data: files.get(path) ?? [] })?.status == 200
+            }
+            for fetch in [shunt.Fetch.Whole, .Pieces] {
+                let lockfile = tmp.join("${fetch == .Whole}.lock")?
+                let newest = shunt.Folder { path: "/data", source: "private", address: "s3://files/in", fetch, listing: true }
+                let recording = shunt.Folder { keep: .Folder(tmp.join("kept ${fetch == .Whole}")?), data: .Recording(lockfile.clone()), ..newest.clone() }
+                let locked = shunt.Folder { data: .Locked(lockfile), ..recording.clone() }
+                for (folder, online) in [(newest, true), (recording, true), (locked, false)] {
+                    let used = if online { login.clone() } else { shunt.s3.Login { service: "http://127.0.0.1:1", ..login.clone() } }
+                    let got = ask_private(folder, used)
+                    for i in 0..same.contract.len() { assert got.contract[i] == same.contract[i] }
+                    for i in 0..same.folders.len() { assert got.folders[i] == same.folders[i] }
+                    assert got.queries == same.queries
+                }
+            }
+        }
+    }
+}
+
+/// The text of the file at `path`, or why it cannot be read.
+priv fn read_private(path: str, login: shunt.s3.Login) -> str needs { std.sys.Fs, http.Client, std.sys.Clock } {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    let folders = shunt.Folders.new([
+        shunt.Folder { path: "/guarded", source: "private", address: "s3://guarded", forbidden_is_missing: true },
+        shunt.Folder { path: "/none", source: "private", address: "s3://no-such-bucket", forbidden_is_missing: true },
+    ]) catch { shunt.BadFolder { why, .. } => return why }
+    provide { shunt.Source.End, shunt.s3.S3("private", login), shunt.Remote(folders, log) } {
+        std.sys.Fs.read_text(path) catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
+    }
+}
+
+@tag("minio")
+@timeout(ms: 60_000)
+test "a private bucket lets the right keys in and says why it refuses others" {
+    provide { Here, http.ClientFetch(local()) } {
+        let login = reader()
+        let temporary = shunt.s3.Login {
+            id: setting("TEMPORARY_ID")
+            secret: std.Redacted.new(setting("TEMPORARY_SECRET"))
+            session_token: .Some(std.Redacted.new(setting("TEMPORARY_TOKEN")))
+            ..login.clone()
+        }
+        assert read_private("/guarded/open.txt", login) == "for readers"
+        assert read_private("/guarded/open.txt", temporary) == "for readers"
+        assert read_private("/guarded/denied.txt", login).contains("Forbidden")
+        assert read_private("/guarded/missing.txt", login).contains("Missing")
+        for (wrong, reason) in [
+            (shunt.s3.Login { secret: std.Redacted.new("wrong"), ..login.clone() }, "SignatureDoesNotMatch"),
+            (shunt.s3.Login { id: "nobody", ..login.clone() }, "InvalidAccessKeyId"),
+            (shunt.s3.Login { session_token: .None, ..temporary.clone() }, "Refused"),
+        ] {
+            let why = read_private("/guarded/open.txt", wrong)
+            assert why.contains("Refused") && why.contains(reason)
+        }
+        assert read_private("/none/open.txt", login).contains("NoSuchBucket")
+
+        let log = shunt.Log.new()
+        defer Shared.release_mutex<shunt.Log>(move log)
+        let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "private", address: "s3://guarded" }])?
+        provide { shunt.Source.End, shunt.s3.S3("private", login), shunt.Remote(folders, log) } {
+            let failed = shunt.fetch_all(["/data/open.txt", "/data/denied.txt", "/data/open.txt"])
+            assert failed.len() == 1 && failed[0].path == "/data/denied.txt" && failed[0].why == .Source(.Forbidden)
+        }
+    }
+}
