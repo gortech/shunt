@@ -1,8 +1,37 @@
 namespace shunt.https
 
-/// Lists a folder of a public S3 or Google Cloud Storage bucket. Both answer the same request.
-priv fn https_list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
-    let (bucket, start) = https_bucket(folder)?
+/// Describes a file in an S3 bucket, for sources that sign their requests. The address of `file` is a
+/// web address in which the bucket comes after the host.
+///
+/// A refusal is `Forbidden` only when the service says that this key may not read this file.
+/// Otherwise it is `Refused`, so that a wrong key never looks like a missing file.
+pub fn describe_in_bucket(file: shunt.Place) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
+    let request = http.ClientRequest.get(https_url(file)?)
+    // A refused HEAD gives no reason. The first byte costs the same, and its reply gives one.
+    https_header(mut request, "Range", "bytes=0-0")?
+    request.max_response_bytes = 65_536
+    let reply = https_send(move request)?
+    // An empty file has no first byte.
+    if reply.status == 416 || reply.status == 200 { return https_describe(file, true)? }
+    https_check(reply, 206, true)?
+    let total = std.text.strip_prefix(reply.headers.get("Content-Range") ?? "", "bytes 0-0/") ?? ""
+    let size = std.num.parse_u64(total) catch { _ => fail .BadReply("no stated size") }
+    shunt.Described { size, version: https_etag(reply) }
+}
+
+/// Fetches a file from an S3 bucket, with the addresses and refusals of [[describe_in_bucket]].
+pub fn fetch_in_bucket(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched needs { http.Client } fails { shunt.Failure } {
+    https_fetch(file, known, range, true)?
+}
+
+/// Lists what is directly in a folder of the S3 bucket at this web address, with the refusals of
+/// [[describe_in_bucket]]. `start` is what all names in the folder begin with, such as `csv/`.
+pub fn list_in_bucket(bucket: str, start: str, enough: Option<u64>) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
+    https_list(bucket, start, enough, true)?
+}
+
+/// Lists a folder of an S3 or Google Cloud Storage bucket. Both answer the same request.
+priv fn https_list(bucket: str, start: str, enough: Option<u64>, keyed: bool) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
     let query = "$bucket/?list-type=2&delimiter=%2F&encoding-type=url&prefix="
     std.url.encode_component(mut query, start)
     if enough is .Some(n) { query.push("&max-keys=$n") }
@@ -11,7 +40,7 @@ priv fn https_list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry>
     let there = start.is_empty()
     let more = ""
     while true {
-        let page = https_page(https_ask("$query$more")?)?
+        let page = https_page(https_ask("$query$more", keyed)?)?
         for name in page.names {
             let .Ok(rest) = try std.text.strip_prefix(name, start) else { fail .BadReply("`$name` is not in the folder that was asked for") }
             there = true
@@ -54,14 +83,33 @@ priv fn names_bucket_in_path(host: str) -> bool {
     host == "storage.googleapis.com" || (amazon && without_bucket)
 }
 
-priv fn https_ask(url: str) -> str needs { http.Client } fails { shunt.Failure } {
+priv fn https_ask(url: str, keyed: bool) -> str needs { http.Client } fails { shunt.Failure } {
     let reply = https_send(http.ClientRequest.get(url))?
     let text = std.text.from_utf8_lossy(reply.body)
+    if keyed { s3_refusal(reply)? }
     if reply.status == 404 && text.contains("<Code>NoSuchBucket</Code>") { fail .Missing }
     // Any other refusal of the request itself comes from a server that is not a bucket.
     if reply.status >= 400 && reply.status < 500 && reply.status != 401 && reply.status != 403 && reply.status != 429 { fail .CannotList("status ${reply.status}, not a bucket listing") }
-    https_check(reply, 200)?
+    https_check(reply, 200, keyed)?
     text
+}
+
+/// Fails when an S3 service refuses a signed request. Only `AccessDenied` is about the file. A bucket
+/// that is not there is a refusal too, because some services answer that for a wrong region.
+priv fn s3_refusal(reply: http.ClientResponse) fails { shunt.Failure } {
+    let refused = (reply.status >= 300 && reply.status <= 401) || reply.status == 403 || reply.status == 404
+    if !refused { return }
+    let text = std.text.from_utf8_lossy(reply.body)
+    let reason = first_between(text, "Code") ?? "no reason given"
+    if reply.status == 404 && reason != "NoSuchBucket" { fail .Missing }
+    if reason == "AccessDenied" { fail .Forbidden }
+    let bucket_region = reply.headers.get("x-amz-bucket-region") ?? first_between(text, "Region") ?? return fail .Refused(reason)
+    fail .Refused("$reason, the bucket is in the region $bucket_region")
+}
+
+priv fn first_between(text: str, tag: str) -> Option<str> {
+    let found = between(text, tag)
+    if found.is_empty() { .None } else { .Some(found[0].clone()) }
 }
 
 priv struct Page {

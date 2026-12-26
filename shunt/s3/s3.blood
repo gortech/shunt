@@ -1,0 +1,39 @@
+namespace shunt.s3
+
+/// Files in private S3 buckets, for folders whose source is `name`. Their addresses look like
+/// `s3://bucket/folder`. Other sources do not get the keys in `login`.
+pub layer S3(name: str, login: Login): shunt.Source needs { shunt.Source, http.Client, std.sys.Clock } {
+    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+        if file.source != name { return shunt.Source.describe(file)? }
+        let there = s3_place(login, file)?
+        provide { Signed(login) } { shunt.https.describe_in_bucket(there)? }
+    }
+
+    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+        if file.source != name { return shunt.Source.fetch(file, known, range)? }
+        let there = s3_place(login, file)?
+        provide { Signed(login) } { shunt.https.fetch_in_bucket(there, known, range)? }
+    }
+
+    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+        if folder.source != name { return shunt.Source.list(folder, enough)? }
+        let there = s3_place(login, folder)?
+        let start = if there.name.is_empty() { "" } else { "${there.name}/" }
+        provide { Signed(login) } { shunt.https.list_in_bucket(there.address, start, enough)? }
+    }
+}
+
+/// The same place, with the web address of the bucket and the name in the whole bucket.
+priv fn s3_place(login: Login, place: shunt.Place) -> shunt.Place fails { shunt.Failure } {
+    let address: view str = place.address
+    let path = std.text.strip_prefix(address, "s3://") catch { _ => fail .BadAddress("not an s3:// address: $address") }
+    let folder = std.text.strip_suffix(path, "/") ?? path.clone()
+    let whole = if place.name.is_empty() { folder } else { "$folder/${place.name}" }
+    let (bucket, name) = match try whole.split_once("/") {
+        .Ok(cut) => (cut.before.clone(), cut.after.clone()),
+        .Err(_) => (whole.clone(), ""),
+    }
+    if bucket.is_empty() { fail .BadAddress("no bucket in $address") }
+    let service = if login.service.is_empty() { "https://s3.${login.s3_region}.amazonaws.com" } else { std.text.strip_suffix(login.service, "/") ?? login.service.clone() }
+    shunt.Place { source: place.source.clone(), address: "$service/$bucket", name }
+}

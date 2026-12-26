@@ -4,17 +4,18 @@ namespace shunt.https
 pub layer Https(name: str): shunt.Source needs { shunt.Source, http.Client } {
     fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
         if file.source != name { return shunt.Source.describe(file)? }
-        https_describe(file)?
+        https_describe(file, false)?
     }
 
     fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
-        https_fetch(file, known, range)?
+        https_fetch(file, known, range, false)?
     }
 
     fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
-        https_list(folder, enough)?
+        let (bucket, start) = https_bucket(folder)?
+        https_list(bucket, start, enough, false)?
     }
 }
 
@@ -23,28 +24,30 @@ pub layer Https(name: str): shunt.Source needs { shunt.Source, http.Client } {
 pub layer HttpsWithToken(name: str, token: std.Redacted<str>): shunt.Source needs { shunt.Source, http.Client } {
     fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
         if file.source != name { return shunt.Source.describe(file)? }
-        provide { http.Client.Bearer(token.expose().to_owned()) } { https_describe(file)? }
+        provide { http.Client.Bearer(token.expose().to_owned()) } { https_describe(file, false)? }
     }
 
     fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
-        provide { http.Client.Bearer(token.expose().to_owned()) } { https_fetch(file, known, range)? }
+        provide { http.Client.Bearer(token.expose().to_owned()) } { https_fetch(file, known, range, false)? }
     }
 
     fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
-        provide { http.Client.Bearer(token.expose().to_owned()) } { https_list(folder, enough)? }
+        let (bucket, start) = https_bucket(folder)?
+        provide { http.Client.Bearer(token.expose().to_owned()) } { https_list(bucket, start, enough, false)? }
     }
 }
 
-priv fn https_describe(file: shunt.Place) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
+/// With `keyed`, here and below, a refusal is read as [[describe_in_bucket]] explains.
+priv fn https_describe(file: shunt.Place, keyed: bool) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
     let reply = https_send(http.ClientRequest.head(https_url(file)?))?
-    https_check(reply, 200)?
+    https_check(reply, 200, keyed)?
     let size = std.num.parse_u64(reply.headers.get("Content-Length") ?? "") catch { _ => fail .BadReply("no stated size") }
     shunt.Described { size, version: https_etag(reply) }
 }
 
-priv fn https_fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched needs { http.Client } fails { shunt.Failure } {
+priv fn https_fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>, keyed: bool) -> shunt.Fetched needs { http.Client } fails { shunt.Failure } {
     // The default total limit would stop a large download that is still moving.
     let request = http.ClientRequest.get(https_url(file)?).with_timeout(http.ClientTimeout { total_ms: 0 })
     if known.version is .Some(version) { https_header(mut request, "If-Match", version)? }
@@ -61,7 +64,7 @@ priv fn https_fetch(file: shunt.Place, known: shunt.Described, range: Option<shu
     // The client holds error replies to this limit too, so a short range must not shrink it.
     request.max_response_bytes = std.num.max(len, 65_536)
     let reply = https_send(move request)?
-    https_check(reply, status)?
+    https_check(reply, status, keyed)?
     if content_range is .Some(want) && reply.headers.get("Content-Range") != .Some(want.clone()) {
         fail .BadReply("Content-Range is not $want")
     }
@@ -111,7 +114,8 @@ priv fn https_failure(error: http.ClientError) -> shunt.Failure {
     }
 }
 
-priv fn https_check(reply: http.ClientResponse, status: u16) fails { shunt.Failure } {
+priv fn https_check(reply: http.ClientResponse, status: u16, keyed: bool) fails { shunt.Failure } {
+    if keyed { s3_refusal(reply)? }
     if reply.status == 401 { fail .Refused("status 401, no valid token") }
     if reply.status == 404 { fail .Missing }
     if reply.status == 403 { fail .Forbidden }

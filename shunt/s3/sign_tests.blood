@@ -75,3 +75,12 @@ test "keys that cannot be sent are not shown" {
         }
     }
 }
+
+test "a request is signed with the time it is sent at" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Test } {
+        let .Ok(first) = sent(example(), "https://h.test/x") else { assert false }
+        std.sys.Clock.Test.advance(std.time.seconds(86_400))
+        let .Ok(later) = sent(example(), "https://h.test/x") else { assert false }
+        assert first.headers.get("x-amz-date") != later.headers.get("x-amz-date")
+    }
+}
