@@ -111,7 +111,6 @@ priv struct Asked {
     len: u64
 }
 
-/// The parts of the file `f` that were asked for.
 priv fn parts_asked(server: Shared<Mutex<Server>>) -> Vec<Asked> {
     fetches(server).map { line =>
         let rest = line[2..].clone()
@@ -156,7 +155,7 @@ test "reading a file from start to end takes a few growing requests" {
             assert asked.len() <= 15
             let next: u64 = 0
             for a in asked {
-                assert a.from == next && a.len <= 4_194_304
+                assert a.from == next && a.len <= AHEAD
                 next += a.len
             }
             assert next == text.len()
@@ -203,7 +202,6 @@ test "a read somewhere else, or one that failed, starts again without extra byte
         let _ = read_on_to(server, fd, 0, 4 * PIECE, PIECE)?
         Shared.with_mutex(server) { mut s => s.fetches = [] }
         assert part(fd, 1_500_000, 100)? == text[1_500_000..1_500_100]
-        // Another open file counts on its own.
         assert part(other, 8 * PIECE, 1)? == text[8 * PIECE..8 * PIECE + 1]
         assert fetches(server) == ["f 1441792+65536", "f 524288+65536"]
         // One byte in order allows no whole piece, and jumping back and forth allows nothing.
@@ -223,7 +221,6 @@ test "a read somewhere else, or one that failed, starts again without extra byte
         break_with(server, .Some(.Unreachable("gone")))
         assert kind_of(try std.sys.Fs.read_at(fd, 24 * PIECE, PIECE, mut into)) is .Some(_)
         break_with(server, .None)
-        // What failed was not read, so it does not count for the read after it.
         let _ = part(fd, 25 * PIECE, PIECE)?
         assert fetches(server) == ["f 1245184+65536", "f 1638400+65536"]
     }

@@ -111,9 +111,10 @@ priv fn read_range(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mute
     end - at
 }
 
-/// Appends the bytes from `pos` to `into`, from one kept piece or from one request for all the
-/// missing pieces up to the next kept one, and returns where it stopped. No lock is held while the
-/// source answers, so two first reads may both fetch the same pieces.
+/// Appends the bytes from `pos` to `into`, from one kept piece or from one request, and returns where
+/// it stopped. The request covers the missing pieces up to `end`, and `extra` bytes more, but stops at
+/// a kept piece. No lock is held while the source answers, so two first reads may both fetch the same
+/// pieces.
 priv fn copy_next(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, pos: u64, end: u64, extra: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let piece = piece_size(folder.fetch, opened.known)
     let size = opened.known.size
