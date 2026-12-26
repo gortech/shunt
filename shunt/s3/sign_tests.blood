@@ -1,0 +1,77 @@
+namespace shunt.s3
+
+/// The keys in Amazon's documentation.
+priv fn example() -> Login {
+    Login { id: "AKIAIOSFODNN7EXAMPLE", secret: std.Redacted.new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"), s3_region: "us-east-1" }
+}
+
+const TIME: str = "20130524T000000Z"
+
+priv fn signature(target: str, more: Vec<(str, str)>) -> str {
+    let headers: Vec<(str, str)> = [("host", "examplebucket.s3.amazonaws.com"), ("x-amz-content-sha256", NO_BODY.clone()), ("x-amz-date", TIME.clone())]
+    headers.append_cloned(more)
+    authorization(example(), "GET", target, headers, TIME)
+}
+
+test "signatures are those of Amazon's published examples" {
+    let start = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date"
+    assert signature("/?lifecycle=", []) == "$start, Signature=fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
+    let listing = "$start, Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+    assert signature("/?max-keys=2&prefix=J", []) == listing
+    assert signature("/?prefix=J&max-keys=2", []) == listing
+    // Computed with a separate program that gives the two published signatures as well.
+    assert signature("/?lifecycle=", [("x-amz-security-token", "tok/en+1==")]) == "$start;x-amz-security-token, Signature=36429ac3089c11876c1c973f8cb58baaaf18b806a4a175d4696d2f36deab16dd"
+}
+
+/// The request for `url` as it is sent with `login`, or the failure.
+priv fn sent(login: Login, url: str) -> Result<http.ClientRequest, str> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
+    http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200 }))
+    http.ClientStubCtrl.clear_requests()
+    match try { provide { Signed(login) } { http.Client.execute(http.ClientRequest.get(url))? } } {
+        .Ok(_) => .Ok(http.ClientStubCtrl.requests()[0].clone()),
+        .Err(e) => {
+            assert http.ClientStubCtrl.request_count() == 0
+            .Err(e.describe())
+        },
+    }
+}
+
+test "the host and the path are signed as they are sent" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
+        for (url, host, path) in [
+            ("https://h.test/a%20b%23%25%2B%C3%A9", "h.test", "/a%20b%23%25%2B%C3%A9"),
+            ("https://H.test:443/x", "h.test", "/x"),
+            ("http://h.test:80/x", "h.test", "/x"),
+            ("http://127.0.0.1:9000/x?b=1&a=2", "127.0.0.1:9000", "/x?a=2&b=1"),
+        ] {
+            let .Ok(request) = sent(example(), url) else { assert false }
+            assert request.url == url
+            let time = request.headers.get("x-amz-date") ?? ""
+            let headers = [("host", host.clone()), ("x-amz-content-sha256", NO_BODY.clone()), ("x-amz-date", time.clone())]
+            assert request.headers.get("Authorization") == .Some(authorization(example(), "GET", path, headers, time))
+            assert request.headers.get("x-amz-content-sha256") == .Some(NO_BODY.clone())
+            assert request.headers.get("x-amz-security-token") == .None
+        }
+    }
+}
+
+test "temporary keys send their session token, and the token is signed" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
+        let login = Login { session_token: .Some(std.Redacted.new("tok")), ..example() }
+        let .Ok(request) = sent(login, "https://h.test/x") else { assert false }
+        assert request.headers.get("x-amz-security-token") == .Some("tok")
+        assert (request.headers.get("Authorization") ?? "").contains(";x-amz-security-token,")
+    }
+}
+
+test "keys that cannot be sent are not shown" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
+        for login in [
+            Login { id: "hid\nden", ..example() },
+            Login { session_token: .Some(std.Redacted.new("hid\nden")), ..example() },
+        ] {
+            let .Err(why) = sent(login, "https://h.test/x") else { assert false }
+            assert why.contains("header") && !why.contains("hid") && !why.contains("den")
+        }
+    }
+}
