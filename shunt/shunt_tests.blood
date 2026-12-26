@@ -7,6 +7,8 @@ pub struct Server {
     /// Answers "forbidden" when it is asked about a file that is missing.
     hides_missing: bool = false
     missing_bytes: u64 = 0
+    /// Fails every request for bytes that starts here or later.
+    fails_from: Option<u64> = .None
     ignores_range: bool = false
     fetched_version: Option<str> = .None
     fetches: Vec<str> = []
@@ -36,6 +38,7 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
                 .Some(r) if !s.ignores_range => (r.from, r.len),
                 _ => (0, bytes.len()),
             }
+            if s.fails_from is .Some(at) && from >= at { fail .Unreachable("gone") }
             s.fetches.push(if range is .None { file.name.clone() } else { "${file.name} $from+$len" })
             Fetched { bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.version) }
         }

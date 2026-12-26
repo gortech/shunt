@@ -44,7 +44,85 @@ test "a read over several pieces gives the bytes in order" {
         defer std.sys.Fs.close_quiet(move fd)
         assert part(fd, 65_535, 65_538)? == text[65_535..131_073]
         assert std.sys.Fs.read_text("/data/f")? == text
-        assert fetches(server).len() == 4
+        assert fetches(server) == ["f 0+196608", "f 196608+3392"]
+    }
+}
+
+test "one read asks once for every stretch that is missing" {
+    let text = pattern(300_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        for keep in [Keep.Memory, .Folder("/kept")] {
+            Shared.with_mutex(server) { mut s => s.fetches = [] }
+            let log = Log.new()
+            defer Shared.release_mutex<Log>(move log)
+            let folders = Folders.new([Folder { keep: keep.clone(), ..in_pieces() }])?
+            provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
+                let fd = std.sys.Fs.open("/data/f", .Read)?
+                defer std.sys.Fs.close_quiet(move fd)
+                assert part(fd, 140_000, 1)? == text[140_000..140_001]
+                assert part(fd, 10, 299_000)? == text[10..299_010]
+                assert fetches(server) == ["f 131072+65536", "f 0+131072", "f 196608+103392"]
+                assert std.sys.Fs.read_text("/data/f")? == text
+                assert fetches(server).len() == 3
+            }
+        }
+    }
+}
+
+test "a whole file in pieces is one request, whatever its size" {
+    let text = "0123456789abcdef".repeat(655_360)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert std.sys.Fs.read_text("/data/f")? == text
+        assert fetches(server) == ["f 0+10485760"]
+    }
+}
+
+test "when one stretch fails the read gives nothing, and the others are not asked for again" {
+    let text = pattern(200_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert part(fd, 65_536, 1)? == text[65_536..65_537]
+        let into = std.bytes.Bytes.from_vec(std.bytes.of_str("before"))
+        Shared.with_mutex(server) { mut s => s.fails_from = .Some(131_072) }
+        assert kind_of(try std.sys.Fs.read_at(fd, 0, 200_000, mut into)) is .Some(_)
+        assert into.view_of() == std.bytes.of_str("before").view_of()
+        Shared.with_mutex(server) { mut s => s.fails_from = .None }
+        assert part(fd, 0, 200_000)? == text
+        assert fetches(server) == ["f 65536+65536", "f 0+65536", "f 131072+68928"]
+    }
+}
+
+test "nothing of a wrong reply for several pieces is kept" {
+    let text = pattern(200_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let into = std.bytes.Bytes.new()
+        Shared.with_mutex(server) { mut s => s.missing_bytes = 1 }
+        assert kind_of(try std.sys.Fs.read_at(fd, 0, 200_000, mut into)) is .Some(_)
+        Shared.with_mutex(server) { mut s => { s.missing_bytes = 0; s.fetched_version = .Some("v2") } }
+        assert kind_of(try std.sys.Fs.read_at(fd, 0, 200_000, mut into)) is .Some(_)
+        Shared.with_mutex(server) { mut s => { s.fetched_version = .None; s.fetches = [] } }
+        assert part(fd, 0, 200_000)? == text
+        assert fetches(server) == ["f 0+200000"]
     }
 }
 

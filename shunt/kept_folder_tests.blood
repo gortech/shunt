@@ -123,6 +123,18 @@ test "a damaged entry is fetched again" {
     }
 }
 
+test "damaged pieces are fetched again, all in one request" {
+    let text = pattern(200_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text.clone())
+        for entry in std.sys.Fs.list("/kept")? { std.sys.Fs.write("/kept/${entry.name}", [])? }
+        assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text)
+        assert fetches(server) == ["f 0+200000", "f 0+200000"]
+    }
+}
+
 test "a folder that cannot be written fails the read by name, and kept files still read" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
