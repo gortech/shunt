@@ -1,5 +1,5 @@
 Package {
     name: "shunt"
     version: "0.1.0"
-    caps: [.Fs]
+    caps: [.Fs, .Scheduler]
 }

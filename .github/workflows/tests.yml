@@ -21,5 +21,6 @@ jobs:
       - uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
       - run: blood pkg fetch
       - run: blood check
+      - run: acceptance/outside.sh
       # The live tests read public buckets and fail when a connection times out. The others need MinIO.
       - run: blood test --skip-tag live --skip-tag minio

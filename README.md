@@ -54,6 +54,9 @@ grants: [
 see [Private S3 buckets](#private-s3-buckets). With your own source instead of `shunt.https`, you need only the first
 line and no grants.
 
+`shunt.fetch_all`, `shunt.https.HttpsWithToken` and `shunt.s3` come with the release after `v0.1.0`. From then on, use
+its tag in every shunt line, and `caps: [.Fs, .Scheduler]` for `shunt`.
+
 ## Folder options
 
 | Option | Default | Other choice |
@@ -133,7 +136,7 @@ provide { shunt.Source.End, shunt.s3.S3("private", login), shunt.Remote(folders,
 }
 ```
 
-It comes with the release after `v0.1.0`. It needs one more line in `deps`, with the tag of that release:
+It needs one more line in `deps`, with the same tag as the other shunt lines:
 
 ```blood
 Dep { name: "shunt.s3", source: .Git { url: "https://github.com/gortech/shunt", tag: "...", path: "shunt/s3" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
@@ -252,6 +255,7 @@ blood pkg fetch                    # once, to download the packages
 blood test --skip-tag live --skip-tag minio    # no internet needed
 blood test acceptance --tag live
 acceptance/minio.sh                            # private buckets, needs Docker
+acceptance/outside.sh                          # the last commit, as another project gets it
 ```
 
 This project does not accept outside contributions.

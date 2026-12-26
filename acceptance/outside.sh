@@ -1,0 +1,35 @@
+#!/bin/sh
+# Checks the last commit as another project gets it: from Git, and with only the permissions that the
+# packages declare. Checking them in this workspace does not show a permission that is missing.
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+rev=$(git -C "$repo" rev-parse HEAD)
+project=$(mktemp -d)
+trap 'rm -rf "$project"' EXIT
+
+web='[.Clock, .Fs, .Net, .Process, .Random, .Scheduler]'
+cat >"$project/package.blood" <<PACKAGE
+Package {
+    name: "read"
+    entry: "read.main"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "shunt", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt" }, caps: [.Fs, .Scheduler] }
+        Dep { name: "shunt.https", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/https" }, caps: $web }
+        Dep { name: "shunt.s3", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/s3" }, caps: $web }
+        Dep { name: "http", source: .Blood, caps: $web }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
+PACKAGE
+cp "$repo/examples/read/main.blood" "$project/"
+
+cd "$project"
+export BLOOD_PKG_ALLOW_LOCAL=1
+blood pkg lock
+blood check
