@@ -97,12 +97,23 @@ test "a token is shared, and renewed shortly before its end" {
         // While renewing fails, the old token still works until its end.
         http.ClientStubCtrl.set_default_reply(.Some(stub(503, "")))
         std.sys.Clock.TestControl.advance(std.time.seconds(3599))
-        assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 3
+        assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 5
         std.sys.Clock.TestControl.advance(std.time.seconds(1))
-        assert (try token(user, held)) is .Err(.BadReply(_)) && http.ClientStubCtrl.request_count() == 3
+        assert (try token(user, held)) is .Err(.BadReply(_)) && http.ClientStubCtrl.request_count() == 5
         http.ClientStubCtrl.set_default_reply(.Some(new_token("t3")))
         std.sys.Clock.TestControl.advance(std.time.seconds(9))
         assert token(user, held)? == "t3"
+    }
+}
+
+test "a sign-in is tried again when the service is busy, but not when it refuses the login" {
+    let replies: Vec<(http.StubReply, u64)> = [
+        (stub(503, ""), 3), (.Err { kind: .Transport { detail: "cut" } }, 3), (stub(400, "{\"error\":\"invalid_grant\"}"), 1), (stub(403, ""), 1),
+    ]
+    for (reply, requests) in replies {
+        provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply.clone()) }), std.sys.Clock.Test, ScriptedMachine(500, "", "") } {
+            assert (try first_token(login(key_file()))).is_err() && http.ClientStubCtrl.request_count() == requests
+        }
     }
 }
 
@@ -187,16 +198,17 @@ test "a login file that cannot be used is refused, and nothing in it is shown" {
 
 test "messages of Google are shown without the login" {
     let user = login(user_file())
-    assert shown("reader@p.iam.gserviceaccount.com does not have access, key se/cret, token t1\nmore", .Some(user), "t1") == "... does not have access, key ..., token ..."
+    assert shown("reader@p.iam.gserviceaccount.com does not have access, key se/cret, 1//re=fresh&, token t1\nmore", .Some(user), "t1") == "... does not have access, key ..., ..., token ..."
     assert shown("key-7 of <me@h.test>", .Some(login(key_file())), "") == "... of ..."
     let long = ""
     for _ in 0..200 { long.push("\u{e9}\u{20ac}") }
     assert shown(long, .None, "").len() == 300
 }
 
-test "a computer outside Google is told so" {
+test "a Google machine is asked, and any other computer is told that it is none" {
     provide { std.sys.Host, LiveMachine } {
-        let why = (try ask_machine()).err()
-        assert why is .Some(.Unreachable(text)) && text.contains("no Google machine answered") || why == .Some(.Refused("no Google machine answered"))
+        let got = try ask_machine()
+        // "not allowed" would be our own connection, which refuses to ask.
+        assert got is .Ok(_) || got is .Err(.Unreachable(text)) && text.contains("no Google machine answered") && !text.contains("not allowed") || got == .Err(.Refused("no Google machine answered"))
     }
 }

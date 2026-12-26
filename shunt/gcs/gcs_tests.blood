@@ -260,14 +260,24 @@ test "each source sends only its own token, and no other server gets it" {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([
-        shunt.Folder { path: "/mine", source: "mine", address: "gs://b" },
-        shunt.Folder { path: "/open", source: "open", address: "gs://b" },
+        shunt.Folder { path: "/mine", source: "mine", address: "gs://b", listing: true },
+        shunt.Folder { path: "/open", source: "open", address: "gs://b", listing: true },
         shunt.Folder { path: "/site", source: "site", address: "https://site.test" },
     ])?
     provide { NoNetwork, std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), http.Client.Redirects(http.RedirectConfig {}), shunt.Source.End, Gcs("mine", Access { login: .Some(.Token(std.Redacted.new("mine"))) }), Gcs("open", Access {}), shunt.https.Https("site"), shunt.Remote(folders, log) } {
         for (path, want) in [("/mine", "Bearer mine"), ("/open", "none"), ("/site", "none")] {
             answer(details(5, "7"))
             let _ = try std.sys.Fs.exists("$path/f")
+            assert http.ClientStubCtrl.request_count() == 1
+            for request in http.ClientStubCtrl.requests() { assert (request.headers.get("Authorization") ?? "none") == want }
+        }
+        for (path, want) in [("/mine", "Bearer mine"), ("/open", "none")] {
+            serve(details(5, "7"), whole("hello", "7"), "7")
+            assert std.sys.Fs.read_text("$path/f")? == "hello"
+            assert http.ClientStubCtrl.request_count() == 2
+            for request in http.ClientStubCtrl.requests() { assert (request.headers.get("Authorization") ?? "none") == want }
+            answer(reply(200, [], "{}"))
+            let _ = try std.sys.Fs.list(path)
             assert http.ClientStubCtrl.request_count() == 1
             for request in http.ClientStubCtrl.requests() { assert (request.headers.get("Authorization") ?? "none") == want }
         }

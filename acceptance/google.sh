@@ -38,7 +38,19 @@ clean() {
     rm -rf "$work"
 }
 trap clean EXIT
-trap 'exit 1' INT TERM
+trap 'exit 1' HUP INT TERM
+
+# Something new at Google is not known everywhere at once.
+wait_until() {
+    echo "Waiting until $1"
+    shift
+    tries=0
+    until "$@" >/dev/null 2>"$work/why"; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 60 ] || { echo "Gave up after 10 minutes:" >&2; cat "$work/why" >&2; exit 1; }
+        sleep 10
+    done
+}
 
 cloud services enable storage.googleapis.com iam.googleapis.com compute.googleapis.com
 
@@ -53,20 +65,14 @@ cloud storage buckets update "gs://$name-files" --versioning
 later "cloud iam service-accounts delete $account" "account $account"
 cloud iam service-accounts create "$name"
 # The account may write as well, so that only its token can be what forbids that.
-cloud storage buckets add-iam-policy-binding "gs://$name-files" \
-    --member="serviceAccount:$account" --role=roles/storage.objectAdmin >/dev/null
-cloud iam service-accounts keys create "$work/key.json" --iam-account="$account"
+wait_until "the bucket knows the account" cloud storage buckets add-iam-policy-binding "gs://$name-files" \
+    --member="serviceAccount:$account" --role=roles/storage.objectAdmin
+wait_until "the account can get a key" cloud iam service-accounts keys create "$work/key.json" --iam-account="$account"
 
 # A gcloud of its own, so that yours stays signed in as you.
 as_account() { CLOUDSDK_CONFIG="$work/gcloud" gcloud --quiet "$@"; }
 as_account auth activate-service-account --key-file="$work/key.json"
-echo "Waiting until the account may read"
-tries=0
-until as_account storage cat "gs://$name-files/readers.txt" >/dev/null 2>&1; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 60 ] || { echo "The account still may not read after 10 minutes" >&2; exit 1; }
-    sleep 10
-done
+wait_until "the account may read" as_account storage cat "gs://$name-files/readers.txt"
 
 cd "$repo"
 SHUNT_GOOGLE_FILES="$name-files" SHUNT_GOOGLE_CLOSED="$name-closed" \
@@ -118,13 +124,7 @@ cloud compute instances create "$name" --zone="$zone" --machine-type=e2-micro \
     --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
     --service-account="$account" --scopes=https://www.googleapis.com/auth/devstorage.read_only \
     --metadata=block-project-ssh-keys=TRUE
-echo "Waiting until the machine answers"
-tries=0
-until cloud compute scp --zone="$zone" --ssh-key-file="$work/ssh" "$work/machine/read" "$name:read" 2>/dev/null; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 30 ] || { echo "The machine did not answer" >&2; exit 1; }
-    sleep 10
-done
+wait_until "the machine answers" cloud compute scp --zone="$zone" --ssh-key-file="$work/ssh" "$work/machine/read" "$name:read"
 said=$(cloud compute ssh "$name" --zone="$zone" --ssh-key-file="$work/ssh" --command=./read)
 [ "$said" = "for readers" ] || { echo "On the machine: $said" >&2; exit 1; }
 echo "Every login works"

@@ -71,9 +71,15 @@ priv struct Token {
     expires_in: u32
 }
 
-priv fn sign_in(login: Login, now: i64) -> Token needs { http.Client, Machine } fails { shunt.Failure } {
+priv fn sign_in(login: Login, now: i64) -> Token needs { http.Client, std.sys.Clock, Machine } fails { shunt.Failure } {
     let (reply, who) = match login {
-        .File(contents) => (shunt.https.send(sign_in_request(read_login(contents.expose())?, now)?)?, "Google's sign-in service"),
+        .File(contents) => {
+            let request = sign_in_request(read_login(contents.expose())?, now)?
+            // The program's own `Retry` never repeats a POST. Asking for a token twice does no harm.
+            provide { http.Client.Retry(http.RetryConfig.backoff(http.BackoffOptions { retry_non_idempotent: true })) } {
+                (shunt.https.send(request)?, "Google's sign-in service")
+            }
+        },
         _ => (ask_machine()?, "the Google machine"),
     }
     let text = std.text.from_utf8_lossy(reply.body)
