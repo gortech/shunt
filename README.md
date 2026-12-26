@@ -321,10 +321,11 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 
 ```
 blood pkg fetch                    # once, to download the packages
-blood test --skip-tag live --skip-tag minio    # no internet needed
+blood test --skip-tag live --skip-tag minio --skip-tag google    # no internet needed
 blood test acceptance --tag live
-acceptance/minio.sh                            # S3 with keys, needs Docker
-acceptance/outside.sh                          # the last commit, as another project gets it
+acceptance/minio.sh                # S3 with keys, needs Docker
+acceptance/google.sh MY-PROJECT    # Google with every login, needs gcloud and costs a few cents
+acceptance/outside.sh              # the last commit, as another project gets it
 ```
 
 This project does not accept outside contributions.
