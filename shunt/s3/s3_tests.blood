@@ -1,7 +1,11 @@
 namespace shunt.s3
 
-priv fn at_service() -> Login {
-    Login { service: "https://s3.test", ..example() }
+priv fn at_service() -> Service {
+    with_keys(example())
+}
+
+priv fn with_keys(keys: Keys) -> Service {
+    Service { address: "https://s3.test", keys: .Some(keys.clone()) }
 }
 
 priv fn place(address: str, name: str) -> shunt.Place {
@@ -36,9 +40,9 @@ priv fn asked() -> Vec<str> needs { http.ClientStubCtrl } {
 }
 
 /// What the three questions to a source give when it answers like this, for the file or folder at `s3://b`.
-priv fn failures(login: Login, next: http.StubReply) -> Vec<shunt.Failure> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
+priv fn failures(service: Service, next: http.StubReply) -> Vec<shunt.Failure> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
     let out: Vec<shunt.Failure> = []
-    provide { shunt.Source.End, S3("s3", login) } {
+    provide { shunt.Source.End, S3("s3", service) } {
         answer(next.clone())
         if (try shunt.Source.describe(place("s3://b", "f"))) is .Err(why) { out.push(why.clone()) }
         assert http.ClientStubCtrl.request_count() == 1
@@ -63,7 +67,7 @@ test "an address names a bucket at the service, and a folder in it" {
             ("https://s3.test", "s3://b.c/my folder/100%", "https://s3.test/b.c/my%20folder/100%25/"),
             ("", "s3://b/csv", "https://s3.us-east-1.amazonaws.com/b/csv/"),
         ] {
-            provide { shunt.Source.End, S3("s3", Login { service: service.clone(), ..example() }) } {
+            provide { shunt.Source.End, S3("s3", Service { address: service.clone(), ..at_service() }) } {
                 answer(first_byte())
                 let known = shunt.Source.describe(place(address, "x/a#b %41+é"))?
                 assert known == shunt.Described { size: 9, version: .Some("\"v1\"") }
@@ -98,6 +102,16 @@ test "names in a listing are those in the folder" {
     }
 }
 
+test "without keys, requests are not signed" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Source.End, S3("s3", Service { address: "https://s3.test" }) } {
+        answer(first_byte())
+        assert shunt.Source.describe(place("s3://b", "f"))?.size == 9
+        assert asked() == ["GET https://s3.test/b/f"]
+        assert http.ClientStubCtrl.requests()[0].headers.get("Authorization") == .None
+        assert http.ClientStubCtrl.requests()[0].headers.get("x-amz-date") == .None
+    }
+}
+
 test "an empty file and a file without a version are described" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
         provide { shunt.Source.End, S3("s3", at_service()) } {
@@ -107,6 +121,8 @@ test "an empty file and a file without a version are described" {
                 answer(reply(200, [("Content-Length", "0"), ("ETag", "\"e\"")], ""))
                 assert shunt.Source.describe(place("s3://b", "f"))? == shunt.Described { size: 0, version: .Some("\"e\"") }
                 assert asked() == ["GET https://s3.test/b/f", "HEAD https://s3.test/b/f"]
+                answer(reply(404, [], ""))
+                assert (try shunt.Source.describe(place("s3://b", "f"))) is .Err(.Refused(_))
             }
             http.ClientStubCtrl.clear_routes()
             answer(reply(206, [("Content-Range", "bytes 0-0/9"), ("ETag", "W/\"v1\"")], "a"))
@@ -182,17 +198,17 @@ test "each source sends only its own keys" {
     let folders = shunt.Folders.new([
         shunt.Folder { path: "/mine", source: "mine", address: "s3://b", keep: .Folder("/kept"), listing: true },
         shunt.Folder { path: "/theirs", source: "theirs", address: "s3://b", keep: .Folder("/kept"), listing: true },
-        shunt.Folder { path: "/open", source: "open", address: "https://open.test", listing: true },
-        shunt.Folder { path: "/site", source: "site", address: "https://site.test", listing: true },
+        shunt.Folder { path: "/open", source: "open", address: "https://open.test" },
+        shunt.Folder { path: "/site", source: "site", address: "https://site.test" },
     ])?
-    let theirs = Login { id: "OTHER", service: "https://s4.test", session_token: .Some(std.Redacted.new("temporary")), ..example() }
+    let theirs = Service { address: "https://s4.test", keys: .Some(Keys { id: "OTHER", session_token: .Some(std.Redacted.new("temporary")), ..example() }) }
     provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Source.End, S3("mine", at_service()), shunt.https.Https("open"), S3("theirs", theirs), shunt.https.HttpsWithToken("site", std.Redacted.new("token")), shunt.Remote(folders, log) } {
         for (path, host, key) in [("/mine", "https://s3.test/", "Credential=AKIAIOSFODNN7EXAMPLE/"), ("/theirs", "https://s4.test/", "Credential=OTHER/"), ("/open", "https://open.test/", "none"), ("/site", "https://site.test/", "Bearer token")] {
             answer(reply(200, [("Content-Length", "9"), ("ETag", "\"v1\"")], "of $path  "[..9]))
             assert std.sys.Fs.read_text("$path/f")? == "of $path  "[..9]
             let _ = try std.sys.Fs.list(path)
             let sent = http.ClientStubCtrl.requests()
-            assert sent.len() >= 3
+            assert sent.len() >= if path == "/mine" || path == "/theirs" { 3 } else { 2 }
             for request in sent {
                 assert request.url.starts_with(host)
                 assert (request.headers.get("Authorization") ?? "none").contains(key)
@@ -206,12 +222,12 @@ test "each source sends only its own keys" {
 }
 
 /// One check of `/data/f`, a listing of `/data` and the cause, with a new program every time.
-priv fn run(folder: shunt.Folder, login: Login, move next: http.StubReply) -> (str, str, str) needs { std.sys.Fs, http.Client, http.ClientStubCtrl, std.sys.Clock } {
+priv fn run(folder: shunt.Folder, service: Service, move next: http.StubReply) -> (str, str, str) needs { std.sys.Fs, http.Client, http.ClientStubCtrl, std.sys.Clock } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return (why, "", "") }
     answer(move next)
-    provide { shunt.Source.End, S3("s3", login), shunt.Remote(folders, log) } {
+    provide { shunt.Source.End, S3("s3", service), shunt.Remote(folders, log) } {
         let there = match try std.sys.Fs.exists("/data/f") { .Ok(yes) => "$yes", .Err(e) => "${e.kind}" }
         let why = Shared.with_mutex(log) { mut l => "${l.last}" }
         let walked = match try std.fs_ops.walk_dir("/data") { .Ok(all) => "${all.len()}", .Err(e) => "${e.kind}" }
@@ -220,7 +236,7 @@ priv fn run(folder: shunt.Folder, login: Login, move next: http.StubReply) -> (s
 }
 
 test "a refused key is never remembered, and never shown" {
-    let wrong = Login { secret: std.Redacted.new("wrong-secret"), session_token: .Some(std.Redacted.new("old-token")), ..at_service() }
+    let wrong = with_keys(Keys { secret: std.Redacted.new("wrong-secret"), session_token: .Some(std.Redacted.new("old-token")), ..example() })
     let base = shunt.Folder { path: "/data", source: "s3", address: "s3://b", forbidden_is_missing: true, listing: true }
     for data in [shunt.Data.Kept, .Recording("/data.lock")] {
         for (next, reason) in [(refusal(403, "SignatureDoesNotMatch"), "SignatureDoesNotMatch"), (refusal(404, "NoSuchBucket"), "NoSuchBucket"), (reply(403, [], ""), "no reason given")] {
@@ -243,11 +259,11 @@ test "a refused key is never remembered, and never shown" {
 }
 
 test "recorded files hold no key, and a locked run needs none" {
-    let login = Login { session_token: .Some(std.Redacted.new("temporary")), ..at_service() }
+    let service = with_keys(Keys { session_token: .Some(std.Redacted.new("temporary")), ..example() })
     let recording = shunt.Folder { path: "/data", source: "s3", address: "s3://b", keep: .Folder("/kept"), data: .Recording("/data.lock"), listing: true }
     let locked = shunt.Folder { data: .Locked("/data.lock"), ..recording.clone() }
     provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
-        for (folder, used, online) in [(recording, login, true), (locked, Login { id: "", secret: std.Redacted.new(""), ..at_service() }, false)] {
+        for (folder, used, online) in [(recording, service, true), (locked, Service {}, false)] {
             let log = shunt.Log.new()
             defer Shared.release_mutex<shunt.Log>(move log)
             let folders = shunt.Folders.new([folder.clone()])?

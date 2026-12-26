@@ -50,12 +50,18 @@ grants: [
 ]
 ```
 
-`shunt` is the core. `shunt.https` reads web addresses and public S3 buckets. For private buckets, add `shunt.s3`:
-see [Private S3 buckets](#private-s3-buckets). With your own source instead of `shunt.https`, you need only the first
-line and no grants.
+This page describes the version after `v0.1.0`. Its packages are:
 
-`shunt.fetch_all`, `shunt.https.HttpsWithToken` and `shunt.s3` come with the release after `v0.1.0`. From then on, use
-its tag in every shunt line, and `caps: [.Fs, .Scheduler]` for `shunt`.
+| Package | What it is for | Needed |
+|---|---|---|
+| `shunt` | Folders, local copies and lockfiles | always |
+| `shunt.https` | Websites, with or without an access token | for websites |
+| `shunt.s3` | S3 buckets, with or without keys: see [S3 buckets](#s3-buckets) | for buckets |
+| `shunt.over_http` | What `shunt.https` and `shunt.s3` share | with either of them |
+
+Every package is one line in `deps`. For `shunt.s3` and `shunt.over_http`, copy the line of `shunt.https` and change the
+name and the path, which is `shunt/s3` or `shunt/over_http`. `shunt` itself then needs `caps: [.Fs, .Scheduler]`. With
+your own source, you need only `shunt` and no grants.
 
 ## Folder options
 
@@ -79,14 +85,13 @@ its tag in every shunt line, and `caps: [.Fs, .Scheduler]` for `shunt`.
 With `listing: true`, code that lists or walks folders works on remote ones, unchanged:
 
 ```blood
-// shunt.Folder { path: "/data", source: "web", address: "https://noaa-ghcn-pds.s3.amazonaws.com", listing: true }
+// shunt.Folder { path: "/data", source: "noaa", address: "s3://noaa-ghcn-pds", listing: true }
 for entry in std.fs_ops.walk_dir("/data/csv/by_year")? {
     if entry.path.ends_with(".csv") { std.sys.Stdio.write_out("${entry.path}\n")? }
 }
 ```
 
-- `shunt.https` lists public S3 and Google Cloud Storage buckets, and folders in them. Other websites cannot be listed,
-  so do not use the option there.
+- `shunt.s3` can list buckets and the folders in them. Websites cannot be listed, so do not use the option there.
 - A missing file costs two requests instead of one, because it could be a folder.
 - A listing is complete or it fails. It also fails when a local folder could not hold a name, such as a file and a
   folder with the same name. `log.last` says which one.
@@ -119,27 +124,33 @@ With `fetch: .Pieces`, code that reads a large file from start to end gets more 
 never more in advance than it has already read. On a slow connection, a single read can therefore take longer. Code that
 jumps around a file gets 64 KiB at a time.
 
-## Private S3 buckets
+## S3 buckets
 
-`shunt.s3` reads private buckets on Amazon S3 and on services that work like it, such as Scaleway or MinIO:
+`shunt.s3` reads buckets on Amazon S3 and on services that work like it, such as Scaleway or MinIO. A bucket that is open
+to everyone needs no keys:
 
 ```blood
-let login = shunt.s3.Login {
-    id: std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
-    secret: std.Redacted.new(std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "")
-    s3_region: "fr-par"
-    service: "https://s3.fr-par.scw.cloud"    // leave it out for Amazon
-}
-// shunt.Folder { path: "/data", source: "private", address: "s3://my-bucket/reports", listing: true }
-provide { shunt.Source.End, shunt.s3.S3("private", login), shunt.Remote(folders, log) } {
-    let line = first_line("/data/2026.csv")?
+// shunt.Folder { path: "/data", source: "noaa", address: "s3://noaa-ghcn-pds", listing: true }
+provide { shunt.Source.End, shunt.s3.S3("noaa", shunt.s3.Service {}), shunt.Remote(folders, log) } {
+    let line = first_line("/data/ghcnd-countries.txt")?
 }
 ```
 
-It needs one more line in `deps`, with the same tag as the other shunt lines:
+For a private bucket, give the keys. For a service other than Amazon, also give its address:
 
 ```blood
-Dep { name: "shunt.s3", source: .Git { url: "https://github.com/gortech/shunt", tag: "...", path: "shunt/s3" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+// shunt.Folder { path: "/data", source: "private", address: "s3://my-bucket/reports", listing: true }
+let scaleway = shunt.s3.Service {
+    address: "https://s3.fr-par.scw.cloud"
+    s3_region: "fr-par"
+    keys: .Some(shunt.s3.Keys {
+        id: std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
+        secret: std.Redacted.new(std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "")
+    })
+}
+provide { shunt.Source.End, shunt.s3.S3("private", scaleway), shunt.Remote(folders, log) } {
+    let line = first_line("/data/2026.csv")?
+}
 ```
 
 - The keys are used only for the folders of their own source. For two accounts, add two sources with different names.
@@ -147,7 +158,8 @@ Dep { name: "shunt.s3", source: .Git { url: "https://github.com/gortech/shunt", 
   does not renew them.
 - When the service refuses a key, `log.last` gives its reason, such as `SignatureDoesNotMatch`. This is never taken for
   a missing file. An unknown bucket is refused as well, because that can mean that the region is wrong.
-- If the key may not list the bucket, a missing file is "forbidden". Use `forbidden_is_missing` then.
+- If the bucket may not be listed, a missing file is "forbidden". Use `forbidden_is_missing` then.
+- Public Google Cloud Storage buckets work too, with `address: "https://storage.googleapis.com"`.
 - Local copies are not encrypted, and reading them needs no key. After changing the account or the service, use another
   source name or another local folder. Otherwise the files that were saved before are used.
 - S3 needs no redirects. If other folders do, install `shunt.Source.End` and `shunt.s3.S3` in an outer `provide`, and
@@ -226,8 +238,8 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 - Pass requests for other source names on to `shunt.Source`, in `list` too. Otherwise the sources below yours cannot
   list.
 - Answer `Refused` when a key is wrong, and `Forbidden` only when a good key may not read the file.
-- If your storage answers like S3 but signs requests in another way, use `describe_in_bucket`, `fetch_in_bucket` and
-  `list_in_bucket` from `shunt.https`, as [shunt/s3/s3.blood](shunt/s3/s3.blood) does.
+- If the source works over HTTP, use `shunt.over_http`. It sends the requests and checks that a reply holds exactly the
+  bytes that were asked for. [shunt/https/https.blood](shunt/https/https.blood) is a short example.
 - If the source itself uses `std.sys.Fs`, install it in a `provide` outside the one with `shunt.Remote`.
 - Name a package `shunt_sftp`, not `shunt.sftp`: Blood reserves `shunt.` for this project.
 
@@ -254,7 +266,7 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 blood pkg fetch                    # once, to download the packages
 blood test --skip-tag live --skip-tag minio    # no internet needed
 blood test acceptance --tag live
-acceptance/minio.sh                            # private buckets, needs Docker
+acceptance/minio.sh                            # S3 with keys, needs Docker
 acceptance/outside.sh                          # the last commit, as another project gets it
 ```
 

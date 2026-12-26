@@ -17,6 +17,7 @@ Package {
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "shunt", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt" }, caps: [.Fs, .Scheduler] }
+        Dep { name: "shunt.over_http", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/over_http" }, caps: $web }
         Dep { name: "shunt.https", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/https" }, caps: $web }
         Dep { name: "shunt.s3", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/s3" }, caps: $web }
         Dep { name: "http", source: .Blood, caps: $web }

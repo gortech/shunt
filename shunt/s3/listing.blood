@@ -1,0 +1,83 @@
+namespace shunt.s3
+
+/// Lists what is directly in a folder of the bucket at this web address. `start` is what all names in
+/// the folder begin with, such as `csv/`.
+priv fn s3_list(bucket: str, start: str, enough: Option<u64>) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
+    let query = "$bucket/?list-type=2&delimiter=%2F&encoding-type=url&prefix="
+    std.url.encode_component(mut query, start)
+    if enough is .Some(n) { query.push("&max-keys=$n") }
+    let entries: Vec<shunt.Entry> = []
+    // A bucket has no folders, only names that begin alike. The bucket itself may be empty.
+    let there = start.is_empty()
+    let more = ""
+    while true {
+        let page = listing_page(ask_for_listing("$query$more")?)?
+        for name in page.names {
+            let .Ok(rest) = try std.text.strip_prefix(name, start) else { fail .BadReply("`$name` is not in the folder that was asked for") }
+            there = true
+            // The entry of the folder itself, which some tools make to keep an empty one.
+            if rest.is_empty() { continue }
+            entries.push(shunt.Entry { name: std.text.strip_suffix(rest, "/") ?? rest.clone(), is_folder: rest.ends_with("/") })
+        }
+        if enough is .Some(n) && entries.len() >= n { break }
+        let .Some(token) = page.next else { break }
+        let next = "&continuation-token="
+        std.url.encode_component(mut next, token)
+        if next == more { fail .BadReply("the listing goes on, but always at the same place") }
+        more = next
+    }
+    if !there { fail .Missing }
+    entries
+}
+
+priv fn ask_for_listing(url: str) -> str needs { http.Client } fails { shunt.Failure } {
+    let reply = shunt.over_http.send(http.ClientRequest.get(url))?
+    s3_refusal(reply)?
+    // Any other refusal of the request itself comes from a server that is not a bucket.
+    if reply.status >= 400 && reply.status < 500 && reply.status != 429 { fail .CannotList("status ${reply.status}, not a bucket listing") }
+    shunt.over_http.check(reply, 200)?
+    std.text.from_utf8_lossy(reply.body)
+}
+
+priv struct Page {
+    /// Those of folders end in `/`.
+    names: Vec<str>
+    next: Option<str>
+}
+
+/// Reads one reply. The names in it are URL-encoded, so none of them holds XML of its own.
+priv fn listing_page(text: str) -> Page fails { shunt.Failure } {
+    if !text.contains("<ListBucketResult") || between(text, "EncodingType") != ["url"] { fail .CannotList("the reply is not a bucket listing") }
+    if !text.contains("</ListBucketResult>") { fail .BadReply("the listing is cut short") }
+    let goes_on = between(text, "IsTruncated")
+    if goes_on != ["true"] && goes_on != ["false"] { fail .BadReply("the listing does not say whether it is complete") }
+    let next: Option<str> = .None
+    if goes_on == ["true"] {
+        let token = between(text, "NextContinuationToken")
+        if token.is_empty() { fail .BadReply("the listing goes on, but does not say where") }
+        next = .Some(token[0].clone())
+    }
+    let names: Vec<str> = []
+    for (entry, tag) in [("Contents", "Key"), ("CommonPrefixes", "Prefix")] {
+        for part in between(text, entry) {
+            let name = between(part, tag)
+            if name.len() != 1 { fail .BadReply("the listing has an entry without a name") }
+            names.push(decoded(name[0])?)
+        }
+    }
+    Page { names, next }
+}
+
+priv fn between(text: str, tag: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = text.split("<$tag>")
+    for i in 1..parts.len() { out.push(parts[i].split("</$tag>")[0].clone()) }
+    out
+}
+
+/// S3 writes a space as `+`.
+priv fn decoded(name: str) -> str fails { shunt.Failure } {
+    let out = ""
+    std.enc.push_percent_decode_form(mut out, name) catch { _ => fail .BadReply("a name that is not text: $name") }
+    out
+}

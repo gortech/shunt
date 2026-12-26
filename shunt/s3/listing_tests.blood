@@ -1,0 +1,129 @@
+namespace shunt.s3
+
+/// A reply with these URL-encoded names, those of folders with a `/`, and the token of the next one.
+priv fn page(names: Vec<str>, next: str) -> http.StubReply {
+    let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>b</Name><Prefix>odd/</Prefix>"
+    body.push(if next.is_empty() { "<IsTruncated>false</IsTruncated>" } else { "<IsTruncated>true</IsTruncated><NextContinuationToken>$next</NextContinuationToken>" })
+    body.push("<EncodingType>url</EncodingType>")
+    for name in names {
+        // The entry of a folder itself ends in `/` too, but is a file to the server.
+        let is_folder = name.ends_with("/") && !name.starts_with("self:")
+        let key = std.text.strip_prefix(name, "self:") ?? name.clone()
+        body.push(if is_folder { "<CommonPrefixes><Prefix>$key</Prefix></CommonPrefixes>" } else { "<Contents><Key>$key</Key><ETag>&quot;1&quot;</ETag><Size>1</Size></Contents>" })
+    }
+    .Ok { status: 200, body: std.bytes.of_str("$body</ListBucketResult>") }
+}
+
+priv fn plain(status: u16, body: str) -> http.StubReply {
+    .Ok { status, body: std.bytes.of_str(body) }
+}
+
+/// Gives the replies in this order.
+priv layer InTurn(replies: Vec<http.StubReply>): http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let sent = http.ClientStubCtrl.request_count()
+        assert sent < replies.len()
+        http.ClientStubCtrl.set_default_reply(.Some(replies[sent].clone()))
+        http.Client.open(req)?
+    }
+    ..
+}
+
+/// The names in a folder as the replies give them, or the failure, and the requests that were sent.
+priv fn listed(replies: Vec<http.StubReply>, folder: shunt.Place, enough: Option<u64>) -> (str, Vec<str>) needs { std.sys.Clock } {
+    provide { http.Client.Stub(http.ClientStubConfig {}), InTurn(replies), shunt.Source.End, S3("s3", Service { address: "https://s3.test" }) } {
+        let got = try shunt.Source.list(folder, enough)
+        let sent = http.ClientStubCtrl.requests().map { request => request.url.clone() }
+        let text = match got {
+            .Ok(entries) => std.text.join(entries.map { entry => if entry.is_folder { "${entry.name}/" } else { entry.name.clone() } }, " "),
+            .Err(failure) => "$failure",
+        }
+        (text, sent)
+    }
+}
+
+const QUERY: str = "?list-type=2&delimiter=%2F&encoding-type=url&prefix="
+
+test "names come back as the bucket has them, without the folder they are in" {
+    provide { std.sys.Clock.Fixed } {
+        let odd = "a b+c&#%é"
+        let encoded = "a+b%2Bc%26%23%25%C3%A9"
+        let (got, sent) = listed([page(["in/$encoded/$encoded", "in/$encoded/$encoded/", "self:in/$encoded/"], "")], place("s3://b/in", odd), .None)
+        assert got == "$odd $odd/"
+        assert sent == ["https://s3.test/b/${QUERY}in%2Fa%20b%2Bc%26%23%25%C3%A9%2F"]
+    }
+}
+
+test "a long listing is asked for until its end" {
+    provide { std.sys.Clock.Fixed } {
+        let (got, sent) = listed([page(["a", "b/"], "t+/="), page(["c"], "t2"), page([], "t3"), page(["d"], "")], place("s3://b", ""), .None)
+        assert got == "a b/ c d"
+        assert sent.len() == 4
+        assert sent[1] == "https://s3.test/b/$QUERY&continuation-token=t%2B%2F%3D"
+        assert sent[2] == "https://s3.test/b/$QUERY&continuation-token=t2"
+    }
+}
+
+test "a listing that breaks off gives no names" {
+    provide { std.sys.Clock.Fixed } {
+        let whole = "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>c</Key></Contents></ListBucketResult>"
+        assert listed([plain(200, whole)], place("s3://b", ""), .None).0 == "c"
+        for (last, why) in [
+            (plain(503, ""), "BadReply"),
+            (plain(429, ""), "BadReply"),
+            (plain(301, ""), "Refused"),
+            (plain(403, "<Error><Code>AccessDenied</Code></Error>"), "Forbidden"),
+            (http.StubReply.Err { kind: .Transport { detail: "gone" } }, "Unreachable"),
+            (plain(200, whole[..whole.len() - 5]), "BadReply"),
+            (plain(200, std.text.replace(whole, "false", "true")), "BadReply"),
+            (plain(200, std.text.replace(whole, "false", "")), "BadReply"),
+            (plain(200, std.text.replace(whole, "<IsTruncated>false</IsTruncated>", "")), "BadReply"),
+            (plain(200, std.text.replace(whole, ">c<", ">%zz<")), "BadReply"),
+            (plain(200, std.text.replace(whole, ">c<", ">%ff<")), "BadReply"),
+            (plain(200, std.text.replace(whole, "<Key>c</Key>", "")), "without a name"),
+            (plain(200, std.text.replace(std.text.replace(whole, "Contents", "CommonPrefixes"), "Key", "Other")), "without a name"),
+            (page(["c"], "t"), "same place"),
+        ] {
+            assert listed([page(["a", "b"], "t"), last.clone()], place("s3://b", ""), .None).0.contains(why)
+        }
+        assert listed([page(["in/a", "out/b"], "")], place("s3://b/in", ""), .None).0.contains("BadReply")
+    }
+}
+
+test "only a bucket can say that it has no such folder" {
+    provide { std.sys.Clock.Fixed } {
+        let folder = place("s3://b", "in")
+        assert listed([page([], "")], folder, .None).0.contains("Missing")
+        assert listed([page(["self:in/"], "")], folder, .None).0 == ""
+        assert listed([page([], "")], place("s3://b", ""), .None).0 == ""
+        assert listed([page([], "")], place("s3://b/in", ""), .None).0.contains("Missing")
+        for reply in [
+            plain(200, "<!doctype html><a href=\"in/\">in/</a>"),
+            plain(200, "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>in/a+b</Key></Contents></ListBucketResult>"),
+            plain(404, "<Error><Code>NoSuchKey</Code></Error>"), plain(405, ""), plain(412, ""),
+        ] {
+            assert listed([reply.clone()], folder, .None).0.contains("CannotList")
+        }
+    }
+}
+
+test "when one name is enough, one name is asked for" {
+    provide { std.sys.Clock.Fixed } {
+        let folder = place("s3://b", "in")
+        let (got, sent) = listed([page(["in/a"], "t")], folder, .Some(1))
+        assert got == "a"
+        assert sent == ["https://s3.test/b/${QUERY}in%2F&max-keys=1"]
+        let (later, asked) = listed([page([], "t"), page(["in/b/"], "")], folder, .Some(1))
+        assert later == "b/"
+        assert asked[1] == "https://s3.test/b/${QUERY}in%2F&max-keys=1&continuation-token=t"
+    }
+}
+
+test "a compressed listing is refused, and a folder of another source is asked for below" {
+    provide { std.sys.Clock.Fixed } {
+        assert listed([reply(200, [("Content-Encoding", "gzip")], "")], place("s3://b", ""), .None).0.contains("BadReply")
+        let (got, sent) = listed([page(["a"], "")], shunt.Place { source: "other", ..place("s3://b", "") }, .None)
+        assert got.contains("NoSource")
+        assert sent.is_empty()
+    }
+}

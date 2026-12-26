@@ -1,8 +1,8 @@
 namespace shunt.s3
 
 /// The keys in Amazon's documentation.
-priv fn example() -> Login {
-    Login { id: "AKIAIOSFODNN7EXAMPLE", secret: std.Redacted.new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"), s3_region: "us-east-1" }
+priv fn example() -> Keys {
+    Keys { id: "AKIAIOSFODNN7EXAMPLE", secret: std.Redacted.new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY") }
 }
 
 const TIME: str = "20130524T000000Z"
@@ -10,7 +10,7 @@ const TIME: str = "20130524T000000Z"
 priv fn signature(target: str, more: Vec<(str, str)>) -> str {
     let headers: Vec<(str, str)> = [("host", "examplebucket.s3.amazonaws.com"), ("x-amz-content-sha256", NO_BODY.clone()), ("x-amz-date", TIME.clone())]
     headers.append_cloned(more)
-    authorization(example(), "GET", target, headers, TIME)
+    authorization(example(), "us-east-1", "GET", target, headers, TIME)
 }
 
 test "signatures are those of Amazon's published examples" {
@@ -23,10 +23,10 @@ test "signatures are those of Amazon's published examples" {
     assert signature("/?lifecycle=", [("x-amz-security-token", "tok/en+1==")]) == "$start;x-amz-security-token, Signature=36429ac3089c11876c1c973f8cb58baaaf18b806a4a175d4696d2f36deab16dd"
 }
 
-priv fn sent(login: Login, url: str) -> Result<http.ClientRequest, str> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
+priv fn sent(keys: Keys, url: str) -> Result<http.ClientRequest, str> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
     http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200 }))
     http.ClientStubCtrl.clear_requests()
-    match try { provide { Signed(login) } { http.Client.execute(http.ClientRequest.get(url))? } } {
+    match try { provide { Signed(Service { keys: .Some(keys.clone()) }) } { http.Client.execute(http.ClientRequest.get(url))? } } {
         .Ok(_) => .Ok(http.ClientStubCtrl.requests()[0].clone()),
         .Err(e) => {
             assert http.ClientStubCtrl.request_count() == 0
@@ -47,7 +47,7 @@ test "the host and the path are signed as they are sent" {
             assert request.url == url
             let time = request.headers.get("x-amz-date") ?? ""
             let headers = [("host", host.clone()), ("x-amz-content-sha256", NO_BODY.clone()), ("x-amz-date", time.clone())]
-            assert request.headers.get("Authorization") == .Some(authorization(example(), "GET", path, headers, time))
+            assert request.headers.get("Authorization") == .Some(authorization(example(), "us-east-1", "GET", path, headers, time))
             assert request.headers.get("x-amz-content-sha256") == .Some(NO_BODY.clone())
             assert request.headers.get("x-amz-security-token") == .None
         }
@@ -56,8 +56,8 @@ test "the host and the path are signed as they are sent" {
 
 test "temporary keys send their session token, and the token is signed" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
-        let login = Login { session_token: .Some(std.Redacted.new("tok")), ..example() }
-        let .Ok(request) = sent(login, "https://h.test/x") else { assert false }
+        let keys = Keys { session_token: .Some(std.Redacted.new("tok")), ..example() }
+        let .Ok(request) = sent(keys, "https://h.test/x") else { assert false }
         assert request.headers.get("x-amz-security-token") == .Some("tok")
         assert (request.headers.get("Authorization") ?? "").contains(";x-amz-security-token,")
     }
@@ -65,11 +65,11 @@ test "temporary keys send their session token, and the token is signed" {
 
 test "keys that cannot be sent are not shown" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
-        for login in [
-            Login { id: "hid\nden", ..example() },
-            Login { session_token: .Some(std.Redacted.new("hid\nden")), ..example() },
+        for keys in [
+            Keys { id: "hid\nden", ..example() },
+            Keys { session_token: .Some(std.Redacted.new("hid\nden")), ..example() },
         ] {
-            let .Err(why) = sent(login, "https://h.test/x") else { assert false }
+            let .Err(why) = sent(keys, "https://h.test/x") else { assert false }
             assert why.contains("header") && !why.contains("hid") && !why.contains("den")
         }
     }

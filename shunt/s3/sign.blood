@@ -1,14 +1,19 @@
 namespace shunt.s3
 
-/// The keys to one account, and the service it is at.
-pub struct Login {
+/// An S3 service, and the keys to use there.
+pub struct Service {
+    /// Such as `https://s3.fr-par.scw.cloud`. Empty means Amazon.
+    pub address: str = ""
+    /// The region of the buckets, such as `eu-west-3` on Amazon or `fr-par` at Scaleway.
+    pub s3_region: str = "us-east-1"
+    /// Without keys, only buckets that are open to everyone can be read.
+    pub keys: Option<Keys> = .None
+}
+
+pub struct Keys {
     /// The access key ID.
     pub id: str
     pub secret: std.Redacted<str>
-    /// The region of the buckets, such as `eu-west-3` on Amazon or `fr-par` at Scaleway.
-    pub s3_region: str
-    /// The address of the service, such as `https://s3.fr-par.scw.cloud`. Empty means Amazon.
-    pub service: str = ""
     /// The session token that comes with temporary keys. shunt does not renew them.
     pub session_token: Option<std.Redacted<str>> = .None
 }
@@ -16,23 +21,24 @@ pub struct Login {
 /// The SHA-256 of no bytes: requests that read have no body.
 const NO_BODY: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-priv layer Signed(login: Login): http.Client needs { http.Client, std.sys.Clock } {
+priv layer Signed(service: Service): http.Client needs { http.Client, std.sys.Clock } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let .Some(keys) = service.keys else { return http.Client.open(req)? }
         let signed = req.clone()
-        sign(login, mut signed) catch { kind => fail .Request { method: req.method, url: req.url.clone(), kind } }
+        sign(keys, service.s3_region, mut signed) catch { kind => fail .Request { method: req.method, url: req.url.clone(), kind } }
         http.Client.open(signed)?
     }
     ..
 }
 
-priv fn sign(login: Login, mut request: http.ClientRequest) needs { std.sys.Clock } fails { http.RequestError } {
+priv fn sign(keys: Keys, s3_region: str, mut request: http.ClientRequest) needs { std.sys.Clock } fails { http.RequestError } {
     let url = http.parse_url(request.url) catch { _ => fail .InvalidUrl { detail: "not a web address" } }
     let time = std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y%m%dT%H%M%SZ")
     // The client sends the host like this, and it has to be signed as it is sent.
     let host = if url.port == http.default_port(url.scheme) { url.host.clone() } else { "${url.host}:${url.port}" }
     let headers: Vec<(str, str)> = [("host", host), ("x-amz-content-sha256", NO_BODY.clone()), ("x-amz-date", time.clone())]
-    if login.session_token is .Some(token) { headers.push(("x-amz-security-token", token.expose().to_owned())) }
-    let proof = authorization(login, http.method_name(request.method), url.target, headers, time)
+    if keys.session_token is .Some(token) { headers.push(("x-amz-security-token", token.expose().to_owned())) }
+    let proof = authorization(keys, s3_region, http.method_name(request.method), url.target, headers, time)
     try {
         for (name, value) in headers[1..] { request.headers.set(name, value)? }
         request.headers.set("Authorization", proof)?
@@ -41,7 +47,7 @@ priv fn sign(login: Login, mut request: http.ClientRequest) needs { std.sys.Cloc
 
 /// The `Authorization` header that proves the request, by AWS Signature Version 4. `headers` are the
 /// ones to sign, with names in lower case and in order. `time` looks like `20130524T000000Z`.
-priv fn authorization(login: Login, method: str, target: str, headers: [(str, str)], time: str) -> str {
+priv fn authorization(keys: Keys, s3_region: str, method: str, target: str, headers: [(str, str)], time: str) -> str {
     let (path, query) = match try target.split_once("?") {
         .Ok(parts) => (parts.before.clone(), parts.after.clone()),
         .Err(_) => (target.clone(), ""),
@@ -54,10 +60,10 @@ priv fn authorization(login: Login, method: str, target: str, headers: [(str, st
     request.push("\n$names\n$NO_BODY")
 
     let day = time[..8].clone()
-    let scope_of_key = "$day/${login.s3_region}/s3/aws4_request"
-    let key = std.crypto.hmac_sha256("AWS4${login.secret.expose()}", day)
-    for part in [login.s3_region.clone(), "s3", "aws4_request"] { key = std.crypto.hmac_sha256(key, part) }
+    let scope_of_key = "$day/$s3_region/s3/aws4_request"
+    let key = std.crypto.hmac_sha256("AWS4${keys.secret.expose()}", day)
+    for part in [s3_region.clone(), "s3", "aws4_request"] { key = std.crypto.hmac_sha256(key, part) }
     let text = "AWS4-HMAC-SHA256\n$time\n$scope_of_key\n${std.enc.hex_32(std.crypto.sha256(request))}"
     let signature = std.enc.hex_32(std.crypto.hmac_sha256(key, text))
-    "AWS4-HMAC-SHA256 Credential=${login.id}/$scope_of_key, SignedHeaders=$names, Signature=$signature"
+    "AWS4-HMAC-SHA256 Credential=${keys.id}/$scope_of_key, SignedHeaders=$names, Signature=$signature"
 }

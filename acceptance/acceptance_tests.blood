@@ -165,12 +165,12 @@ priv fn answers_in(root: str, listing: bool) -> Answers needs { std.sys.Fs } {
     Answers { contract: read_contract(root), queries: queries("$root/items.db"), folders: if listing { folder_contract(root) } else { [] } }
 }
 
-priv fn ask(folder: shunt.Folder, online: bool) -> Answers needs { std.sys.Fs, http.Client } {
+priv fn ask(folder: shunt.Folder, server: Option<str>) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [], folders: [] } }
-    if online {
-        return provide { shunt.Source.End, shunt.https.Https("web"), Disk("disk") } {
+    if server is .Some(address) {
+        return provide { shunt.Source.End, shunt.https.Https("web"), shunt.s3.S3("s3", shunt.s3.Service { address: address.clone() }), Disk("disk") } {
             provide { shunt.Remote(folders, log) } { answers_in("/data", folder.listing) }
         }
     }
@@ -219,7 +219,7 @@ test "unchanged code gets the same answers again without the server" {
                     provide { http.ClientFetch(local()) } {
                         for (folder, online) in [(recording, true), (locked, false), (kept.clone(), true), (kept, false), (refetched, true)] {
                             let before = Shared.with_mutex(site) { mut s => s.requests }
-                            let got = ask(folder, online)
+                            let got = ask(folder, if online { .Some("http://127.0.0.1:$port") } else { .None })
                             for i in 0..same.len() { assert got.contract[i] == same[i] }
                             assert got.queries == answers
                             assert (Shared.with_mutex(site) { mut s => s.requests } > before) == online
@@ -253,7 +253,7 @@ test "unchanged code finds the same files in a local folder and in every kind of
                 stop(port)
                 let _ = std.tasks.Task.join(move server)
             }
-            for (source, address) in [("web", "http://127.0.0.1:$port"), ("disk", dir.clone())] {
+            for (source, address) in [("s3", "s3://files"), ("disk", dir.clone())] {
                 for fetch in [shunt.Fetch.Whole, .Pieces] {
                     let name = "$source ${fetch == .Whole}"
                     let lockfile = tmp.join("$name.lock")?
@@ -263,7 +263,7 @@ test "unchanged code finds the same files in a local folder and in every kind of
                     let kept = shunt.Folder { keep: .Folder(tmp.join("kept $name")?), data: .Kept, ..newest.clone() }
                     provide { http.ClientFetch(local()) } {
                         for (folder, online) in [(newest, true), (recording, true), (locked, false), (kept.clone(), true), (kept, false)] {
-                            let got = ask(folder, online)
+                            let got = ask(folder, if online { .Some("http://127.0.0.1:$port") } else { .None })
                             for i in 0..same.folders.len() { assert got.folders[i] == same.folders[i] }
                             for i in 0..same.contract.len() { assert got.contract[i] == same.contract[i] }
                             assert got.queries == same.queries

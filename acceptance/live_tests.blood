@@ -24,18 +24,20 @@ test "a recording and its header match their published checksums in every combin
 
 @tag("live")
 @timeout(ms: 300_000)
-test "folders in public S3 and Google buckets can be listed" {
+test "buckets that are open to everyone need no keys" {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([
-        shunt.Folder { path: "/s3", source: "web", address: "https://noaa-ghcn-pds.s3.amazonaws.com", listing: true },
-        shunt.Folder { path: "/google", source: "web", address: "https://storage.googleapis.com/gcp-public-data-landsat/LC08", listing: true },
+        shunt.Folder { path: "/s3", source: "amazon", address: "s3://noaa-ghcn-pds", listing: true },
+        shunt.Folder { path: "/google", source: "google", address: "s3://gcp-public-data-landsat/LC08", listing: true },
     ])?
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
-        provide { shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+        let google = shunt.s3.Service { address: "https://storage.googleapis.com" }
+        provide { shunt.Source.End, shunt.s3.S3("amazon", shunt.s3.Service {}), shunt.s3.S3("google", google), shunt.Remote(folders, log) } {
             let years = std.sys.Fs.list("/s3/csv")?
             assert years.contains(std.sys.DirEntry { name: "by_station", kind: .Dir }) && years.contains(std.sys.DirEntry { name: "by_year", kind: .Dir })
             assert std.sys.Fs.list("/s3")?.contains(std.sys.DirEntry { name: "ghcnd-countries.txt", kind: .File })
+            assert std.sys.Fs.read_text("/s3/ghcnd-countries.txt")?.starts_with("AC ")
             assert std.sys.Fs.stat("/s3/csv/by_station/")?.kind is .Dir
             assert !std.sys.Fs.exists("/s3/no-such-folder")?
             assert std.sys.Fs.list("/google")?.contains(std.sys.DirEntry { name: "01", kind: .Dir })

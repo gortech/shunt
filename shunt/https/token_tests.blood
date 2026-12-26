@@ -8,8 +8,8 @@ test "only the source that has the token sends it" {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([
-        shunt.Folder { path: "/open", source: "open", address: "https://h.test", fetch: .Pieces, listing: true },
-        shunt.Folder { path: "/private", source: "private", address: "https://h.test", fetch: .Pieces, listing: true },
+        shunt.Folder { path: "/open", source: "open", address: "https://h.test", fetch: .Pieces },
+        shunt.Folder { path: "/private", source: "private", address: "https://h.test", fetch: .Pieces },
     ])?
     let config = http.ClientStubConfig {
         routes: [
@@ -21,9 +21,8 @@ test "only the source that has the token sends it" {
             http.ClientStubCtrl.clear_requests()
             assert std.sys.Fs.exists("$path/f")?
             let _ = try std.sys.Fs.read("$path/f")
-            let _ = try std.sys.Fs.list(path)
             let sent = authorizations()
-            assert sent.len() >= 4
+            assert sent.len() >= 3
             for one in sent { assert one == token }
         }
     }
@@ -55,28 +54,24 @@ test "a redirect to another host does not take the token along" {
 }
 
 test "a refused token is never a missing file" {
-    for (status, refused) in [(401u16, true), (403u16, false)] {
-        for forbidden_is_missing in [false, true] {
-            let log = shunt.Log.new()
-            defer Shared.release_mutex<shunt.Log>(move log)
-            let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "https://h.test", forbidden_is_missing, listing: true }])?
-            provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(plain(status, "")) }), shunt.Source.End, HttpsWithToken("web", std.Redacted.new("old")), shunt.Remote(folders, log) } {
-                match try std.sys.Fs.read("/data/f") {
-                    .Ok(_) => assert false,
-                    .Err(e) => if refused { assert e.kind is .Other { .. } } else { assert e.kind is .Denied },
-                }
-                let _ = try std.sys.Fs.list("/data")
-                let told = Shared.with_mutex(log) { mut l => "${l.last}" }
-                assert told.contains(if refused { "Refused" } else { "Forbidden" })
+    for (status, forbidden_is_missing) in [(401u16, false), (401u16, true), (403u16, false)] {
+        let log = shunt.Log.new()
+        defer Shared.release_mutex<shunt.Log>(move log)
+        let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "https://h.test", forbidden_is_missing }])?
+        provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(status, [], "")?) }), shunt.Source.End, HttpsWithToken("web", std.Redacted.new("old")), shunt.Remote(folders, log) } {
+            match try std.sys.Fs.read("/data/f") {
+                .Ok(_) => assert false,
+                .Err(e) => if status == 401 { assert e.kind is .Other { .. } } else { assert e.kind is .Denied },
             }
+            let told = Shared.with_mutex(log) { mut l => "${l.last}" }
+            assert told.contains(if status == 401 { "Refused" } else { "Forbidden" })
         }
     }
 }
 
 test "without a token, a site that wants one refuses access too" {
-    let described = try describe(plain(401, ""), place("f"))
+    let described = try describe(reply(401, [], "")?, place("f"))
     assert described.err() is .Some(.Refused(why)) && why.contains("401")
-    assert listed([plain(401, "")], folder_at("https://b.test", ""), .None).0.contains("Refused")
 }
 
 test "a file is found once the token is right" {

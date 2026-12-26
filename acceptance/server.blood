@@ -61,14 +61,20 @@ priv fn header(head: str, name: str) -> Option<str> {
 
 priv fn answer(mut site: Site, head: str) -> Vec<u8> {
     let words = head.split(" ")
+    // As a bucket, the same files are in `/files`.
+    let in_bucket = try std.text.strip_prefix(words[1], "/files/")
+    let path = match in_bucket { .Ok(name) => "/$name", .Err(_) => words[1].clone() }
     let is_head = head.starts_with("HEAD ")
     site.requests += 1
     if !is_head { site.downloads += 1 }
-    if words[1].starts_with("/?list-type=2&") {
+    if path.starts_with("/?list-type=2&") {
         site.lists += 1
-        return listing(site, words[1][2..])
+        return listing(site, path[2..])
     }
-    let .Some(file) = site.files.lookup(words[1]) else { return reply(if site.hides_missing { "403 Forbidden" } else { "404 Not Found" }, [], [], false) }
+    let .Some(file) = site.files.lookup(path) else {
+        let missing = std.bytes.of_str(if in_bucket.is_ok() { "<Error><Code>NoSuchKey</Code></Error>" } else { "" })
+        return reply(if site.hides_missing { "403 Forbidden" } else { "404 Not Found" }, [], missing, false)
+    }
     let etag = "\"v${site.version}\""
     if site.fault != .IgnoreVersion && header(head, "If-Match") is .Some(asked) && asked != etag {
         return reply("412 Precondition Failed", [], [], false)
@@ -78,7 +84,7 @@ priv fn answer(mut site: Site, head: str) -> Vec<u8> {
         if site.fault != .NoSize { headers.push("Content-Length: ${file.len()}") }
         if site.fault == .Swap {
             site.version += 1
-            site.files.insert(words[1].clone(), Vec.filled<u8>(file.len(), 'x'))
+            site.files.insert(path.clone(), Vec.filled<u8>(file.len(), 'x'))
         }
         return reply("200 OK", headers, [], false)
     }
@@ -86,6 +92,7 @@ priv fn answer(mut site: Site, head: str) -> Vec<u8> {
     let body = file.clone()
     if site.fault != .IgnoreRange && header(head, "Range") is .Some(range) {
         let (from, last) = ends(range)
+        if from >= file.len() { return reply("416 Range Not Satisfiable", [], [], false) }
         status = "206 Partial Content"
         headers.push("Content-Range: bytes $from-$last/${file.len()}")
         body = file[from..last + 1].to_vec()
