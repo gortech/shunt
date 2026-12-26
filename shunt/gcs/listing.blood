@@ -1,0 +1,49 @@
+namespace shunt.gcs
+
+@derive(std.Json)
+priv struct Page {
+    /// Google's mark, `storage#objects`.
+    kind: str
+    items: Vec<Item> = []
+    prefixes: Vec<str> = []
+    @std.Json(rename: "nextPageToken")
+    next: str = ""
+}
+
+@derive(std.Json)
+priv struct Item {
+    name: str
+}
+
+priv fn gcs_list(access: Access, token: str, folder: Place, enough: Option<u64>) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
+    let start = if folder.name.is_empty() { "" } else { "${folder.name}/" }
+    let question = "o?delimiter=%2F&fields=kind,nextPageToken,prefixes,items(name)&prefix=${encoded(start)}"
+    if enough is .Some(n) { question.push("&maxResults=$n") }
+    let entries: Vec<shunt.Entry> = []
+    // A bucket has no folders, only names that begin alike. The bucket itself may be empty.
+    let there = start.is_empty()
+    let more = ""
+    while true {
+        let text = ask(access, token, storage_url(access, folder.bucket, "$question$more"))?
+        let page = std.json.decode<Page>(text) catch { _ => fail .BadReply("the reply is not a whole listing") }
+        if page.kind != "storage#objects" { fail .CannotList("the reply is not a listing of a bucket") }
+        let names = page.items.map { item => item.name.clone() }
+        names.append_cloned(page.prefixes)
+        for name in names {
+            let .Ok(rest) = try std.text.strip_prefix(name, start) else { fail .BadReply("`$name` is not in the folder that was asked for") }
+            there = true
+            // The entry of the folder itself, which some tools make to keep an empty one.
+            if rest.is_empty() { continue }
+            // The name of a folder ends in `/` here, so it never does.
+            if versioned(access, rest).1 is .Some(_) { fail .CannotList("`$name` is a file, but reads as an old version") }
+            entries.push(shunt.Entry { name: std.text.strip_suffix(rest, "/") ?? rest.clone(), is_folder: rest.ends_with("/") })
+        }
+        if enough is .Some(n) && entries.len() >= n { break }
+        if page.next.is_empty() { break }
+        let next = "&pageToken=${encoded(page.next)}"
+        if next == more { fail .BadReply("the listing goes on, but always at the same place") }
+        more = next
+    }
+    if !there { fail .Missing }
+    entries
+}

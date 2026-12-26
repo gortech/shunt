@@ -29,18 +29,41 @@ test "buckets that are open to everyone need no keys" {
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([
         shunt.Folder { path: "/s3", source: "amazon", address: "s3://noaa-ghcn-pds", listing: true },
-        shunt.Folder { path: "/google", source: "google", address: "s3://gcp-public-data-landsat/LC08", listing: true },
     ])?
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
-        let google = shunt.s3.Service { address: "https://storage.googleapis.com" }
-        provide { shunt.Source.End, shunt.s3.S3("amazon", shunt.s3.Service {}), shunt.s3.S3("google", google), shunt.Remote(folders, log) } {
+        provide { shunt.Source.End, shunt.s3.S3("amazon", shunt.s3.Service {}), shunt.Remote(folders, log) } {
             let years = std.sys.Fs.list("/s3/csv")?
             assert years.contains(std.sys.DirEntry { name: "by_station", kind: .Dir }) && years.contains(std.sys.DirEntry { name: "by_year", kind: .Dir })
             assert std.sys.Fs.list("/s3")?.contains(std.sys.DirEntry { name: "ghcnd-countries.txt", kind: .File })
             assert std.sys.Fs.read_text("/s3/ghcnd-countries.txt")?.starts_with("AC ")
             assert std.sys.Fs.stat("/s3/csv/by_station/")?.kind is .Dir
             assert !std.sys.Fs.exists("/s3/no-such-folder")?
-            assert std.sys.Fs.list("/google")?.contains(std.sys.DirEntry { name: "01", kind: .Dir })
+        }
+    }
+}
+
+@tag("live")
+@timeout(ms: 300_000)
+test "Google buckets that are open to everyone need no login" {
+    let scene = "LC08_L1GT_001003_20130323_20170505_01_T2"
+    for fetch in [shunt.Fetch.Whole, .Pieces] {
+        let log = shunt.Log.new()
+        defer Shared.release_mutex<shunt.Log>(move log)
+        let folders = shunt.Folders.new([
+            shunt.Folder { path: "/data", source: "google", address: "gs://gcp-public-data-landsat/LC08/01", fetch, listing: true },
+            shunt.Folder { path: "/none", source: "google", address: "gs://gcp-public-data-landsat-no-such-bucket", listing: true, forbidden_is_missing: true },
+        ])?
+        provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
+            provide { shunt.Source.End, shunt.gcs.Gcs("google", shunt.gcs.Access {}), shunt.Remote(folders, log) } {
+                assert std.sys.Fs.list("/data")?.contains(std.sys.DirEntry { name: "001", kind: .Dir })
+                assert std.sys.Fs.list("/data/001/003/$scene")?.contains(std.sys.DirEntry { name: "${scene}_MTL.txt", kind: .File })
+                // The checksum that Google publishes.
+                assert std.enc.base64_str(std.crypto.md5(std.sys.Fs.read("/data/001/003/$scene/${scene}_MTL.txt")?), .Standard) == "UFjzX/wqAnS16SaAwaOP3A=="
+                assert !std.sys.Fs.exists("/data/no-such-file")?
+                assert (try std.sys.Fs.exists("/none/f")).is_err()
+                assert (try std.sys.Fs.list("/none")).is_err()
+                assert Shared.with_mutex(log) { mut l => "${l.last}" }.contains("does not exist")
+            }
         }
     }
 }

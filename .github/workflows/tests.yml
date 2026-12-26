@@ -22,5 +22,5 @@ jobs:
       - run: blood pkg fetch
       - run: blood check
       - run: acceptance/outside.sh
-      # The live tests read public buckets and fail when a connection times out. The others need MinIO.
-      - run: blood test --skip-tag live --skip-tag minio
+      # The live tests read public buckets and fail when a connection times out. The others need MinIO or a Google project.
+      - run: blood test --skip-tag live --skip-tag minio --skip-tag google

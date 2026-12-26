@@ -1,0 +1,83 @@
+namespace shunt.gcs
+
+/// The RS256 signature of `text` with the RSA key in a key file, which starts with "BEGIN PRIVATE KEY".
+/// Blood can check this kind of signature but not make it. The time this takes depends on the key, so
+/// somebody who can measure it on the same computer may learn something about the key.
+priv fn rs256(pem: str, text: str) -> Vec<u8> fails { std.Malformed } {
+    let (modulus, exponent) = rsa_key(pem)?
+    let size = modulus.len()
+    // PKCS #1 v1.5: padding, then the SHA-256 with a prefix that says what it is.
+    let end = "003031300d060960864801650304020105000420${std.enc.hex_32(std.crypto.sha256(text))}"
+    let filled = 2 + end.len() / 2
+    if size < filled + 8 { fail std.Malformed { at: 0 } }
+    let block = "0001${std.text.repeat("ff", size - filled)}$end"
+
+    let n = std.bigint.BigInt.parse_radix(std.enc.hex_str(modulus), 16)?
+    let base = std.bigint.BigInt.parse_radix(block, 16)?
+    let out = std.bigint.BigInt.one()
+    for byte in exponent {
+        for bit in 0u8..8 {
+            out = remainder(out.mul(out), n)?
+            if byte >> (7 - bit) & 1 == 1 { out = remainder(out.mul(base), n)? }
+        }
+    }
+    let hex = out.to_str_radix(16)
+    std.enc.hex_decode_vec("${std.text.repeat("0", 2 * size - hex.len())}$hex")?
+}
+
+priv fn remainder(a: std.bigint.BigInt, n: std.bigint.BigInt) -> std.bigint.BigInt fails { std.Malformed } {
+    a.rem(n) catch { _ => fail std.Malformed { at: 0 } }
+}
+
+/// The modulus, without zeros in front, and the private exponent.
+priv fn rsa_key(pem: str) -> (Vec<u8>, Vec<u8>) fails { std.Malformed } {
+    let after = pem.split("-----BEGIN PRIVATE KEY-----")
+    if after.len() != 2 { fail std.Malformed { at: 0 } }
+    let inside = after[1].split("-----END PRIVATE KEY-----")
+    if inside.len() != 2 { fail std.Malformed { at: 0 } }
+    let text = std.text.join([std.text.trim(line) for line in inside[0].split("\n")], "")
+    let der = std.enc.base64_decode_vec(text, .Standard)?
+
+    let at = 0
+    let end = open_part(der, mut at, der.len(), SEQUENCE)?
+    let _ = whole_part(der, mut at, end, INTEGER)?
+    if std.enc.hex_str(whole_part(der, mut at, end, SEQUENCE)?) != RSA { fail std.Malformed { at } }
+    end = open_part(der, mut at, end, OCTETS)?
+    end = open_part(der, mut at, end, SEQUENCE)?
+    let _ = whole_part(der, mut at, end, INTEGER)?
+    let modulus = whole_part(der, mut at, end, INTEGER)?
+    let _ = whole_part(der, mut at, end, INTEGER)?
+    let exponent = whole_part(der, mut at, end, INTEGER)?
+    (modulus[(if modulus.len() > 0 && modulus[0] == 0 { 1u64 } else { 0 })..].to_vec(), exponent)
+}
+
+const INTEGER: u8 = 0x02
+const OCTETS: u8 = 0x04
+const SEQUENCE: u8 = 0x30
+/// The name of RSA keys, and no parameters.
+const RSA: str = "06092a864886f70d0101010500"
+
+/// Steps into the part at `at`, which has to end at `end` or before, and returns where it ends.
+priv fn open_part(der: [u8], mut at: u64, end: u64, tag: u8) -> u64 fails { std.Malformed } {
+    if end - at < 2 || der[at] != tag { fail std.Malformed { at } }
+    let len = der[at + 1].to_u64()
+    at += 2
+    if len >= 128 {
+        let count = len - 128
+        if count == 0 || count > 4 || end - at < count { fail std.Malformed { at } }
+        len = 0
+        for _ in 0..count {
+            len = len * 256 + der[at].to_u64()
+            at += 1
+        }
+    }
+    if end - at < len { fail std.Malformed { at } }
+    at + len
+}
+
+priv fn whole_part(der: [u8], mut at: u64, end: u64, tag: u8) -> Vec<u8> fails { std.Malformed } {
+    let stop = open_part(der, mut at, end, tag)?
+    let out = der[at..stop].to_vec()
+    at = stop
+    out
+}
