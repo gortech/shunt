@@ -233,6 +233,8 @@ test "a login that is refused is not left out" {
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig { routes: [http.StubRoute.text(.Post, .Url { url: SIGN_IN_URL }, 400, "{\"error\":\"invalid_grant\"}")] }) } {
         for why in failures(with_user(), details(5, "7")) { assert why is .Refused(text) && text.contains("invalid_grant") }
         assert asked() == ["POST $SIGN_IN_URL"]
+        for why in failures(Access { login: .Some(.Token(std.Redacted.new(""))) }, details(5, "7")) { assert why == .Refused("the access token is empty") }
+        assert asked().is_empty()
     }
 }
 

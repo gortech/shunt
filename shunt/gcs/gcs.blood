@@ -31,7 +31,9 @@ pub layer Gcs(name: str, access: Access): shunt.Source needs { shunt.Source, htt
 /// Without a login, the token is empty and is not sent.
 priv fn token_for(access: Access, held: std.sync.Mutex<Held>) -> str needs { http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } fails { shunt.Failure } {
     let .Some(login) = access.login else { return "" }
-    provide { LiveMachine } { token(login, held)? }
+    let got = provide { LiveMachine } { token(login, held)? }
+    if got.is_empty() { fail .Refused("the access token is empty") }
+    got
 }
 
 /// Blood's `http.Client.Redirects` drops this header on the way to another server.
