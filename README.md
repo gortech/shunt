@@ -57,7 +57,7 @@ grants: [
 
 | Option | Default | Other choice |
 |---|---|---|
-| `fetch` | `.Whole`: the whole file when it is opened | `.Pieces`: 64 KiB at a time, when read |
+| `fetch` | `.Whole`: the whole file when it is opened | `.Pieces`: only the parts that are read, when they are read |
 | `keep` | `.Memory`: until the `Remote` layer ends | `.Folder("cache")`: in a local folder, for later runs too |
 | `data` | `.Newest`: the source is asked at every open | `.Kept`, `.Recording("data.lock")` or `.Locked("data.lock")`: see below |
 | `forbidden_is_missing` | `false` | `true`: "forbidden" means "not found", as on S3 buckets that cannot be listed |
@@ -88,7 +88,54 @@ for entry in std.fs_ops.walk_dir("/data/csv/by_year")? {
   folder with the same name. `log.last` says which one.
 - Listings come in parts of 1,000 names, one after another, so 100,000 files take minutes. If the bucket changes
   meanwhile, a listing can mix old and new. With `.Newest`, every listing asks again.
-- Listing does not make reading faster: each file is still asked for when it is opened.
+- Listing does not make reading faster: each file is still asked for when it is opened. The next section helps with that.
+
+## Reading many files, or large ones
+
+Every request waits for the network, so code that opens many files one by one is slow. Fetch the files in parallel
+first, then call that code:
+
+```blood
+// shunt.Folder { path: "/data", source: "web", address: "https://noaa-ghcn-pds.s3.amazonaws.com", data: .Kept }
+let failed = shunt.fetch_all(["/data/ghcnd-countries.txt", "/data/ghcnd-states.txt"])
+for cause in failed { std.sys.Stdio.write_out("${cause.path}: ${cause.why}\n")? }
+```
+
+- It fetches 32 files at once. `shunt.fetch_all(paths, 8)` fetches 8 at once. The most is 64.
+- It fetches everything it can and returns the files that failed. They do not show in `log.last`. To try again, call it
+  again: files that were fetched are not downloaded twice.
+- With `data: .Kept`, opening a fetched file sends no request. With `.Newest`, every open still asks whether the file
+  changed.
+- Fetched files stay in memory unless you use `keep: .Folder`. With `.Recording`, all of them are added to the lockfile,
+  even if nothing reads them, and recording a very long list is slow.
+- Some connections can fail when you open many. Add retries: see the next section.
+
+With `fetch: .Pieces`, code that reads a large file from start to end gets more at a time: up to 4 MiB per request, but
+never more in advance than it has already read. On a slow connection, a single read can therefore take longer. Code that
+jumps around a file gets 64 KiB at a time.
+
+## Retries, access tokens and redirects
+
+These come from Blood's `http` package. Put them between the HTTP client and `shunt.https`:
+
+```blood
+provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide {
+        http.Client.Redirects(http.RedirectConfig {})
+        http.Client.Retry(http.RetryConfig.backoff(http.BackoffOptions {}))
+        http.Client.Bearer(token)
+    } {
+        provide { shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+            let line = first_line("/data/ghcnd-countries.txt")?
+        }
+    }
+}
+```
+
+- `Redirects` follows redirects, which some sites need, such as Hugging Face. They can lead outside the listed address.
+- `Retry` tries up to 3 times when a connection fails or the server is busy.
+- `Bearer` sends the token to **every** web folder. Leave it out unless all of them should get it, and keep it after
+  `Redirects`: before it, the token is also sent to the servers that redirects lead to.
 
 ## Working offline, and with the same data every time
 
@@ -118,7 +165,7 @@ shunt.Folder {
   data a local folder of its own, so that refreshing something else does not delete the only copy.
 - The lockfile contains the addresses, so do not put a secret in one.
 - Downloads of whole files are checked by their SHA-256. Files in `.Pieces` rely on the version the source gives.
-  Copies in the local folder are not checked again: if one may be damaged, delete the folder.
+  Copies of whole files in the local folder are not checked again: if one may be damaged, delete the folder.
 
 ## Your own source
 
@@ -126,7 +173,7 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 
 - `describe` gives a file's size and version. Give a version only if it changes whenever the bytes do. When only a folder
   has the name, answer `Missing`.
-- `fetch` gives the bytes of the file or of a range, and the version they came from.
+- `fetch` gives the bytes of the file or of a range, and the version they came from. A range can be as long as the file.
 - `list` gives what is directly in a folder. You can leave it out: the source then has no listings.
 - Pass requests for other source names on to `shunt.Source`, in `list` too. Otherwise the sources below yours cannot
   list.
@@ -143,7 +190,7 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 - Each file is checked separately, so files of one dataset can come from different releases.
 - HTTPS relies on the server's strong `ETag`: a change the server does not report goes unnoticed. Compressed
   replies are refused.
-- Redirects are errors unless you install `http.Client.Redirects`. They can lead outside the listed address.
+- Redirects are errors unless you install `http.Client.Redirects`.
 - Blood's TLS code is unaudited and supports only TLS 1.3.
 - SQLite needs about 20 requests to open a database and 4 per query, so use a client that reuses connections,
   such as `http.Client.Live`. Reopen the database after it is replaced. WAL mode works unless there is a `-shm`

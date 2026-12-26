@@ -6,7 +6,11 @@ pub struct Server {
     broken: Option<Failure> = .None
     /// Answers "forbidden" when it is asked about a file that is missing.
     hides_missing: bool = false
+    /// Files it does not say anything about, by name.
+    refuses: Map<str, Failure> = Map.new()
     missing_bytes: u64 = 0
+    /// Fails every request for bytes that starts here or later.
+    fails_from: Option<u64> = .None
     ignores_range: bool = false
     fetched_version: Option<str> = .None
     fetches: Vec<str> = []
@@ -24,6 +28,7 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
         Shared.with_mutex(server) { mut s =>
             s.asked += 1
             if s.broken is .Some(failure) { fail failure.clone() }
+            if s.refuses.lookup(file.name) is .Some(failure) { fail failure }
             let .Some(bytes) = s.files.lookup(file.name) else { fail if s.hides_missing { Failure.Forbidden } else { Failure.Missing } }
             Described { size: bytes.len(), version: given(s.version) }
         }
@@ -36,6 +41,7 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
                 .Some(r) if !s.ignores_range => (r.from, r.len),
                 _ => (0, bytes.len()),
             }
+            if s.fails_from is .Some(at) && from >= at { fail .Unreachable("gone") }
             s.fetches.push(if range is .None { file.name.clone() } else { "${file.name} $from+$len" })
             Fetched { bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.version) }
         }

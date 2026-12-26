@@ -5,7 +5,8 @@ namespace shunt
 pub enum Fetch {
     /// The whole file when it is opened.
     Whole
-    /// Only the parts that are read, when they are read. The source must give a version.
+    /// Only the parts that are read, when they are read, and more at a time while a file is read in
+    /// order. The source must give a version.
     Pieces
 }
 

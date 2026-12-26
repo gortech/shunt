@@ -6,6 +6,9 @@ const FIRST_FD: i32 = 1_073_741_824
 
 const PIECE: u64 = 65_536
 
+/// The most that one request asks for when it reads ahead. More saved little time when measured.
+const AHEAD: u64 = 4_194_304
+
 priv struct Opened {
     folder: u64
     path: str
@@ -14,6 +17,9 @@ priv struct Opened {
     sha256: Option<str> = .None
     key: str
     at: u64 = 0
+    /// Where the last read ended, and how many bytes were read in order up to there.
+    read_to: u64 = 0
+    in_order: u64 = 0
 }
 
 priv struct State {
@@ -69,7 +75,7 @@ priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
         } catch { failure => fail source_failed(log, op, opened.path, folder, failure) }
     }
     fix_bytes(mut opened, sha256_of(bytes))
-    if known.size > 0 { keep(state, keep_dir(folder, opened), piece_key(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
+    if known.size > 0 { keep(state, keep_dir(folder, opened), .Whole, piece_key(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
     note_down(folder, log, state, op, opened.path, opened.file, .File { known, sha256: opened.sha256.clone() })?
 }
 
@@ -86,48 +92,69 @@ priv fn finish(state: Shared<Mutex<State>>, opened: Opened) {
 }
 
 /// Appends up to `len` bytes from `at` to `into`: fewer only at the end of the file. A failure
-/// leaves `into` as it was.
-priv fn read_range(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+/// leaves `into` as it was. Up to `extra` bytes more may be fetched and kept for the next read.
+priv fn read_range(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, at: u64, len: u64, extra: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let size = opened.known.size
     if at >= size { return 0 }
     let end = at + std.num.min(len, size - at)
     let before = into.len()
     let folder: view Folder = folders.list[opened.folder]
-    let piece = piece_size(folder.fetch, opened.known)
     let pos = at
     while pos < end {
-        let from = pos % piece
-        let n = std.num.min(end - pos, piece - from)
-        try { copy_piece(folder, log, state, op, opened, pos / piece, from, n, mut into)? } catch {
+        try { pos = copy_next(folder, log, state, op, opened, pos, end, extra, mut into)? } catch {
             e => {
                 into.truncate(before)
                 fail e
             }
         }
-        pos += n
     }
     end - at
 }
 
-/// Appends `n` bytes from `from` in one piece to `into`. No lock is held while the source answers,
-/// so two first reads may both fetch the piece.
-priv fn copy_piece(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, index: u64, from: u64, n: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+/// Appends the bytes from `pos` to `into`, from one kept piece or from one request, and returns where
+/// it stopped. The request covers the missing pieces up to `end`, and `extra` bytes more, but stops at
+/// a kept piece. No lock is held while the source answers, so two first reads may both fetch the same
+/// pieces.
+priv fn copy_next(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, pos: u64, end: u64, extra: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let piece = piece_size(folder.fetch, opened.known)
-    let key = piece_key(opened, piece, index)
-    let dir = keep_dir(folder, opened)
-    let start = index * piece
-    let want = std.num.min(piece, opened.known.size - start)
-    let kept = copy_kept(state, dir, key, want, from, n, mut into) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) }
-    if !kept {
-        let range: Option<Range> = if folder.fetch is .Pieces { .Some(Range { from: start, len: want }) } else { .None }
-        let bytes = fetch_for(folder, opened, range, want) catch {
+    let size = opened.known.size
+    let start = pos - pos % piece
+    let stop = std.num.min(start + piece, size)
+    let to = std.num.min(end, stop)
+    if !copy_piece(folder, log, state, op, opened, start, pos - start, to - pos, mut into)? {
+        while stop < size {
+            let next = std.num.min(stop + piece, size)
+            if stop >= end && (next > end + extra || next > start + AHEAD) { break }
+            // Copying nothing from a piece only tells whether it is kept.
+            if copy_piece(folder, log, state, op, opened, stop, 0, 0, mut into)? { break }
+            stop = next
+        }
+        let range: Option<Range> = if folder.fetch is .Pieces { .Some(Range { from: start, len: stop - start }) } else { .None }
+        let bytes = fetch_for(folder, opened, range, stop - start) catch {
             failure => fail source_failed(log, op, opened.path, folder, failure)
         }
-        into.push_bytes(bytes.view_of()[from..from + n])
-        keep(state, dir, key, move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) }
+        to = std.num.min(end, stop)
+        into.push_bytes(bytes.view_of()[pos - start..to - start])
+        let at = start
+        while at < stop {
+            let next = std.num.min(at + piece, stop)
+            let part = if next - at == bytes.len() { std.mem.take(mut bytes) } else { bytes.view_of()[at - start..next - start].to_vec() }
+            keep(state, keep_dir(folder, opened), folder.fetch, piece_key(opened, piece, at / piece), move part) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) }
+            at = next
+        }
     }
     // A recording noted the file when it was opened.
     if folder.fetch is .Pieces && folder.data is .Kept { note_down(folder, log, state, op, opened.path, opened.file, unhashed(opened.known))? }
+    to
+}
+
+/// Appends `n` bytes from `from` in the piece that starts at `start`, if it is kept.
+priv fn copy_piece(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, start: u64, from: u64, n: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let piece = piece_size(folder.fetch, opened.known)
+    let want = std.num.min(piece, opened.known.size - start)
+    copy_kept(state, keep_dir(folder, opened), piece_key(opened, piece, start / piece), want, from, n, mut into) catch {
+        e => fail keep_failed(log, op, opened.path, folder, e.kind)
+    }
 }
 
 priv fn fetch_for(folder: Folder, opened: Opened, range: Option<Range>, want: u64) -> Vec<u8> needs { Source } fails { Failure } {
@@ -232,14 +259,37 @@ priv fn close_file(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32
     finish(state, opened)
 }
 
+/// Reads from an open file. A program that reads in order gets extra bytes fetched, but never more
+/// than it has read in order so far, so jumping around costs nothing and stopping early wastes little.
+priv fn read_fd(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    let opened = opened_as(log, state, op, fd)?
+    let size = opened.known.size
+    let to = at + std.num.min(len, std.u64.saturating_sub(size, at))
+    let extra: u64 = 0
+    Shared.with_mutex(state) { mut s =>
+        let _ = s.files.modify(fd) { mut file =>
+            if file.read_to != at { file.in_order = 0 }
+            extra = file.in_order
+            file.in_order += to - at
+            file.read_to = to
+        }
+    }
+    read_range(folders, log, state, op, opened, at, len, extra, mut into) catch {
+        e => {
+            // What failed was not read, so it earns nothing extra.
+            Shared.with_mutex(state) { mut s => let _ = s.files.modify(fd) { mut file => file.in_order = 0 } }
+            fail e
+        }
+    }
+}
+
 /// Reads on from where the last such read ended. The position moves before the read, so two
 /// threads that share a descriptor get different bytes. It moves back when the read fails, unless
 /// another thread has read on since: moving back then would give that thread's bytes twice.
 priv fn read_next(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, max_bytes: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
-    let opened = opened_as(log, state, op, fd)?
     let n = std.num.min(max_bytes, std.sys.READ_SPARE)
     let at = move_position(state, fd, n)
-    read_range(folders, log, state, op, opened, at, n, mut into) catch {
+    read_fd(folders, log, state, op, fd, at, n, mut into) catch {
         e => {
             Shared.with_mutex(state) { mut s =>
                 let _ = s.files.modify(fd) { mut file =>

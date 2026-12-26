@@ -185,6 +185,6 @@ priv fn read_note(dir: str, file: Place) -> Option<Note> needs { std.sys.Fs } fa
     .Some(note)
 }
 
-priv fn sha256_of(bytes: Vec<u8>) -> str {
+priv fn sha256_of(bytes: [u8]) -> str {
     std.enc.hex_32(std.crypto.sha256(bytes))
 }

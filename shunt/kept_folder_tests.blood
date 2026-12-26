@@ -16,37 +16,41 @@ priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, 
     }
 }
 
-/// With `changed`, the source no longer has the bytes that an earlier run may have kept.
-priv fn saves_whole(data: Data, changed: bool = false) -> bool needs { std.sys.Fs } {
+/// With `changed`, the source no longer has the bytes that an earlier run may have kept. Pieces of a
+/// kept file that were lost can then not be fetched any more, and reading them fails.
+priv fn saves_whole(data: Data, fetch: Fetch, changed: bool = false) -> bool needs { std.sys.Fs } {
     let text = pattern(3_000)
     let server = serving("f", text)
     defer Shared.release_mutex<Server>(move server)
     let newer = "x".repeat(3_000)
     if changed { change(server, "f", newer, "v2") }
-    let got = read_once(Folder { data: data.clone(), ..stored_in("/kept") }, server)
-    got == .Ok(text.clone()) || (changed && got == .Ok(newer.clone()))
+    let got = read_once(Folder { data: data.clone(), ..stored_in("/kept", fetch) }, server)
+    let lost = data is .Kept && fetch is .Pieces && got is .Err(why) && why.contains("Changed")
+    got == .Ok(text.clone()) || (changed && (got == .Ok(newer.clone()) || lost))
 }
 
-priv layer Saving(data: Data): std.sim.CutSweepTarget needs { std.sys.Fs } {
+priv layer Saving(data: Data, fetch: Fetch): std.sim.CutSweepTarget needs { std.sys.Fs } {
     fn setup() fails { std.sys.IoError } {}
     fn run() fails { std.sys.IoError } {
-        if !saves_whole(data) { fail std.sys.io(.TimedOut, "/kept") }
+        if !saves_whole(data, fetch) { fail std.sys.io(.TimedOut, "/kept") }
     }
-    fn verify() -> bool fails { std.sys.IoError } { saves_whole(data, true) }
+    fn verify() -> bool fails { std.sys.IoError } { saves_whole(data, fetch, true) }
 }
 
 test "a power loss while saving never leaves an entry that reads wrong" {
     for data in [Data.Newest, .Kept] {
-        let sweep = provide { std.sim.SimDisk, std.sys.SimFs, Saving(data) } { std.sim.sim_fs_cut_sweep()? }
-        assert sweep.baseline()
-        assert sweep.passed()
-        assert sweep.edges() >= 4
-        // The sweep tries few ways for a crash to scatter the parts of a file, so try more of them.
-        for seed in 0..200 {
-            provide { std.sim.SimDisk, std.sys.SimFs } {
-                assert saves_whole(data)
-                std.sim.Disk.crash(seed)
-                assert saves_whole(data, true)
+        for fetch in [Fetch.Whole, .Pieces] {
+            let sweep = provide { std.sim.SimDisk, std.sys.SimFs, Saving(data, fetch) } { std.sim.sim_fs_cut_sweep()? }
+            assert sweep.baseline()
+            assert sweep.passed()
+            assert sweep.edges() >= if fetch is .Whole { 4 } else { 1 }
+            // The sweep tries few ways for a crash to scatter the parts of a file, so try more of them.
+            for seed in 0..200 {
+                provide { std.sim.SimDisk, std.sys.SimFs } {
+                    assert saves_whole(data, fetch)
+                    std.sim.Disk.crash(seed)
+                    assert saves_whole(data, fetch, true)
+                }
             }
         }
     }
@@ -120,6 +124,56 @@ test "a damaged entry is fetched again" {
             assert std.sys.Fs.read(path)? == good
         }
         assert fetches(server).len() == 6
+    }
+}
+
+test "damaged pieces are fetched again, all in one request" {
+    let text = pattern(200_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text.clone())
+        // Nothing left, one wrong byte, and a wrong byte in a piece that also lost its end.
+        for (wrong, lost) in [(false, 0u64), (true, 0u64), (true, CHECKSUM)] {
+            for entry in std.sys.Fs.list("/kept")? {
+                let bytes = std.sys.Fs.read("/kept/${entry.name}")?
+                if wrong { bytes[0] = 'x' } else { bytes = [] }
+                std.sys.Fs.write("/kept/${entry.name}", bytes[..bytes.len() - lost].to_vec())?
+            }
+            assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text.clone())
+        }
+        assert fetches(server) == ["f 0+200000", "f 0+200000", "f 0+200000", "f 0+200000"]
+    }
+}
+
+test "pieces that version 0.1.0 saved are still used" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        // Exactly what 0.1.0 wrote. Never adapt it to a change in shunt: such files are on people's disks.
+        std.sys.Fs.make_dir_all("/kept")?
+        std.sys.Fs.write("/kept/136d2b9872b534205361cecd6df808e90cfb2af1aa0b6ca7d92564ddd4ae36b9", std.bytes.of_str("abc\n3:far 5:x://y 1:f 2:v1 1:3 65536 0 3\n"))?
+        assert read_once(stored_in("/kept", .Pieces), server) == .Ok("abc")
+        assert fetches(server).is_empty()
+    }
+}
+
+priv layer Flushes(count: Shared<Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        Shared.with_mutex(count) { mut n => n += 1 }
+        std.sys.Fs.sync(fd, how)?
+    }
+    ..
+}
+
+test "saving pieces does not wait for the disk, and saving a whole file does" {
+    for fetch in [Fetch.Whole, .Pieces] {
+        let server = serving("f", pattern(200_000))
+        defer Shared.release_mutex<Server>(move server)
+        let count = Shared.new_mutex<u64>(0)
+        defer Shared.release_mutex<u64>(move count)
+        provide { std.sys.MemFs, Flushes(count) } { assert read_once(stored_in("/kept", fetch), server) is .Ok(_) }
+        assert (Shared.with_mutex(count) { mut n => n } > 0) == (fetch is .Whole)
     }
 }
 

@@ -44,7 +44,260 @@ test "a read over several pieces gives the bytes in order" {
         defer std.sys.Fs.close_quiet(move fd)
         assert part(fd, 65_535, 65_538)? == text[65_535..131_073]
         assert std.sys.Fs.read_text("/data/f")? == text
-        assert fetches(server).len() == 4
+        assert fetches(server) == ["f 0+196608", "f 196608+3392"]
+    }
+}
+
+test "one read asks once for every stretch that is missing" {
+    let text = pattern(300_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        for keep in [Keep.Memory, .Folder("/kept")] {
+            Shared.with_mutex(server) { mut s => s.fetches = [] }
+            let log = Log.new()
+            defer Shared.release_mutex<Log>(move log)
+            let folders = Folders.new([Folder { keep: keep.clone(), ..in_pieces() }])?
+            provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
+                let fd = std.sys.Fs.open("/data/f", .Read)?
+                defer std.sys.Fs.close_quiet(move fd)
+                assert part(fd, 140_000, 1)? == text[140_000..140_001]
+                assert part(fd, 10, 299_000)? == text[10..299_010]
+                assert fetches(server) == ["f 131072+65536", "f 0+131072", "f 196608+103392"]
+                assert std.sys.Fs.read_text("/data/f")? == text
+                assert fetches(server).len() == 3
+            }
+        }
+    }
+}
+
+test "a whole file in pieces is one request, whatever its size" {
+    let text = "0123456789abcdef".repeat(655_360)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        assert std.sys.Fs.read_text("/data/f")? == text
+        assert fetches(server) == ["f 0+10485760"]
+    }
+}
+
+test "when one stretch fails the read gives nothing, and the others are not asked for again" {
+    let text = pattern(200_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert part(fd, 65_536, 1)? == text[65_536..65_537]
+        let into = std.bytes.Bytes.from_vec(std.bytes.of_str("before"))
+        Shared.with_mutex(server) { mut s => s.fails_from = .Some(131_072) }
+        assert kind_of(try std.sys.Fs.read_at(fd, 0, 200_000, mut into)) is .Some(_)
+        assert into.view_of() == std.bytes.of_str("before").view_of()
+        Shared.with_mutex(server) { mut s => s.fails_from = .None }
+        assert part(fd, 0, 200_000)? == text
+        assert fetches(server) == ["f 65536+65536", "f 0+65536", "f 131072+68928"]
+    }
+}
+
+@derive(Copy)
+priv struct Asked {
+    from: u64
+    len: u64
+}
+
+priv fn parts_asked(server: Shared<Mutex<Server>>) -> Vec<Asked> {
+    fetches(server).map { line =>
+        let rest = line[2..].clone()
+        let numbers = rest.split("+")
+        Asked { from: std.num.parse_u64(numbers[0]) ?? 0, len: std.num.parse_u64(numbers[1]) ?? 0 }
+    }
+}
+
+/// Reads `fd` from `at` to `end`, `step` bytes at a time. Never asking for more bytes ahead than
+/// were read before is checked at every step.
+priv fn read_on_to(server: Shared<Mutex<Server>>, fd: std.os.Fd, at: u64, end: u64, step: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = ""
+    let pos = at
+    while pos < end {
+        let seen = fetches(server).len()
+        text.push(part(fd, pos, std.num.min(step, end - pos))?)
+        let read = pos - at
+        pos += step
+        for asked in parts_asked(server)[seen..] {
+            let needed = (pos + PIECE - 1) / PIECE * PIECE
+            assert asked.from + asked.len <= needed + read
+        }
+    }
+    text
+}
+
+test "reading a file from start to end takes a few growing requests" {
+    let text = "0123456789abcdef".repeat(1_310_344)[..20_965_494].clone()
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    for step in [PIECE, 100_000] {
+        Shared.with_mutex(server) { mut s => s.fetches = [] }
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([in_pieces()])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+            let fd = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert read_on_to(server, fd, 0, text.len(), step)? == text
+            let asked = parts_asked(server)
+            if step == PIECE { assert asked.map { a => a.len / 1024 } == [64, 128, 256, 512, 1024, 2048, 4096, 4096, 4096, 4096, 58] }
+            assert asked.len() <= 15
+            let next: u64 = 0
+            for a in asked {
+                assert a.from == next && a.len <= AHEAD
+                next += a.len
+            }
+            assert next == text.len()
+        }
+    }
+}
+
+test "small reads in order fetch ahead too, with either kind of position" {
+    let text = pattern(600_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    for sequential in [false, true] {
+        Shared.with_mutex(server) { mut s => s.fetches = [] }
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([in_pieces()])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+            let fd = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            if sequential {
+                let into = std.bytes.Bytes.new()
+                while std.sys.Fs.read_some_max(fd, mut into, 1_000)? > 0 {}
+                assert into.view_of() == std.bytes.of_str(text).view_of()
+            } else {
+                assert read_on_to(server, fd, 0, text.len(), 1_000)? == text
+            }
+            assert fetches(server) == ["f 0+65536", "f 65536+65536", "f 131072+131072", "f 262144+262144", "f 524288+75712"]
+        }
+    }
+}
+
+test "a read somewhere else, or one that failed, starts again without extra bytes" {
+    let text = pattern(2_000_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let other = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move other)
+        let _ = read_on_to(server, fd, 0, 4 * PIECE, PIECE)?
+        Shared.with_mutex(server) { mut s => s.fetches = [] }
+        assert part(fd, 1_500_000, 100)? == text[1_500_000..1_500_100]
+        assert part(other, 8 * PIECE, 1)? == text[8 * PIECE..8 * PIECE + 1]
+        assert fetches(server) == ["f 1441792+65536", "f 524288+65536"]
+        // One byte in order allows no whole piece, and jumping back and forth allows nothing.
+        assert part(other, 8 * PIECE + 1, PIECE)? == text[8 * PIECE + 1..9 * PIECE + 1]
+        for at in [14 * PIECE, 12 * PIECE, 16 * PIECE] { let _ = part(other, at, PIECE)? }
+        assert parts_asked(server)[2..].all { a => a.len == PIECE }
+
+        let into = std.bytes.Bytes.new()
+        let _ = part(fd, 18 * PIECE, PIECE)?
+        break_with(server, .Some(.Unreachable("gone")))
+        assert kind_of(try std.sys.Fs.read_at(fd, 19 * PIECE, PIECE, mut into)) is .Some(_)
+        break_with(server, .None)
+        Shared.with_mutex(server) { mut s => s.fetches = [] }
+        assert part(fd, 19 * PIECE, PIECE)? == text[19 * PIECE..20 * PIECE]
+        assert fetches(server) == ["f 1245184+65536"]
+
+        break_with(server, .Some(.Unreachable("gone")))
+        assert kind_of(try std.sys.Fs.read_at(fd, 24 * PIECE, PIECE, mut into)) is .Some(_)
+        break_with(server, .None)
+        let _ = part(fd, 25 * PIECE, PIECE)?
+        assert fetches(server) == ["f 1245184+65536", "f 1638400+65536"]
+    }
+}
+
+test "extra bytes stop at a kept piece, and a read above the limit gets none" {
+    let text = "0123456789abcdef".repeat(1_310_720)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = part(fd, 6 * PIECE, 1)?
+        let _ = part(fd, 0, 4 * PIECE)?
+        let _ = part(fd, 4 * PIECE, PIECE)?
+        assert fetches(server) == ["f 393216+65536", "f 0+262144", "f 262144+131072"]
+        Shared.with_mutex(server) { mut s => s.fetches = [] }
+        let _ = part(fd, 5 * PIECE, 100 * PIECE)?
+        assert fetches(server) == ["f 458752+6422528"]
+    }
+}
+
+test "parts that were read ahead stay as they were when the file changes" {
+    let text = "a".repeat(1_000_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = read_on_to(server, fd, 0, 2 * PIECE, PIECE)?
+        change(server, "f", "b".repeat(1_000_000), "v2")
+        assert part(fd, 2 * PIECE, PIECE)? == "a".repeat(PIECE)
+        let into = std.bytes.Bytes.new()
+        assert kind_of(try std.sys.Fs.read_at(fd, 3 * PIECE, PIECE, mut into)) is .Some(.Other { .. })
+        assert last(log) is .Some(Cause { why: .Source(.Changed), .. })
+    }
+}
+
+test "reading a whole file in order still takes one request" {
+    let text = pattern(600_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([data()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        for i in 0..6 { assert part(fd, i * 100_000, 100_000)? == text[i * 100_000..i * 100_000 + 100_000] }
+        assert fetches(server) == ["f"]
+    }
+}
+
+test "nothing of a wrong reply for several pieces is kept" {
+    let text = pattern(200_000)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([in_pieces()])?
+    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let into = std.bytes.Bytes.new()
+        Shared.with_mutex(server) { mut s => s.missing_bytes = 1 }
+        assert kind_of(try std.sys.Fs.read_at(fd, 0, 200_000, mut into)) is .Some(_)
+        Shared.with_mutex(server) { mut s => { s.missing_bytes = 0; s.fetched_version = .Some("v2") } }
+        assert kind_of(try std.sys.Fs.read_at(fd, 0, 200_000, mut into)) is .Some(_)
+        Shared.with_mutex(server) { mut s => { s.fetched_version = .None; s.fetches = [] } }
+        assert part(fd, 0, 200_000)? == text
+        assert fetches(server) == ["f 0+200000"]
     }
 }
 

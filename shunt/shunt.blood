@@ -6,8 +6,10 @@ namespace shunt
 ///
 /// Every operation is written out. Forwarding the rest with `..` would send any operation that
 /// is forgotten here, or added to Blood later, to the real disk.
-pub layer Remote(folders: Folders, log: Shared<Mutex<Log>>): std.sys.Fs needs { std.sys.Fs, Source } {
+pub layer Remote(folders: Folders, log: Shared<Mutex<Log>>): std.sys.Fs, Fetcher needs { std.sys.Fs, Source } {
     let state: Shared<Mutex<State>> = new_state()
+
+    fn fetch_one(path: str) -> Option<Cause> { fetch_path(folders, state, path) }
 
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { read_file(folders, log, state, "read", path)? }
     fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, "read_into", path, mut into)? }
@@ -18,7 +20,7 @@ pub layer Remote(folders: Folders, log: Shared<Mutex<Log>>): std.sys.Fs needs { 
     fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw(open_file(folders, log, state, "open", path, how)?) }
     fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw(open_file(folders, log, state, "open_mode_os", text(log, "open_mode_os", path)?, how)?) }
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } { close_file(log, state, std.os.into_raw(move fd))? }
-    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { read_range(folders, log, state, "read_at", opened_as(log, state, "read_at", raw(fd))?, at, len, mut into)? }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { read_fd(folders, log, state, "read_at", raw(fd), at, len, mut into)? }
     fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { read_next(folders, log, state, "read_some", raw(fd), std.sys.READ_SPARE, mut into)? }
     fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } { read_next(folders, log, state, "read_some_max", raw(fd), max_bytes, mut into)? }
     fn mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } { std.ReadMap.from_bytes(std.bytes.Bytes.from_vec(read_opened(folders, log, state, "mmap_ro_fd", raw(fd))?)) }
@@ -141,25 +143,21 @@ priv fn read_file_into(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<
     let .File(found) = look(folders, log, state, op, path)? else { fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR) }
     let opened = begin(folders, log, state, op, path, move found)?
     defer finish(state, opened)
-    let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, mut into)?
+    let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, 0, mut into)?
 }
 
 priv fn open_file(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     if find(folders, path) is .File { .. } && !(how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow) { fail read_only(folders, log, op, path) }
     let .File(found) = look(folders, log, state, op, path)? else { fail unsupported(folders, log, op, path) }
     let opened = begin(folders, log, state, op, path, move found)?
-    if folders.list[opened.folder].fetch is .Whole {
-        // Reading the first byte fetches the whole file.
-        let first = std.bytes.Bytes.new()
-        let _ = read_range(folders, log, state, op, opened, 0, 1, mut first)?
-    }
+    if folders.list[opened.folder].fetch is .Whole { fetch_whole(folders, log, state, op, opened)? }
     register(state, move opened)
 }
 
 priv fn read_opened(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32) -> Vec<u8> needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let opened = opened_as(log, state, op, fd)?
     let into = std.bytes.Bytes.new()
-    let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, mut into)?
+    let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, 0, mut into)?
     std.bytes.Bytes.into_vec(move into)
 }
 
