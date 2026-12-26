@@ -75,6 +75,7 @@ priv fn put_files(dir: str, site: Shared<Mutex<Site>>) needs { std.sys.Fs } fail
     std.sys.Fs.make_dir_all("$dir/sub/deep")?
     put(dir, site, "small.txt", std.bytes.of_str("a few words"))?
     put(dir, site, "large.bin", numbers(200_000))?
+    put(dir, site, "long.bin", numbers(5_300_000))?
     put(dir, site, "empty", [])?
     put(dir, site, "sub/a#b %41?.txt", std.bytes.of_str("odd name"))?
     put(dir, site, "sub/deep/x", std.bytes.of_str("in two folders"))?
@@ -323,6 +324,74 @@ test "programs that record at the same time all end up in the lockfile" {
         assert recorded.all { fine => fine }
         assert reads_right(shunt.Folder { data: .Locked(tmp.join("data.lock")?), ..folder }, 0, 64)
         assert std.sys.Fs.list(tmp.path())?.len() == 2
+    }
+}
+
+@timeout(ms: 60_000)
+test "a list that was fetched in parallel can be read when the source is gone" {
+    provide { Here } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.make_dir_all(tmp.join("files")?)?
+        let paths: Vec<str> = []
+        for i in 0..100 {
+            std.sys.Fs.write(tmp.join("files/$i")?, std.bytes.of_str("file $i"))?
+            paths.push("/data/$i")
+        }
+        let lockfile = tmp.join("data.lock")?
+        let recording = shunt.Folder { path: "/data", source: "disk", address: tmp.join("files")?, keep: .Folder(tmp.join("recorded")?), data: .Recording(lockfile.clone()) }
+        let kept = shunt.Folder { keep: .Folder(tmp.join("kept")?), data: .Kept, ..recording.clone() }
+        for folder in [recording.clone(), kept.clone()] {
+            let log = shunt.Log.new()
+            defer Shared.release_mutex<shunt.Log>(move log)
+            let folders = shunt.Folders.new([folder.clone()])?
+            provide { shunt.Source.End, Disk("disk") } {
+                provide { shunt.Remote(folders, log) } { assert shunt.fetch_all(paths) == [] }
+            }
+        }
+        std.sys.Fs.remove_tree(tmp.join("files")?)?
+        assert std.sys.Fs.read_text(lockfile)?.split("\n").len() == 102
+        assert reads_right(shunt.Folder { data: .Locked(lockfile), ..recording }, 0, 100)
+        assert reads_right(kept, 0, 100)
+    }
+}
+
+priv struct Busy {
+    now: u64 = 0
+    most: u64 = 0
+}
+
+/// Takes a moment for every answer, and counts how many it is giving at the same time.
+priv layer Slow(busy: Shared<Mutex<Busy>>): shunt.Source needs { shunt.Source, std.tasks.Tasks } {
+    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } { shunt.Source.describe(file)? }
+    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+        Shared.with_mutex(busy) { mut b => { b.now += 1; b.most = std.num.max(b.most, b.now) } }
+        defer Shared.with_mutex(busy) { mut b => b.now -= 1 }
+        std.tasks.sleep(std.time.millis(20)) catch { _ => fail .Unreachable("cancelled") }
+        shunt.Source.fetch(file, known, range)?
+    }
+}
+
+@timeout(ms: 60_000)
+test "no more files are fetched at once than the program allows" {
+    provide { Here } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let paths: Vec<str> = []
+        for i in 0..12 {
+            std.sys.Fs.write(tmp.join("$i")?, std.bytes.of_str("file $i"))?
+            paths.push("/data/$i")
+        }
+        let busy = Shared.new_mutex<Busy>(Busy {})
+        defer Shared.release_mutex<Busy>(move busy)
+        let log = shunt.Log.new()
+        defer Shared.release_mutex<shunt.Log>(move log)
+        let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "disk", address: tmp.path().clone() }])?
+        provide { shunt.Source.End, Disk("disk"), Slow(busy) } {
+            provide { shunt.Remote(folders, log) } { assert shunt.fetch_all(paths, 3) == [] }
+        }
+        let most = Shared.with_mutex(busy) { mut b => b.most }
+        assert most > 1 && most <= 3
     }
 }
 

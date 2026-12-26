@@ -10,7 +10,8 @@ pub enum Why {
     NotSupported
     /// The descriptor is not a file that is open here.
     NotOpen
-    /// The folder is read in pieces, and the source gives no version for this file.
+    /// The source gives no version for this file. Reading in pieces needs one, and so does fetching
+    /// the newest file ahead of opening it.
     NoVersion
     /// The local folder that keeps the files failed.
     Keep(str)

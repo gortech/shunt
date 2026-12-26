@@ -12,6 +12,7 @@ pub fn read_contract(root: str) -> Vec<str> needs { std.sys.Fs } {
         lines.push("stat $name ${match try std.sys.Fs.stat(path) { .Ok(s) => "${s.kind} ${s.len}", .Err(e) => "${e.kind}" }}")
         lines.push("open $name ${match try reads(path) { .Ok(all) => all, .Err(e) => "${e.kind}" }}")
     }
+    lines.push("in order ${told(try in_order("$root/long.bin"))}")
     lines.push("text ${try { std.sys.Fs.read_text("$root/small.txt")? } catch { _ => "failed" }}")
     lines.push("link ${told(try std.sys.Fs.read_link("$root/small.txt"))}")
     lines.push("folder ${told(try std.sys.Fs.read(root))}")
@@ -35,6 +36,15 @@ pub fn folder_contract(root: str) -> Vec<str> needs { std.sys.Fs } {
         lines.push("read $name ${told(try std.sys.Fs.read(path))}")
     }
     lines
+}
+
+/// Reads a file from start to end in small steps, as a parser does.
+priv fn in_order(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let all = std.bytes.Bytes.new()
+    while std.sys.Fs.read_at(fd, all.len(), 50_000, mut all)? > 0 {}
+    "${all.len()} ${std.enc.hex_32(std.crypto.sha256(all))}"
 }
 
 priv fn told<T: std.Show>(move result: Result<T, std.sys.IoError>) -> str {

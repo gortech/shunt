@@ -105,6 +105,7 @@ test "when one stretch fails the read gives nothing, and the others are not aske
     }
 }
 
+@derive(Copy)
 priv struct Asked {
     from: u64
     len: u64

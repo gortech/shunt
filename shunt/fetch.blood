@@ -1,0 +1,54 @@
+namespace shunt
+
+/// How many files [[fetch_all]] fetches at once when it is not told.
+const AT_ONCE: u64 = 32
+
+/// What [[fetch_all]] needs. [[Remote]] provides it.
+pub shareable service Fetcher {
+    /// Fetches one file and keeps it. Returns why it could not.
+    fn fetch_one(path: str) -> Option<Cause>;
+}
+
+/// Fetches the files at these local paths in parallel and keeps them, so that opening them later
+/// does not download them again. Files stay in memory unless their folder has `keep: .Folder`.
+///
+/// Returns the files that failed, in the order of `paths`: none means that every file was fetched.
+/// A failure does not stop the others, and it does not show in the [[Log]].
+pub fn fetch_all(paths: [str], at_once: u64 = AT_ONCE) -> Vec<Cause> needs { Fetcher, std.tasks.Tasks } requires at_once > 0 {
+    let answers = std.tasks.for_n_bounded(paths.len(), at_once) { i => Fetcher.fetch_one(paths[i]) }
+    let failed: Vec<Cause> = []
+    for answer in answers { if answer is .Some(cause) { failed.push(cause.clone()) } }
+    failed
+}
+
+/// Every file gets a log of its own, because files that are fetched at the same time would
+/// overwrite each other's cause.
+priv fn fetch_path(folders: Folders, state: Shared<Mutex<State>>, path: str) -> Option<Cause> needs { std.sys.Fs, Source } {
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    match try fetch_file(folders, log, state, "fetch_all", path) {
+        .Ok(_) => .None,
+        .Err(_) => Shared.with_mutex(log) { mut l => l.last.clone() },
+    }
+}
+
+priv fn fetch_file(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    let .File(found) = look(folders, log, state, op, path)? else { fail unsupported(folders, log, op, path) }
+    let folder: view Folder = folders.list[found.folder]
+    // The next open would download it again.
+    if folder.data is .Newest && found.known.version is .None { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
+    let opened = begin(folders, log, state, op, path, move found)?
+    if folder.fetch is .Whole { return fetch_whole(folders, log, state, op, opened)? }
+    let into = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < opened.known.size {
+        at += read_range(folders, log, state, op, opened, at, AHEAD, 0, mut into)?
+        into.truncate(0)
+    }
+}
+
+/// Reading the first byte fetches the whole file.
+priv fn fetch_whole(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+    let first = std.bytes.Bytes.new()
+    let _ = read_range(folders, log, state, op, opened, 0, 1, 0, mut first)?
+}

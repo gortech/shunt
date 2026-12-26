@@ -6,8 +6,10 @@ namespace shunt
 ///
 /// Every operation is written out. Forwarding the rest with `..` would send any operation that
 /// is forgotten here, or added to Blood later, to the real disk.
-pub layer Remote(folders: Folders, log: Shared<Mutex<Log>>): std.sys.Fs needs { std.sys.Fs, Source } {
+pub layer Remote(folders: Folders, log: Shared<Mutex<Log>>): std.sys.Fs, Fetcher needs { std.sys.Fs, Source } {
     let state: Shared<Mutex<State>> = new_state()
+
+    fn fetch_one(path: str) -> Option<Cause> { fetch_path(folders, state, path) }
 
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { read_file(folders, log, state, "read", path)? }
     fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, "read_into", path, mut into)? }
@@ -148,11 +150,7 @@ priv fn open_file(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex
     if find(folders, path) is .File { .. } && !(how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow) { fail read_only(folders, log, op, path) }
     let .File(found) = look(folders, log, state, op, path)? else { fail unsupported(folders, log, op, path) }
     let opened = begin(folders, log, state, op, path, move found)?
-    if folders.list[opened.folder].fetch is .Whole {
-        // Reading the first byte fetches the whole file.
-        let first = std.bytes.Bytes.new()
-        let _ = read_range(folders, log, state, op, opened, 0, 1, 0, mut first)?
-    }
+    if folders.list[opened.folder].fetch is .Whole { fetch_whole(folders, log, state, op, opened)? }
     register(state, move opened)
 }
 
