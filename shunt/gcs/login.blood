@@ -1,0 +1,210 @@
+namespace shunt.gcs
+
+/// How to reach Google Cloud Storage. Without a login, only buckets that are open to everyone can be read.
+pub struct Access {
+    pub login: Option<Login> = .None
+    /// The project that pays for buckets where the reader pays. Empty means that nothing is billed.
+    pub bill_to: str = ""
+    /// Lets a name such as `report.csv#1642651542972116` mean that version of `report.csv`. A file whose
+    /// own name ends in `#` and digits cannot be read then.
+    pub old_versions: bool = false
+}
+
+/// shunt never looks for a login by itself, and never tries another one when it is refused.
+pub enum Login {
+    /// The contents of a service account's key file, or of the file that
+    /// `gcloud auth application-default login` writes.
+    File(std.Redacted<str>)
+    /// The account of the Google machine that the program runs on.
+    Machine
+    /// An access token. shunt cannot renew it, and it ends after about an hour.
+    Token(std.Redacted<str>)
+}
+
+/// Google's libraries renew a token this long before its end. A Google machine gives out the same
+/// token until 5 minutes before its end.
+const RENEW_BEFORE: i64 = 225
+/// Files that wait for a sign-in that fails do not all repeat it.
+const REMEMBER_FAILURE: i64 = 10
+
+/// The token that all files of a source share. Times are seconds since 1970.
+priv struct Held {
+    token: str = ""
+    ends: i64 = 0
+    failure: Option<shunt.Failure> = .None
+    failed: i64 = 0
+}
+
+priv fn nobody_signed_in() -> std.sync.Mutex<Held> { std.sync.Mutex.new<Held>(Held {}) }
+
+priv fn forget(move held: std.sync.Mutex<Held>) { let _ = std.sync.Mutex.into_inner(move held) }
+
+/// A token that is still good. While one task signs in, the others wait for its result.
+priv fn token(login: Login, held: std.sync.Mutex<Held>) -> str needs { http.Client, std.sys.Clock, Machine } fails { shunt.Failure } {
+    if login is .Token(given) { return given.expose().to_owned() }
+    held.with { mut h =>
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        if now < h.ends - RENEW_BEFORE { return h.token.clone() }
+        let recent: Option<shunt.Failure> = if now < h.failed + REMEMBER_FAILURE { h.failure.clone() } else { .None }
+        let why = recent ?? match try sign_in(login, now) {
+            .Ok(got) => {
+                h = Held { token: got.access_token.clone(), ends: now + got.expires_in.to_i64() }
+                return h.token.clone()
+            },
+            .Err(new) => {
+                h.failure = .Some(new.clone())
+                h.failed = now
+                new.clone()
+            },
+        }
+        if now < h.ends { return h.token.clone() }
+        fail why
+    }
+}
+
+@derive(std.Json)
+priv struct Token {
+    access_token: str
+    expires_in: u32
+}
+
+priv fn sign_in(login: Login, now: i64) -> Token needs { http.Client, Machine } fails { shunt.Failure } {
+    let (reply, who) = match login {
+        .File(contents) => (shunt.https.send(sign_in_request(read_login(contents.expose())?, now)?)?, "Google's sign-in service"),
+        _ => (ask_machine()?, "the Google machine"),
+    }
+    let text = std.text.from_utf8_lossy(reply.body)
+    // None of these is about a file, so none may become "missing" or "forbidden".
+    if reply.status is 400 | 401 | 403 | 404 {
+        let why = std.json.decode<SignInError>(text) catch { _ => SignInError {} }
+        fail .Refused("$who, status ${reply.status}: ${shown("${why.error} ${why.error_description}", login, "")}")
+    }
+    if reply.status != 200 { fail .BadReply("$who, status ${reply.status}") }
+    std.json.decode<Token>(text) catch { _ => fail .BadReply("$who gave no token") }
+}
+
+@derive(std.Json)
+priv struct SignInError {
+    error: str = ""
+    error_description: str = ""
+}
+
+@derive(std.Json)
+priv struct LoginFile {
+    @std.Json(rename: "type")
+    kind: str = ""
+    universe_domain: str = "googleapis.com"
+    // Of a service account.
+    client_email: str = ""
+    private_key_id: str = ""
+    private_key: str = ""
+    // Of a gcloud login.
+    client_id: str = ""
+    client_secret: str = ""
+    refresh_token: str = ""
+}
+
+priv fn read_login(contents: str) -> LoginFile fails { shunt.Failure } {
+    let file = std.json.decode<LoginFile>(contents) catch {
+        std.json.Bad { field, .. } => fail .Refused("the login file cannot be understood${if field is .Some(name) { ", at $name" } else { "" }}")
+    }
+    let needed: Vec<(str, str)> = match file.kind {
+        "service_account" => [("client_email", file.client_email.clone()), ("private_key", file.private_key.clone())],
+        "authorized_user" => [("client_id", file.client_id.clone()), ("client_secret", file.client_secret.clone()), ("refresh_token", file.refresh_token.clone())],
+        "external_account" | "impersonated_service_account" => fail .Refused("a login file of the kind ${file.kind} is not supported"),
+        // Anything else is not shown: a damaged file could hold a secret here.
+        _ => fail .Refused("the login file is of another kind than a key file or a gcloud login"),
+    }
+    for (name, value) in needed {
+        if value.is_empty() { fail .Refused("the login file has no $name") }
+    }
+    if file.universe_domain != "googleapis.com" { fail .Refused("the login file is for another cloud than Google's own") }
+    file
+}
+
+/// The login goes to this address only, whatever the login file says.
+const SIGN_IN: str = "https://oauth2.googleapis.com/token"
+
+priv fn sign_in_request(file: LoginFile, now: i64) -> http.ClientRequest fails { shunt.Failure } {
+    let fields: Vec<(str, str)> = if file.kind == "service_account" {
+        [("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"), ("assertion", signed_claim(file, now)?)]
+    } else {
+        [("grant_type", "refresh_token"), ("client_id", file.client_id.clone()), ("client_secret", file.client_secret.clone()), ("refresh_token", file.refresh_token.clone())]
+    }
+    let body = ""
+    for (name, value) in fields {
+        if !body.is_empty() { body.push("&") }
+        body.push("$name=")
+        std.url.encode_component(mut body, value)
+    }
+    let request = http.ClientRequest.post(SIGN_IN).with_text_body(body)
+    request.headers.set("Content-Type", "application/x-www-form-urlencoded") catch { _ => fail .BadReply("cannot send Content-Type") }
+    request
+}
+
+@derive(std.Json)
+priv struct Header {
+    alg: str = "RS256"
+    typ: str = "JWT"
+    kid: str
+}
+
+@derive(std.Json)
+priv struct Claim {
+    iss: str
+    scope: str = "https://www.googleapis.com/auth/devstorage.read_only"
+    aud: str = SIGN_IN
+    iat: i64
+    exp: i64
+}
+
+/// What a key file proves: that its account asks for a token that can only read, now.
+priv fn signed_claim(file: LoginFile, now: i64) -> str fails { shunt.Failure } {
+    let header = std.json.encode(Header { kid: file.private_key_id.clone() })
+    let claim = std.json.encode(Claim { iss: file.client_email.clone(), iat: now, exp: now + 3600 })
+    let text = "${std.enc.base64_str(header, .UrlNoPad)}.${std.enc.base64_str(claim, .UrlNoPad)}"
+    let signature = rs256(file.private_key, text) catch { _ => fail .Refused("the private_key in the login file cannot be used") }
+    "$text.${std.enc.base64_str(signature, .UrlNoPad)}"
+}
+
+/// A message of Google for `log.last`, without anything from the login.
+priv fn shown(message: str, login: Login, token: str) -> str {
+    let hidden: Vec<str> = [token.clone()]
+    if login is .File(contents) {
+        let file = read_login(contents.expose()) ?? LoginFile {}
+        for value in [file.client_email, file.private_key_id, file.private_key, file.client_id, file.client_secret, file.refresh_token] { hidden.push(value.clone()) }
+    }
+    let text = std.text.trim(message).split("\n")[0].clone()
+    for value in hidden {
+        if !value.is_empty() { text = std.text.replace(text, value, "...") }
+    }
+    let words = text.split(" ").map { word => if word.contains("@") { "..." } else { word.clone() } }
+    let out = std.text.join(words, " ")
+    out[..std.text.floor_char_boundary(out, 300)].clone()
+}
+
+/// Asks the Google machine that the program runs on.
+priv shareable service Machine {
+    fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Failure };
+}
+
+/// The program's own HTTP client refuses such an address, and that stays so: this connection is used
+/// for nothing else.
+priv layer LiveMachine: Machine needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+    fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Failure } {
+        provide { http.LiteralLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), http.Client.Retry(http.RetryConfig.backoff(http.BackoffOptions {})) } {
+            shunt.https.send(request.clone())?
+        }
+    }
+}
+
+priv fn ask_machine() -> http.ClientResponse needs { Machine } fails { shunt.Failure } {
+    let request = http.ClientRequest.get("http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token").with_timeout(http.ClientTimeout { connect_ms: 2_000, total_ms: 5_000 })
+    request.headers.set("Metadata-Flavor", "Google") catch { _ => fail .BadReply("cannot send Metadata-Flavor") }
+    let reply = Machine.ask(request) catch {
+        why => fail if why is .Unreachable(text) { shunt.Failure.Unreachable("no Google machine answered: $text") } else { why.clone() }
+    }
+    // Machines of other clouds have something at this address too.
+    if reply.headers.get("Metadata-Flavor") != .Some("Google") { fail .Refused("no Google machine answered") }
+    reply
+}

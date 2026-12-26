@@ -1,0 +1,184 @@
+namespace shunt.gcs
+
+priv fn key_file() -> LoginFile {
+    LoginFile { kind: "service_account", client_email: "reader@p.iam.gserviceaccount.com", private_key_id: "key-7", private_key: KEY.clone() }
+}
+
+priv fn user_file() -> LoginFile {
+    LoginFile { kind: "authorized_user", client_id: "id+1", client_secret: "se/cret", refresh_token: "1//re=fresh&" }
+}
+
+priv fn login(file: LoginFile) -> Login {
+    .File(std.Redacted.new(std.json.encode(file)))
+}
+
+priv fn stub(status: u16, body: str) -> http.StubReply {
+    .Ok { status, body: std.bytes.of_str(body) }
+}
+
+priv fn new_token(name: str) -> http.StubReply {
+    stub(200, "{\"access_token\":\"$name\",\"expires_in\":3600,\"token_type\":\"Bearer\"}")
+}
+
+/// The token for a source that nobody used before.
+priv fn first_token(login: Login) -> str needs { http.Client, std.sys.Clock, Machine } fails { shunt.Failure } {
+    let held = nobody_signed_in()
+    defer forget(move held)
+    token(login, held)?
+}
+
+priv fn sent_form() -> str needs { http.ClientStubCtrl } {
+    match http.ClientStubCtrl.requests()[0].body {
+        .Text { data } => data.clone(),
+        _ => "",
+    }
+}
+
+/// Stands for the Google machine that the program runs on.
+priv layer ScriptedMachine(status: u16, flavor: str, body: str): Machine {
+    fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Failure } {
+        assert request.url == "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"
+        assert request.headers.get("Metadata-Flavor") == .Some("Google")
+        let headers = http.ClientHeaders.new()
+        headers.set("Metadata-Flavor", flavor) catch { _ => assert false }
+        http.ClientResponse { status, headers, body: std.bytes.of_str(body) }
+    }
+}
+
+test "a key file signs in for reading only, and only at Google" {
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(new_token("t1")) }), std.sys.Clock.Test, ScriptedMachine(500, "", "") } {
+        std.sys.Clock.TestControl.advance(std.time.seconds(1000))
+        let contents = std.text.replace(std.json.encode(key_file()), "{", "{\"token_uri\":\"https://elsewhere.test/token\",\"project_id\":\"p\",")
+        assert first_token(.File(std.Redacted.new(contents)))? == "t1"
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url == "https://oauth2.googleapis.com/token" && sent[0].method is .Post
+        assert sent[0].headers.get("Content-Type") == .Some("application/x-www-form-urlencoded")
+        let data = sent_form()
+        let start = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion="
+        let parts = std.text.strip_prefix(data, start)?.split(".").map { part => part.clone() }
+        assert parts.len() == 3
+        assert std.text.from_utf8(std.enc.base64_decode_vec(parts[0], .UrlNoPad)?)? == "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"key-7\"}"
+        assert std.text.from_utf8(std.enc.base64_decode_vec(parts[1], .UrlNoPad)?)? == "{\"iss\":\"reader@p.iam.gserviceaccount.com\",\"scope\":\"https://www.googleapis.com/auth/devstorage.read_only\",\"aud\":\"https://oauth2.googleapis.com/token\",\"iat\":1000,\"exp\":4600}"
+        assert std.enc.base64_decode_vec(parts[2], .UrlNoPad)? == rs256(KEY, "${parts[0]}.${parts[1]}")?
+    }
+}
+
+test "a gcloud login is sent as it is" {
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(new_token("t1")) }), std.sys.Clock.Test, ScriptedMachine(500, "", "") } {
+        assert first_token(login(user_file()))? == "t1"
+        assert sent_form() == "grant_type=refresh_token&client_id=id%2B1&client_secret=se%2Fcret&refresh_token=1%2F%2Fre%3Dfresh%26"
+    }
+}
+
+test "a machine gives its token, and a ready token asks nobody" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Test } {
+        provide { ScriptedMachine(200, "Google", "{\"access_token\":\"m1\",\"expires_in\":3599,\"token_type\":\"Bearer\"}") } {
+            assert first_token(.Machine)? == "m1"
+        }
+        provide { ScriptedMachine(200, "", "{\"access_token\":\"m1\",\"expires_in\":3599}") } {
+            assert (try first_token(.Machine)) == .Err(.Refused("no Google machine answered"))
+            assert first_token(.Token(std.Redacted.new("ready")))? == "ready"
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a token is shared, and renewed shortly before its end" {
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(new_token("t1")) }), std.sys.Clock.Test, ScriptedMachine(500, "", "") } {
+        let held = nobody_signed_in()
+        defer forget(move held)
+        let user = login(user_file())
+        assert token(user, held)? == "t1"
+        http.ClientStubCtrl.set_default_reply(.Some(new_token("t2")))
+        std.sys.Clock.TestControl.advance(std.time.seconds(3600 - 226))
+        assert token(user, held)? == "t1" && http.ClientStubCtrl.request_count() == 1
+        std.sys.Clock.TestControl.advance(std.time.seconds(2))
+        assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 2
+
+        // While renewing fails, the old token still works until its end.
+        http.ClientStubCtrl.set_default_reply(.Some(stub(503, "")))
+        std.sys.Clock.TestControl.advance(std.time.seconds(3599))
+        assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 3
+        std.sys.Clock.TestControl.advance(std.time.seconds(1))
+        assert (try token(user, held)) is .Err(.BadReply(_)) && http.ClientStubCtrl.request_count() == 3
+        http.ClientStubCtrl.set_default_reply(.Some(new_token("t3")))
+        std.sys.Clock.TestControl.advance(std.time.seconds(9))
+        assert token(user, held)? == "t3"
+    }
+}
+
+test "many files at once sign in once" {
+    for (next, good) in [(new_token("t1"), true), (stub(400, "{\"error\":\"invalid_grant\"}"), false)] {
+        provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(next.clone()) }), ScriptedMachine(500, "", "") } {
+            let held = nobody_signed_in()
+        defer forget(move held)
+            let user = login(user_file())
+            let files: Vec<u64> = []
+            for i in 0u64..64 { files.push(i) }
+            let got = std.tasks.par_map_dynamic(files, 64) { _ => (try token(user, held)) == .Ok("t1") }
+            assert got.len() == 64
+            for one in got { assert one == good }
+            assert http.ClientStubCtrl.request_count() == 1
+        }
+    }
+}
+
+test "a login that is refused is never a missing or forbidden file" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Test } {
+        for status in [400u16, 401, 403, 404] {
+            http.ClientStubCtrl.set_default_reply(.Some(stub(status, "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid grant: account not found\"}")))
+            provide { ScriptedMachine(status, "Google", "<h1>no account</h1>") } {
+                assert (try first_token(login(key_file()))) == .Err(.Refused("Google's sign-in service, status $status: invalid_grant Invalid grant: account not found"))
+                assert (try first_token(.Machine)) == .Err(.Refused("the Google machine, status $status: "))
+            }
+        }
+        for (status, body) in [(302u16, ""), (412, ""), (500, ""), (200, "<h1>hello</h1>"), (200, "{\"access_token\":\"t\"}")] {
+            http.ClientStubCtrl.set_default_reply(.Some(stub(status, body)))
+            provide { ScriptedMachine(status, "Google", body) } {
+                for who in [login(key_file()), login(user_file()), Login.Machine] { assert (try first_token(who)) is .Err(.BadReply(_)) }
+            }
+        }
+        http.ClientStubCtrl.set_default_reply(.Some(.Err { kind: .Transport { detail: "cut" } }))
+        provide { ScriptedMachine(500, "", "") } {
+            assert (try first_token(login(user_file()))) is .Err(.Unreachable(_))
+        }
+    }
+}
+
+test "a login file that cannot be used is refused, and nothing in it is shown" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Test, ScriptedMachine(500, "", "") } {
+        for (contents, told) in [
+            ("", "cannot be understood"),
+            ("SECRET", "cannot be understood"),
+            ("{\"type\":\"service_account\",\"private_key\":7,\"client_email\":\"SECRET\"}", "at private_key"),
+            ("{\"client_email\":\"SECRET\"}", "another kind"),
+            ("{\"type\":\"SECRET\"}", "another kind"),
+            ("{\"type\":\"external_account\",\"audience\":\"SECRET\"}", "external_account"),
+            ("{\"type\":\"impersonated_service_account\",\"client_id\":\"SECRET\"}", "impersonated_service_account"),
+            (std.json.encode(LoginFile { client_email: "", private_key: "SECRET", ..key_file() }), "no client_email"),
+            (std.json.encode(LoginFile { private_key: "SECRET", ..key_file() }), "private_key"),
+            (std.json.encode(LoginFile { refresh_token: "", client_secret: "SECRET", ..user_file() }), "no refresh_token"),
+            (std.json.encode(LoginFile { universe_domain: "SECRET", ..user_file() }), "another cloud"),
+        ] {
+            let got = try first_token(.File(std.Redacted.new(contents.clone())))
+            assert got is .Err(.Refused(why)) && why.contains(told) && !why.contains("SECRET")
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "messages of Google are shown without the login" {
+    let user = login(user_file())
+    assert shown("reader@p.iam.gserviceaccount.com does not have access, key se/cret, token t1\nmore", user, "t1") == "... does not have access, key ..., token ..."
+    assert shown("key-7 of <me@h.test>", login(key_file()), "") == "... of ..."
+    let long = ""
+    for _ in 0..200 { long.push("\u{e9}\u{20ac}") }
+    assert shown(long, .Machine, "").len() == 300
+}
+
+test "a computer outside Google is told so" {
+    provide { std.sys.Host, LiveMachine } {
+        let why = (try ask_machine()).err()
+        assert why is .Some(.Unreachable(text)) && text.contains("no Google machine answered") || why == .Some(.Refused("no Google machine answered"))
+    }
+}
