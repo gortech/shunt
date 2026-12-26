@@ -65,14 +65,15 @@ test "an address names a bucket at the service, and a folder in it" {
             ("https://s3.test", "s3://b/csv", "https://s3.test/b/csv/"),
             ("https://s3.test", "s3://b/csv/", "https://s3.test/b/csv/"),
             ("https://s3.test", "s3://b.c/my folder/100%", "https://s3.test/b.c/my%20folder/100%25/"),
-            ("", "s3://b/csv", "https://s3.us-east-1.amazonaws.com/b/csv/"),
+            ("", "s3://b/csv", "https://s3.eu-west-3.amazonaws.com/b/csv/"),
         ] {
-            provide { shunt.Source.End, S3("s3", Service { address: service.clone(), ..at_service() }) } {
+            provide { shunt.Source.End, S3("s3", Service { address: service.clone(), s3_region: "eu-west-3", ..at_service() }) } {
                 answer(first_byte())
                 let known = shunt.Source.describe(place(address, "x/a#b %41+é"))?
                 assert known == shunt.Described { size: 9, version: .Some("\"v1\"") }
                 assert asked() == ["GET ${url}x/a%23b%20%2541%2B%C3%A9"]
                 assert http.ClientStubCtrl.requests()[0].headers.get("Range") == .Some("bytes=0-0")
+                assert (http.ClientStubCtrl.requests()[0].headers.get("Authorization") ?? "").contains("/eu-west-3/s3/aws4_request")
             }
         }
         provide { shunt.Source.End, S3("s3", at_service()) } {
@@ -127,8 +128,10 @@ test "an empty file and a file without a version are described" {
             http.ClientStubCtrl.clear_routes()
             answer(reply(206, [("Content-Range", "bytes 0-0/9"), ("ETag", "W/\"v1\"")], "a"))
             assert shunt.Source.describe(place("s3://b", "f"))?.version == .None
-            answer(reply(206, [("Content-Range", "bytes 0-0/*")], "a"))
-            assert (try shunt.Source.describe(place("s3://b", "f"))) is .Err(.BadReply(_))
+            for range in ["bytes 0-0/*", "bytes 0-0/0"] {
+                answer(reply(206, [("Content-Range", range.clone())], "a"))
+                assert (try shunt.Source.describe(place("s3://b", "f"))) is .Err(.BadReply(_))
+            }
         }
     }
 }

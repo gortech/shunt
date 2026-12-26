@@ -57,6 +57,7 @@ priv fn s3_describe(url: str) -> shunt.Described needs { http.Client } fails { s
     shunt.https.check(reply, 206)?
     let total = std.text.strip_prefix(reply.headers.get("Content-Range") ?? "", "bytes 0-0/") ?? ""
     let size = std.num.parse_u64(total) catch { _ => fail .BadReply("no stated size") }
+    if size == 0 { fail .BadReply("a first byte of an empty file") }
     shunt.Described { size, version: shunt.https.version(reply) }
 }
 

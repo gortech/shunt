@@ -50,7 +50,9 @@ grants: [
 ]
 ```
 
-This page describes the version after `v0.1.0`. Its packages are:
+This page describes the version after `v0.1.0`. `shunt.s3`, `HttpsWithToken` and `fetch_all` are not in `v0.1.0`. To use
+them before the next release, replace `tag: "v0.1.0"` in every shunt line with `rev: "..."` and the full ID of the latest
+commit on `main`. The packages are:
 
 | Package | What it is for |
 |---|---|
@@ -58,9 +60,9 @@ This page describes the version after `v0.1.0`. Its packages are:
 | `shunt.https` | Websites, with or without an access token |
 | `shunt.s3` | S3 buckets, with or without keys: see [S3 buckets](#s3-buckets) |
 
-`shunt` now needs `caps: [.Fs, .Scheduler]`. For S3 buckets, add a line for `shunt.s3`: copy the one of `shunt.https`, and
-change the name and the path to `shunt/s3`. Keep the line of `shunt.https`, because `shunt.s3` uses it. With your own
-source, you need only `shunt` and no grants.
+From that version on, `shunt` needs `caps: [.Fs, .Scheduler]`. For S3 buckets, add a line for `shunt.s3`: copy the one of
+`shunt.https`, and change the name and the path to `shunt/s3`. Keep the line of `shunt.https`, because `shunt.s3` uses
+it. With your own source, you need only `shunt` and no grants.
 
 ## Folder options
 
