@@ -15,9 +15,7 @@ priv struct Item {
     name: str
 }
 
-/// Lists what is directly in a folder of a bucket.
 priv fn gcs_list(access: Access, token: str, folder: Place, enough: Option<u64>) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
-    // What all names in the folder begin with.
     let start = if folder.name.is_empty() { "" } else { "${folder.name}/" }
     let question = "o?delimiter=%2F&fields=kind,nextPageToken,prefixes,items(name)&prefix=${encoded(start)}"
     if enough is .Some(n) { question.push("&maxResults=$n") }
@@ -32,7 +30,7 @@ priv fn gcs_list(access: Access, token: str, folder: Place, enough: Option<u64>)
         let page = std.json.decode<Page>(std.text.from_utf8_lossy(reply.body)) catch { _ => fail .BadReply("the reply is not a whole listing") }
         if page.kind != "storage#objects" { fail .CannotList("the reply is not a listing of a bucket") }
         let names = page.items.map { item => item.name.clone() }
-        for name in page.prefixes { names.push(name.clone()) }
+        names.append_cloned(page.prefixes)
         for name in names {
             let .Ok(rest) = try std.text.strip_prefix(name, start) else { fail .BadReply("`$name` is not in the folder that was asked for") }
             there = true

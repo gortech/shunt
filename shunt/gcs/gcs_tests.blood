@@ -115,7 +115,7 @@ test "bytes are asked for at one version, and compared with their checksum" {
             assert read(data(), Access {}, "f").0 == "hello"
         }
         for (wrong, why) in [
-            (whole("hellO", "7"), "checksum"),
+            (reply(200, [("x-goog-generation", "7"), ("x-goog-hash", "crc32c=mnG7TA==")], "hellO"), "checksum"),
             (reply(200, [("x-goog-generation", "7"), ("x-goog-hash", "crc32c=AJeS4A==")], "hello"), "checksum"),
             (reply(200, [("x-goog-generation", "7")], "hello"), "checksum"),
             (whole("hello", "8"), "Changed"),

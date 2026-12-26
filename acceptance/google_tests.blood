@@ -15,13 +15,8 @@ priv fn from_token(token: str) -> shunt.gcs.Access {
     shunt.gcs.Access { login: .Some(.Token(std.Redacted.new(token.clone()))) }
 }
 
-/// Uploads a file to the bucket for files.
-priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse needs { std.sys.Env, http.Client } fails { http.ClientError } {
-    let url = "https://storage.googleapis.com/${google("FILES")}"
-    for part in name.split("/") {
-        url.push("/")
-        std.url.encode_component(mut url, part)
-    }
+priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse needs { std.sys.Env, http.Client } fails { http.ClientError, shunt.Failure } {
+    let url = shunt.https.file_url("https://storage.googleapis.com/${google("FILES")}", name)?
     provide { http.Client.Bearer(token.clone()) } { http.Client.put(url, .Bytes { data: data.clone() })? }
 }
 

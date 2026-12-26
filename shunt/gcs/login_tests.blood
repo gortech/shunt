@@ -20,7 +20,6 @@ priv fn new_token(name: str) -> http.StubReply {
     stub(200, "{\"access_token\":\"$name\",\"expires_in\":3600,\"token_type\":\"Bearer\"}")
 }
 
-/// The token for a source that nobody used before.
 priv fn first_token(login: Login) -> str needs { http.Client, std.sys.Clock, Machine } fails { shunt.Failure } {
     let held = nobody_signed_in()
     defer forget(move held)
@@ -120,6 +119,25 @@ test "many files at once sign in once" {
             for one in got { assert one == good }
             assert http.ClientStubCtrl.request_count() == 1
         }
+    }
+}
+
+/// A machine that takes 11 seconds to fail, and says when it did.
+priv layer SlowMachine: Machine needs { std.sys.Clock.TestControl } {
+    fn ask(_request: http.ClientRequest) -> http.ClientResponse fails { shunt.Failure } {
+        std.sys.Clock.TestControl.advance(std.time.seconds(11))
+        fail .Unreachable("after ${std.sys.Clock.TestControl.reading()}")
+    }
+}
+
+test "a sign-in that takes long to fail is not repeated by the files that waited" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Test, SlowMachine } {
+        let held = nobody_signed_in()
+        defer forget(move held)
+        let first = try token(.Machine, held)
+        assert first.is_err() && (try token(.Machine, held)) == first
+        std.sys.Clock.TestControl.advance(std.time.seconds(10))
+        assert (try token(.Machine, held)) != first
     }
 }
 

@@ -9,29 +9,29 @@ pub layer Gcs(name: str, access: Access): shunt.Source needs { shunt.Source, htt
     fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
         if file.source != name { return shunt.Source.describe(file)? }
         let place = gcs_place(file)?
-        let token = provide { LiveMachine } { token_for(access, held)? }
+        let token = token_for(access, held)?
         provide { WithToken(token) } { gcs_describe(access, token, place)? }
     }
 
     fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         let place = gcs_place(file)?
-        let token = provide { LiveMachine } { token_for(access, held)? }
+        let token = token_for(access, held)?
         provide { WithToken(token) } { gcs_fetch(access, token, place, known, range)? }
     }
 
     fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         let place = gcs_place(folder)?
-        let token = provide { LiveMachine } { token_for(access, held)? }
+        let token = token_for(access, held)?
         provide { WithToken(token) } { gcs_list(access, token, place, enough)? }
     }
 }
 
 /// Without a login, the token is empty and is not sent.
-priv fn token_for(access: Access, held: std.sync.Mutex<Held>) -> str needs { http.Client, std.sys.Clock, Machine } fails { shunt.Failure } {
+priv fn token_for(access: Access, held: std.sync.Mutex<Held>) -> str needs { http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } fails { shunt.Failure } {
     let .Some(login) = access.login else { return "" }
-    token(login, held)?
+    provide { LiveMachine } { token(login, held)? }
 }
 
 /// Blood's `http.Client.Redirects` drops this header on the way to another server.
@@ -45,7 +45,6 @@ priv layer WithToken(token: str): http.Client needs { http.Client } {
     ..
 }
 
-/// A name in a bucket.
 priv struct Place {
     bucket: str
     name: str
@@ -144,8 +143,8 @@ priv fn gcs_fetch(access: Access, token: str, place: Place, known: shunt.Describ
 
 /// `sums` look like `crc32c=n03x6A==,md5=...`.
 priv fn has_checksum(sums: [str], bytes: [u8]) -> bool {
-    let sum = std.hash.crc32c(bytes)
-    let own = [(sum >> 24).to_u8(), (sum >> 16 & 255).to_u8(), (sum >> 8 & 255).to_u8(), (sum & 255).to_u8()]
+    let own: Vec<u8> = []
+    own.push_u32_be(std.hash.crc32c(bytes))
     let want = "crc32c=${std.enc.base64_str(own, .Standard)}"
     sums.any { line => line.split(",").any { one => std.text.trim(one) == want } }
 }

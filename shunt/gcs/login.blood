@@ -39,11 +39,13 @@ priv fn nobody_signed_in() -> std.sync.Mutex<Held> { std.sync.Mutex.new<Held>(He
 
 priv fn forget(move held: std.sync.Mutex<Held>) { let _ = std.sync.Mutex.into_inner(move held) }
 
+priv fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
 /// A token that is still good. While one task signs in, the others wait for its result.
 priv fn token(login: Login, held: std.sync.Mutex<Held>) -> str needs { http.Client, std.sys.Clock, Machine } fails { shunt.Failure } {
     if login is .Token(given) { return given.expose().to_owned() }
     held.with { mut h =>
-        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        let now = seconds()
         if now < h.ends - RENEW_BEFORE { return h.token.clone() }
         let recent: Option<shunt.Failure> = if now < h.failed + REMEMBER_FAILURE { h.failure.clone() } else { .None }
         let why = recent ?? match try sign_in(login, now) {
@@ -53,7 +55,8 @@ priv fn token(login: Login, held: std.sync.Mutex<Held>) -> str needs { http.Clie
             },
             .Err(new) => {
                 h.failure = .Some(new.clone())
-                h.failed = now
+                // Signing in can take longer than the failure is remembered.
+                h.failed = seconds()
                 new.clone()
             },
         }
@@ -183,7 +186,6 @@ priv fn shown(message: str, login: Option<Login>, token: str) -> str {
     out[..std.text.floor_char_boundary(out, 300)].clone()
 }
 
-/// Asks the Google machine that the program runs on.
 priv shareable service Machine {
     fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Failure };
 }
