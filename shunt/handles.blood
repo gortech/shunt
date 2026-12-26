@@ -75,7 +75,7 @@ priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
         } catch { failure => fail source_failed(log, op, opened.path, folder, failure) }
     }
     fix_bytes(mut opened, sha256_of(bytes))
-    if known.size > 0 { keep(state, keep_dir(folder, opened), piece_key(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
+    if known.size > 0 { keep(state, keep_dir(folder, opened), .Whole, piece_key(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
     note_down(folder, log, state, op, opened.path, opened.file, .File { known, sha256: opened.sha256.clone() })?
 }
 
@@ -138,7 +138,7 @@ priv fn copy_next(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<S
         while at < stop {
             let next = std.num.min(at + piece, stop)
             let part = if next - at == bytes.len() { std.mem.take(mut bytes) } else { bytes.view_of()[at - start..next - start].to_vec() }
-            keep(state, keep_dir(folder, opened), piece_key(opened, piece, at / piece), move part) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) }
+            keep(state, keep_dir(folder, opened), folder.fetch, piece_key(opened, piece, at / piece), move part) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) }
             at = next
         }
     }

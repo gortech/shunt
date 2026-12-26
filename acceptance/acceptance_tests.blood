@@ -356,6 +356,7 @@ test "a list that was fetched in parallel can be read when the source is gone" {
     }
 }
 
+@derive(Copy)
 priv struct Busy {
     now: u64 = 0
     most: u64 = 0
