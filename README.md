@@ -30,7 +30,7 @@ provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } 
 [examples/read](examples/read/main.blood) is the complete program. When something fails, `log.last` says which
 operation, path and source, and why.
 
-shunt is read-only. It is at an early stage, so its API can change from one version to the next.
+shunt is read-only. It is at an early stage, so its API can change at any time.
 
 ## Setup
 
@@ -39,8 +39,9 @@ You need [Blood 0.0.23](https://github.com/anomalyco/blood#get-started). Add thi
 
 ```blood
 deps: [
-    Dep { name: "shunt", source: .Git { url: "https://github.com/gortech/shunt", tag: "v0.1.0", path: "shunt" }, caps: [.Fs] }
-    Dep { name: "shunt.https", source: .Git { url: "https://github.com/gortech/shunt", tag: "v0.1.0", path: "shunt/https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "shunt", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt" }, caps: [.Fs, .Scheduler] }
+    Dep { name: "shunt.https", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "shunt.s3", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/s3" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 ]
 grants: [
@@ -50,19 +51,14 @@ grants: [
 ]
 ```
 
-This page describes the version after `v0.1.0`. `shunt.s3`, `HttpsWithToken` and `fetch_all` are not in `v0.1.0`. To use
-them before the next release, replace `tag: "v0.1.0"` in every shunt line with `rev: "..."` and the full ID of the latest
-commit on `main`. The packages are:
-
 | Package | What it is for |
 |---|---|
 | `shunt` | Folders, local copies and lockfiles |
 | `shunt.https` | Websites, with or without an access token |
 | `shunt.s3` | S3 buckets, with or without keys: see [S3 buckets](#s3-buckets) |
 
-From that version on, `shunt` needs `caps: [.Fs, .Scheduler]`. For S3 buckets, add a line for `shunt.s3`: copy the one of
-`shunt.https`, and change the name and the path to `shunt/s3`. Keep the line of `shunt.https`, because `shunt.s3` uses
-it. With your own source, you need only `shunt` and no grants.
+Leave out `shunt.s3` if you read no buckets. It needs `shunt.https`, so keep both if you do. With your own source, you
+need only `shunt` and no grants.
 
 ## Folder options
 
