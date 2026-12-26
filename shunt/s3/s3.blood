@@ -1,0 +1,75 @@
+namespace shunt.s3
+
+/// Files in S3 buckets, for folders whose source is `name`. Their addresses look like
+/// `s3://bucket/folder`. Other sources do not get the keys in `service`.
+pub layer S3(name: str, service: Service): shunt.Source needs { shunt.Source, http.Client, std.sys.Clock } {
+    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+        if file.source != name { return shunt.Source.describe(file)? }
+        let (bucket, key) = s3_place(service, file)?
+        provide { Signed(service) } { s3_describe(shunt.https.file_url(bucket, key)?)? }
+    }
+
+    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+        if file.source != name { return shunt.Source.fetch(file, known, range)? }
+        let (bucket, key) = s3_place(service, file)?
+        provide { Signed(service) } {
+            let reply = shunt.https.ask_for_file(shunt.https.file_url(bucket, key)?, known, range)?
+            s3_refusal(reply)?
+            shunt.https.fetched(move reply, known, range)?
+        }
+    }
+
+    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+        if folder.source != name { return shunt.Source.list(folder, enough)? }
+        let (bucket, key) = s3_place(service, folder)?
+        provide { Signed(service) } { s3_list(bucket, if key.is_empty() { "" } else { "$key/" }, enough)? }
+    }
+}
+
+/// The web address of the bucket, and the name in the whole bucket.
+priv fn s3_place(service: Service, place: shunt.Place) -> (str, str) fails { shunt.Failure } {
+    let address: view str = place.address
+    let path = std.text.strip_prefix(address, "s3://") catch { _ => fail .BadAddress("not an s3:// address: $address") }
+    let folder = std.text.strip_suffix(path, "/") ?? path.clone()
+    let whole = if place.name.is_empty() { folder } else { "$folder/${place.name}" }
+    let (bucket, key) = match try whole.split_once("/") {
+        .Ok(cut) => (cut.before.clone(), cut.after.clone()),
+        .Err(_) => (whole.clone(), ""),
+    }
+    if bucket.is_empty() { fail .BadAddress("no bucket in $address") }
+    let host = if service.address.is_empty() { "https://s3.${service.s3_region}.amazonaws.com" } else { std.text.strip_suffix(service.address, "/") ?? service.address.clone() }
+    ("$host/$bucket", key)
+}
+
+priv fn s3_describe(url: str) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
+    let request = http.ClientRequest.get(url)
+    // A refused HEAD gives no reason. The first byte costs the same, and its reply gives one.
+    request.headers.set("Range", "bytes=0-0") catch { _ => fail .BadReply("cannot send Range") }
+    request.max_response_bytes = 65_536
+    let reply = shunt.https.send(move request)?
+    s3_refusal(reply)?
+    // An empty file has no first byte.
+    if reply.status == 416 || reply.status == 200 {
+        let whole = shunt.https.send(http.ClientRequest.head(url))?
+        s3_refusal(whole)?
+        return shunt.https.described(whole)?
+    }
+    shunt.https.check(reply, 206)?
+    let total = std.text.strip_prefix(reply.headers.get("Content-Range") ?? "", "bytes 0-0/") ?? ""
+    let size = std.num.parse_u64(total) catch { _ => fail .BadReply("no stated size") }
+    if size == 0 { fail .BadReply("a first byte of an empty file") }
+    shunt.Described { size, version: shunt.https.version(reply) }
+}
+
+/// Fails when an S3 service refuses a request. Only `NoSuchKey` and `AccessDenied` are about the file.
+/// "No such bucket" can mean a wrong region, and a 404 without a reason another server.
+priv fn s3_refusal(reply: http.ClientResponse) fails { shunt.Failure } {
+    let refused = (reply.status >= 300 && reply.status <= 401) || reply.status == 403 || reply.status == 404
+    if !refused { return }
+    let text = std.text.from_utf8_lossy(reply.body)
+    let reason = between(text, "Code").get(0) ?? "no reason given"
+    if reason == "NoSuchKey" { return }
+    if reason == "AccessDenied" { fail .Forbidden }
+    let bucket_region = reply.headers.get("x-amz-bucket-region") ?? between(text, "Region").get(0) ?? return fail .Refused(reason)
+    fail .Refused("$reason, the bucket is in the region $bucket_region")
+}

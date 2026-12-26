@@ -30,7 +30,7 @@ provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } 
 [examples/read](examples/read/main.blood) is the complete program. When something fails, `log.last` says which
 operation, path and source, and why.
 
-shunt is read-only. It is at an early stage, so its API can change from one version to the next.
+shunt is read-only. It is at an early stage, so its API can change at any time.
 
 ## Setup
 
@@ -39,8 +39,9 @@ You need [Blood 0.0.23](https://github.com/anomalyco/blood#get-started). Add thi
 
 ```blood
 deps: [
-    Dep { name: "shunt", source: .Git { url: "https://github.com/gortech/shunt", tag: "v0.1.0", path: "shunt" }, caps: [.Fs] }
-    Dep { name: "shunt.https", source: .Git { url: "https://github.com/gortech/shunt", tag: "v0.1.0", path: "shunt/https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "shunt", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt" }, caps: [.Fs, .Scheduler] }
+    Dep { name: "shunt.https", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "shunt.s3", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/s3" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 ]
 grants: [
@@ -50,8 +51,14 @@ grants: [
 ]
 ```
 
-`shunt` is the core. `shunt.https` reads public web addresses and public S3 buckets. With your own source instead of
-`shunt.https`, you need only the first line and no grants.
+| Package | What it is for |
+|---|---|
+| `shunt` | Folders, local copies and lockfiles |
+| `shunt.https` | Websites, with or without an access token |
+| `shunt.s3` | S3 buckets, with or without keys: see [S3 buckets](#s3-buckets) |
+
+Leave out `shunt.s3` if you read no buckets. It needs `shunt.https`, so keep both if you do. With your own source, you
+need only `shunt` and no grants.
 
 ## Folder options
 
@@ -75,14 +82,13 @@ grants: [
 With `listing: true`, code that lists or walks folders works on remote ones, unchanged:
 
 ```blood
-// shunt.Folder { path: "/data", source: "web", address: "https://noaa-ghcn-pds.s3.amazonaws.com", listing: true }
+// shunt.Folder { path: "/data", source: "noaa", address: "s3://noaa-ghcn-pds", listing: true }
 for entry in std.fs_ops.walk_dir("/data/csv/by_year")? {
     if entry.path.ends_with(".csv") { std.sys.Stdio.write_out("${entry.path}\n")? }
 }
 ```
 
-- `shunt.https` lists public S3 and Google Cloud Storage buckets, and folders in them. Other websites cannot be listed,
-  so do not use the option there.
+- `shunt.s3` can list buckets and the folders in them. Websites cannot be listed, so do not use the option there.
 - A missing file costs two requests instead of one, because it could be a folder.
 - A listing is complete or it fails. It also fails when a local folder could not hold a name, such as a file and a
   folder with the same name. `log.last` says which one.
@@ -108,24 +114,74 @@ for cause in failed { std.sys.Stdio.write_out("${cause.path}: ${cause.why}\n")? 
   changed.
 - Fetched files stay in memory unless you use `keep: .Folder`. With `.Recording`, all of them are added to the lockfile,
   even if nothing reads them, and recording a very long list is slow.
-- Some connections can fail when you open many. Add retries: see the next section.
+- Some connections can fail when you open many. Add retries: see
+  [Access tokens, retries and redirects](#access-tokens-retries-and-redirects).
 
 With `fetch: .Pieces`, code that reads a large file from start to end gets more at a time: up to 4 MiB per request, but
 never more in advance than it has already read. On a slow connection, a single read can therefore take longer. Code that
 jumps around a file gets 64 KiB at a time.
 
-## Retries, access tokens and redirects
+## S3 buckets
 
-These come from Blood's `http` package. Put them between the HTTP client and `shunt.https`:
+`shunt.s3` reads buckets on Amazon S3 and on services that work like it, such as Scaleway or MinIO. A bucket that is open
+to everyone needs no keys:
+
+```blood
+// shunt.Folder { path: "/data", source: "noaa", address: "s3://noaa-ghcn-pds", listing: true }
+provide { shunt.Source.End, shunt.s3.S3("noaa", shunt.s3.Service {}), shunt.Remote(folders, log) } {
+    let line = first_line("/data/ghcnd-countries.txt")?
+}
+```
+
+For a private bucket, give the keys. For a service other than Amazon, also give its address:
+
+```blood
+// shunt.Folder { path: "/data", source: "private", address: "s3://my-bucket/reports", listing: true }
+let scaleway = shunt.s3.Service {
+    address: "https://s3.fr-par.scw.cloud"
+    s3_region: "fr-par"
+    keys: .Some(shunt.s3.Keys {
+        id: std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
+        secret: std.Redacted.new(std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "")
+    })
+}
+provide { shunt.Source.End, shunt.s3.S3("private", scaleway), shunt.Remote(folders, log) } {
+    let line = first_line("/data/2026.csv")?
+}
+```
+
+- The keys are used only for the folders of their own source. For two accounts, add two sources with different names.
+- shunt does not look for keys, save them or show them in an error. For temporary keys, also set `session_token`. shunt
+  does not renew them.
+- When the service refuses a key, `log.last` gives its reason, such as `SignatureDoesNotMatch`. This is never taken for
+  a missing file. An unknown bucket is refused as well, because that can mean that the region is wrong.
+- If the bucket may not be listed, a missing file is "forbidden". Use `forbidden_is_missing` then.
+- Public Google Cloud Storage buckets work too, with `address: "https://storage.googleapis.com"`.
+- Local copies are not encrypted, and reading them needs no key. After changing the account or the service, use another
+  source name or another local folder. Otherwise the files that were saved before are used.
+- S3 needs no redirects. If other folders do, install `shunt.Source.End` and `shunt.s3.S3` in an outer `provide`, and
+  `http.Client.Redirects` with the rest inside it. Otherwise a redirected request loses its signature, so the file looks
+  "forbidden", and the session token goes to the other server.
+- For a service on your own computer, use this client instead of `http.Client.Live`:
+  `http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })`.
+
+## Access tokens, retries and redirects
+
+`shunt.https.HttpsWithToken` sends an access token with every request for the folders of its own source, and with no
+others. Retries and redirects come from Blood's `http` package. Put them between the HTTP client and the sources:
 
 ```blood
 provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
     provide {
         http.Client.Redirects(http.RedirectConfig {})
         http.Client.Retry(http.RetryConfig.backoff(http.BackoffOptions {}))
-        http.Client.Bearer(token)
     } {
-        provide { shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+        provide {
+            shunt.Source.End
+            shunt.https.Https("web")
+            shunt.https.HttpsWithToken("models", std.Redacted.new(token))
+            shunt.Remote(folders, log)
+        } {
             let line = first_line("/data/ghcnd-countries.txt")?
         }
     }
@@ -133,9 +189,10 @@ provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } 
 ```
 
 - `Redirects` follows redirects, which some sites need, such as Hugging Face. They can lead outside the listed address.
-- `Retry` tries up to 3 times when a connection fails or the server is busy.
-- `Bearer` sends the token to **every** web folder. Leave it out unless all of them should get it, and keep it after
-  `Redirects`: before it, the token is also sent to the servers that redirects lead to.
+  The token does not go to another server.
+- `Retry` tries up to 3 times when a connection fails or the server is busy. It works for S3 sources too.
+- A site that answers 401 refuses the token, and that is an error. Some sites answer 403 instead. With
+  `forbidden_is_missing`, a wrong token then looks like a missing file.
 
 ## Working offline, and with the same data every time
 
@@ -177,6 +234,9 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 - `list` gives what is directly in a folder. You can leave it out: the source then has no listings.
 - Pass requests for other source names on to `shunt.Source`, in `list` too. Otherwise the sources below yours cannot
   list.
+- Answer `Refused` when a key is wrong, and `Forbidden` only when a good key may not read the file.
+- If the source works over HTTP, use the functions in [shunt/https/requests.blood](shunt/https/requests.blood). They send
+  the requests and check that a reply holds exactly the bytes that were asked for, as `shunt.https` and `shunt.s3` do.
 - If the source itself uses `std.sys.Fs`, install it in a `provide` outside the one with `shunt.Remote`.
 - Name a package `shunt_sftp`, not `shunt.sftp`: Blood reserves `shunt.` for this project.
 
@@ -191,7 +251,8 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 - HTTPS relies on the server's strong `ETag`: a change the server does not report goes unnoticed. Compressed
   replies are refused.
 - Redirects are errors unless you install `http.Client.Redirects`.
-- Blood's TLS code is unaudited and supports only TLS 1.3.
+- Blood's TLS code is unaudited and supports only TLS 1.3. Website tokens and session tokens are sent over it. An S3
+  secret is never sent.
 - SQLite needs about 20 requests to open a database and 4 per query, so use a client that reuses connections,
   such as `http.Client.Live`. Reopen the database after it is replaced. WAL mode works unless there is a `-shm`
   file.
@@ -200,8 +261,10 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 
 ```
 blood pkg fetch                    # once, to download the packages
-blood test --skip-tag live         # no internet needed
+blood test --skip-tag live --skip-tag minio    # no internet needed
 blood test acceptance --tag live
+acceptance/minio.sh                            # S3 with keys, needs Docker
+acceptance/outside.sh                          # the last commit, as another project gets it
 ```
 
 This project does not accept outside contributions.

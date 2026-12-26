@@ -167,7 +167,7 @@ test "without the option nothing is listed, and a missing file costs one request
 }
 
 test "a listing that fails never says that the folder is missing" {
-    let failures: Vec<Failure> = [.Forbidden, .Changed, .Unreachable("no route"), .BadReply("odd"), .BadAddress("odd"), .CannotList("odd"), .NoSource]
+    let failures: Vec<Failure> = [.Forbidden, .Changed, .Unreachable("no route"), .BadReply("odd"), .BadAddress("odd"), .CannotList("odd"), .Refused("odd"), .NoSource]
     for forbidden_is_missing in [true, false] {
         let server = holding(["b/c"])
         defer Shared.release_mutex<Server>(move server)
@@ -198,7 +198,7 @@ priv fn close(server: Shared<Mutex<Server>>, folder: str, failure: Failure) {
 }
 
 test "a walk only skips a folder that is forbidden or gone" {
-    for (failure, skipped) in [(Failure.Forbidden, true), (.Missing, true), (.Changed, false), (.Unreachable("odd"), false), (.BadReply("odd"), false), (.CannotList("odd"), false)] {
+    for (failure, skipped) in [(Failure.Forbidden, true), (.Missing, true), (.Changed, false), (.Unreachable("odd"), false), (.BadReply("odd"), false), (.CannotList("odd"), false), (.Refused("odd"), false)] {
         let server = holding(["a", "b/c"])
         defer Shared.release_mutex<Server>(move server)
         close(server, "b", failure)

@@ -60,6 +60,10 @@ pub enum Failure {
     BadAddress(str)
     /// The source cannot list this folder, or a local folder could not hold what is in it.
     CannotList(str)
+    /// The source refuses access as such, for this reason: the key or token is wrong, expired or
+    /// missing, for example. This says nothing about the file, so use [[Forbidden]] only when the key
+    /// is good and may not read this one.
+    Refused(str)
     /// No installed source has the name the folder gives.
     NoSource
 }

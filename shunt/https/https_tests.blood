@@ -185,6 +185,16 @@ test "a place that names another source goes to the source below" {
     }
 }
 
+test "a website cannot be listed" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Https("web"), HttpsWithToken("site", std.Redacted.new("secret")) } {
+        for source in ["web", "site"] {
+            assert (try shunt.Source.list(shunt.Place { source: source.clone(), address: "https://h.test", name: "" }, .None)) is .Err(.CannotList(_))
+        }
+        assert (try shunt.Source.list(shunt.Place { source: "other", address: "https://h.test", name: "" }, .None)) == .Err(.NoSource)
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
 test "each error status has its own cause" {
     for (status, cause) in [(403u16, shunt.Failure.Forbidden), (404u16, .Missing), (412u16, .Changed)] {
         let described = try describe(reply(status, [], "")?, place("f"))

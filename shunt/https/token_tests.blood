@@ -1,0 +1,90 @@
+namespace shunt.https
+
+priv fn authorizations() -> Vec<str> needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" }
+}
+
+test "only the source that has the token sends it" {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    let folders = shunt.Folders.new([
+        shunt.Folder { path: "/open", source: "open", address: "https://h.test", fetch: .Pieces },
+        shunt.Folder { path: "/private", source: "private", address: "https://h.test", fetch: .Pieces },
+    ])?
+    let config = http.ClientStubConfig {
+        routes: [
+            http.StubRoute.any(.Any, sized([("ETag", "\"v1\"")])?),
+        ],
+    }
+    provide { std.sys.MemFs, http.Client.Stub(move config), shunt.Source.End, Https("open"), HttpsWithToken("private", std.Redacted.new("secret")), shunt.Remote(folders, log) } {
+        for (path, token) in [("/open", "none"), ("/private", "Bearer secret")] {
+            http.ClientStubCtrl.clear_requests()
+            assert std.sys.Fs.exists("$path/f")?
+            let _ = try std.sys.Fs.read("$path/f")
+            let sent = authorizations()
+            assert sent.len() >= 3
+            for one in sent { assert one == token }
+        }
+    }
+}
+
+test "a token that cannot be sent is not shown" {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "https://h.test" }])?
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, HttpsWithToken("web", std.Redacted.new("sec\nret")), shunt.Remote(folders, log) } {
+        let got = try std.sys.Fs.read("/data/f")
+        assert got.is_err()
+        let told = Shared.with_mutex(log) { mut l => "${l.last}" }
+        assert told.contains("Authorization") && !told.contains("sec") && !told.contains("ret")
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a redirect to another host does not take the token along" {
+    let moved = headers([("Location", "https://elsewhere.test/moved")])?
+    let config = http.ClientStubConfig {
+        routes: [http.StubRoute.any(.Exact { path: "/moved" }, sized([])?)],
+        default_reply: .Some(.Ok { status: 302, headers: moved }),
+    }
+    provide { http.Client.Stub(move config), http.Client.Redirects(http.RedirectConfig {}), shunt.Source.End, HttpsWithToken("https", std.Redacted.new("secret")) } {
+        assert shunt.Source.describe(place("f"))?.size == 9
+        assert authorizations() == ["Bearer secret", "none"]
+    }
+}
+
+test "a refused token is never a missing file" {
+    for (status, forbidden_is_missing) in [(401u16, false), (401u16, true), (403u16, false)] {
+        let log = shunt.Log.new()
+        defer Shared.release_mutex<shunt.Log>(move log)
+        let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "https://h.test", forbidden_is_missing }])?
+        provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(status, [], "")?) }), shunt.Source.End, HttpsWithToken("web", std.Redacted.new("old")), shunt.Remote(folders, log) } {
+            match try std.sys.Fs.read("/data/f") {
+                .Ok(_) => assert false,
+                .Err(e) => if status == 401 { assert e.kind is .Other { .. } } else { assert e.kind is .Denied },
+            }
+            let told = Shared.with_mutex(log) { mut l => "${l.last}" }
+            assert told.contains(if status == 401 { "Refused" } else { "Forbidden" })
+        }
+    }
+}
+
+test "without a token, a site that wants one refuses access too" {
+    let described = try describe(reply(401, [], "")?, place("f"))
+    assert described.err() is .Some(.Refused(why)) && why.contains("401")
+}
+
+test "a file is found once the token is right" {
+    provide { std.sys.MemFs } {
+        for (token, status) in [("old", 401u16), ("new", 200u16)] {
+            let log = shunt.Log.new()
+            defer Shared.release_mutex<shunt.Log>(move log)
+            let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "https://h.test", keep: .Folder("/kept"), data: .Kept, forbidden_is_missing: true }])?
+            let answer = reply(status, [("Content-Length", "9"), ("ETag", "\"v1\"")], "")?
+            provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(move answer) }), shunt.Source.End, HttpsWithToken("web", std.Redacted.new(token.clone())), shunt.Remote(folders, log) } {
+                let there = try std.sys.Fs.exists("/data/f")
+                if status == 200 { assert there == .Ok(true) } else { assert there.is_err() }
+            }
+        }
+    }
+}
