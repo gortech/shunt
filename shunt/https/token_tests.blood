@@ -1,6 +1,5 @@
 namespace shunt.https
 
-/// The `Authorization` of every request that was sent.
 priv fn authorizations() -> Vec<str> needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" }
 }
@@ -17,7 +16,7 @@ test "only the source that has the token sends it" {
             http.StubRoute.any(.Any, sized([("ETag", "\"v1\"")])?),
         ],
     }
-    provide { std.sys.MemFs, http.Client.Stub(move config), shunt.Source.End, HttpsWithToken("private", std.Redacted.new("secret")), Https("open"), shunt.Remote(folders, log) } {
+    provide { std.sys.MemFs, http.Client.Stub(move config), shunt.Source.End, Https("open"), HttpsWithToken("private", std.Redacted.new("secret")), shunt.Remote(folders, log) } {
         for (path, token) in [("/open", "none"), ("/private", "Bearer secret")] {
             http.ClientStubCtrl.clear_requests()
             assert std.sys.Fs.exists("$path/f")?

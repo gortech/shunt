@@ -7,6 +7,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 rev=$(git -C "$repo" rev-parse HEAD)
 project=$(mktemp -d)
 trap 'rm -rf "$project"' EXIT
+trap 'exit 1' INT TERM
 
 web='[.Clock, .Fs, .Net, .Process, .Random, .Scheduler]'
 cat >"$project/package.blood" <<PACKAGE

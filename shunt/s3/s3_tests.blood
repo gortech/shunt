@@ -14,7 +14,6 @@ priv fn reply(status: u16, pairs: Vec<(str, str)>, body: str) -> http.StubReply 
     .Ok { status, headers, body: std.bytes.of_str(body) }
 }
 
-/// How a service answers for the first byte of a file of 9 bytes.
 priv fn first_byte() -> http.StubReply {
     reply(206, [("Content-Range", "bytes 0-0/9"), ("ETag", "\"v1\"")], "a")
 }
@@ -32,7 +31,6 @@ priv fn answer(move next: http.StubReply) needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.clear_requests()
 }
 
-/// Every request as its method and address.
 priv fn asked() -> Vec<str> needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.requests().map { request => "${http.method_name(request.method)} ${request.url}" }
 }
@@ -51,6 +49,7 @@ priv fn failures(login: Login, next: http.StubReply) -> Vec<shunt.Failure> needs
         if (try shunt.Source.list(place("s3://b", ""), .None)) is .Err(why) { out.push(why.clone()) }
         assert http.ClientStubCtrl.request_count() == 1
     }
+    assert out.len() == 3
     out
 }
 
@@ -137,7 +136,7 @@ test "only a service that denies access to a file calls it forbidden" {
             for why in failures(at_service(), next) { assert why == .Refused(reason.clone()) }
         }
         let gone = failures(at_service(), refusal(404, "NoSuchKey"))
-        assert gone.len() == 3 && gone[0] == .Missing && gone[1] == .Missing && gone[2] is .CannotList(_)
+        assert gone[0] == .Missing && gone[1] == .Missing && gone[2] is .CannotList(_)
         for busy in failures(at_service(), refusal(503, "SlowDown")) { assert busy is .BadReply(_) }
         for cut in failures(at_service(), .Err { kind: .Transport { detail: "cut" } }) { assert cut is .Unreachable(_) }
     }

@@ -4,7 +4,7 @@
 set -eu
 
 name="shunt-minio-$$"
-trap 'docker rm --force "$name" >/dev/null 2>&1 || true' EXIT
+trap 'docker rm --force --volumes "$name" >/dev/null 2>&1 || true' EXIT
 trap 'exit 1' INT TERM
 
 docker run --detach --name "$name" --publish 127.0.0.1::9000 \
