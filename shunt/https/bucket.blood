@@ -59,7 +59,7 @@ priv fn https_ask(url: str) -> str needs { http.Client } fails { shunt.Failure }
     let text = std.text.from_utf8_lossy(reply.body)
     if reply.status == 404 && text.contains("<Code>NoSuchBucket</Code>") { fail .Missing }
     // Any other refusal of the request itself comes from a server that is not a bucket.
-    if reply.status >= 400 && reply.status < 500 && reply.status != 403 && reply.status != 429 { fail .CannotList("status ${reply.status}, not a bucket listing") }
+    if reply.status >= 400 && reply.status < 500 && reply.status != 401 && reply.status != 403 && reply.status != 429 { fail .CannotList("status ${reply.status}, not a bucket listing") }
     https_check(reply, 200)?
     text
 }

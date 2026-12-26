@@ -18,6 +18,25 @@ pub layer Https(name: str): shunt.Source needs { shunt.Source, http.Client } {
     }
 }
 
+/// The same as [[Https]], and it sends this access token with every request. Other sources do not
+/// get the token.
+pub layer HttpsWithToken(name: str, token: std.Redacted<str>): shunt.Source needs { shunt.Source, http.Client } {
+    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+        if file.source != name { return shunt.Source.describe(file)? }
+        provide { http.Client.Bearer(token.expose().to_owned()) } { https_describe(file)? }
+    }
+
+    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+        if file.source != name { return shunt.Source.fetch(file, known, range)? }
+        provide { http.Client.Bearer(token.expose().to_owned()) } { https_fetch(file, known, range)? }
+    }
+
+    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+        if folder.source != name { return shunt.Source.list(folder, enough)? }
+        provide { http.Client.Bearer(token.expose().to_owned()) } { https_list(folder, enough)? }
+    }
+}
+
 priv fn https_describe(file: shunt.Place) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
     let reply = https_send(http.ClientRequest.head(https_url(file)?))?
     https_check(reply, 200)?
@@ -93,6 +112,7 @@ priv fn https_failure(error: http.ClientError) -> shunt.Failure {
 }
 
 priv fn https_check(reply: http.ClientResponse, status: u16) fails { shunt.Failure } {
+    if reply.status == 401 { fail .Refused("status 401, no valid token") }
     if reply.status == 404 { fail .Missing }
     if reply.status == 403 { fail .Forbidden }
     if reply.status == 412 { fail .Changed }
