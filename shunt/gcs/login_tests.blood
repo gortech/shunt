@@ -169,11 +169,11 @@ test "a login file that cannot be used is refused, and nothing in it is shown" {
 
 test "messages of Google are shown without the login" {
     let user = login(user_file())
-    assert shown("reader@p.iam.gserviceaccount.com does not have access, key se/cret, token t1\nmore", user, "t1") == "... does not have access, key ..., token ..."
-    assert shown("key-7 of <me@h.test>", login(key_file()), "") == "... of ..."
+    assert shown("reader@p.iam.gserviceaccount.com does not have access, key se/cret, token t1\nmore", .Some(user), "t1") == "... does not have access, key ..., token ..."
+    assert shown("key-7 of <me@h.test>", .Some(login(key_file())), "") == "... of ..."
     let long = ""
     for _ in 0..200 { long.push("\u{e9}\u{20ac}") }
-    assert shown(long, .Machine, "").len() == 300
+    assert shown(long, .None, "").len() == 300
 }
 
 test "a computer outside Google is told so" {

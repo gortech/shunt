@@ -77,7 +77,7 @@ priv fn sign_in(login: Login, now: i64) -> Token needs { http.Client, Machine } 
     // None of these is about a file, so none may become "missing" or "forbidden".
     if reply.status is 400 | 401 | 403 | 404 {
         let why = std.json.decode<SignInError>(text) catch { _ => SignInError {} }
-        fail .Refused("$who, status ${reply.status}: ${shown("${why.error} ${why.error_description}", login, "")}")
+        fail .Refused("$who, status ${reply.status}: ${shown("${why.error} ${why.error_description}", .Some(login.clone()), "")}")
     }
     if reply.status != 200 { fail .BadReply("$who, status ${reply.status}") }
     std.json.decode<Token>(text) catch { _ => fail .BadReply("$who gave no token") }
@@ -168,9 +168,9 @@ priv fn signed_claim(file: LoginFile, now: i64) -> str fails { shunt.Failure } {
 }
 
 /// A message of Google for `log.last`, without anything from the login.
-priv fn shown(message: str, login: Login, token: str) -> str {
+priv fn shown(message: str, login: Option<Login>, token: str) -> str {
     let hidden: Vec<str> = [token.clone()]
-    if login is .File(contents) {
+    if login is .Some(.File(contents)) {
         let file = read_login(contents.expose()) ?? LoginFile {}
         for value in [file.client_email, file.private_key_id, file.private_key, file.client_id, file.client_secret, file.refresh_token] { hidden.push(value.clone()) }
     }

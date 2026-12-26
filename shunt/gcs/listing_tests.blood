@@ -1,0 +1,121 @@
+namespace shunt.gcs
+
+/// One page of a listing. `rest` is what follows Google's mark.
+priv fn page(rest: str) -> http.StubReply {
+    reply(200, [], "{\"kind\":\"storage#objects\"$rest}")
+}
+
+/// The address of a page of the folder that all names in it begin with `start`.
+priv fn page_url(start: str, more: str) -> str {
+    "${STORAGE}b/o?delimiter=%2F&fields=kind,nextPageToken,prefixes,items(name)&prefix=$start$more"
+}
+
+priv fn on_page(more: str, move next: http.StubReply) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: page_url("my%20folder%2F", more) }, move next))
+}
+
+priv fn file(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_folder: false } }
+
+priv fn folder(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_folder: true } }
+
+test "names in a listing are those in the folder, from all pages" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Gcs("gcs", Access {}) } {
+        on_page("", page(",\"nextPageToken\":\"a=/\",\"items\":[{\"name\":\"my folder/\"},{\"name\":\"my folder/a+b %2F#\\\"\\\\\\u00e9\"}],\"prefixes\":[\"my folder/c d/\"]"))
+        on_page("&pageToken=a%3D%2F", page(",\"nextPageToken\":\"b\""))
+        on_page("&pageToken=b", page(",\"items\":[{\"name\":\"my folder/z\"}]"))
+        for (address, inner) in [("gs://b/my folder", ""), ("gs://b", "my folder")] {
+            assert shunt.Source.list(place(address, inner), .None)? == [file("a+b %2F#\"\\\u{e9}"), folder("c d"), file("z")]
+        }
+        http.ClientStubCtrl.clear_requests()
+        on_page("&maxResults=1", page(",\"nextPageToken\":\"b\",\"items\":[{\"name\":\"my folder/a\"}]"))
+        assert shunt.Source.list(place("gs://b", "my folder"), .Some(1))? == [file("a")]
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "an empty bucket is there, and a folder without anything is not" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Gcs("gcs", Access {}) } {
+        answer(page(""))
+        assert shunt.Source.list(place("gs://b", ""), .None)?.is_empty()
+        assert (try shunt.Source.list(place("gs://b", "no"), .None)) == .Err(.Missing)
+        answer(page(",\"items\":[{\"name\":\"kept/\"}]"))
+        assert shunt.Source.list(place("gs://b", "kept"), .None)?.is_empty()
+    }
+}
+
+test "a listing that is not whole, or not Google's, fails" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Gcs("gcs", Access {}) } {
+        for next in [
+            reply(200, [], ""),
+            reply(200, [], "{\"kind\":\"storage#objects\",\"items\":[{\"name\":\"csv/a\"}"),
+            reply(200, [], "{\"items\":[{\"name\":\"csv/a\"}]}"),
+            reply(200, [], "{\"kind\":\"other\",\"items\":[{\"name\":\"csv/a\"}]}"),
+            page(",\"items\":[{\"name\":\"other/a\"}]"),
+            page(",\"items\":[{\"name\":\"csv/a\"}],\"nextPageToken\":\"same\""),
+        ] {
+            answer(next.clone())
+            let got = try shunt.Source.list(place("gs://b", "csv"), .None)
+            assert got is .Err(.BadReply(_)) || got is .Err(.CannotList(_))
+        }
+    }
+}
+
+test "a file whose name reads as an old version stops a listing that could mix them up" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
+        for old_versions in [true, false] {
+            provide { shunt.Source.End, Gcs("gcs", Access { old_versions }) } {
+                answer(page(",\"items\":[{\"name\":\"notes#12\"}]"))
+                let got = try shunt.Source.list(place("gs://b", ""), .None)
+                if old_versions { assert got is .Err(.CannotList(why)) && why.contains("notes#12") } else { assert got == .Ok([file("notes#12")]) }
+                answer(page(",\"prefixes\":[\"notes#12/\"]"))
+                assert shunt.Source.list(place("gs://b", ""), .None)? == [folder("notes#12")]
+            }
+        }
+    }
+}
+
+test "a refusal stops a walk, and is not recorded" {
+    for (status, message) in [(403u16, NO_BILLING), (404, NO_BUCKET), (401, "Invalid Credentials"), (403, "Insufficient Permission")] {
+        provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+            let log = shunt.Log.new()
+            defer Shared.release_mutex<shunt.Log>(move log)
+            let folders = shunt.Folders.new([shunt.Folder { data: .Recording("/data.lock"), forbidden_is_missing: true, listing: true, ..data() }])?
+            provide { shunt.Source.End, Gcs("gcs", Access {}), shunt.Remote(folders, log) } {
+                answer(said(status, message)[0].clone())
+                assert (try std.fs_ops.walk_dir("/data")).is_err()
+            }
+            assert !(std.sys.Fs.read_text("/data.lock") ?? "").contains("gcs")
+        }
+    }
+}
+
+test "recorded files hold no login, and a locked run needs none" {
+    let recording = shunt.Folder { keep: .Folder("/kept"), data: .Recording("/data.lock"), listing: true, ..data() }
+    let locked = shunt.Folder { data: .Locked("/data.lock"), ..recording.clone() }
+    let nothing = Access { login: .Some(.File(std.Redacted.new(""))) }
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+        for (used, access, online) in [(recording, Access { login: .Some(login(key_file())) }, true), (locked, nothing, false)] {
+            if online {
+                serve(details(5, "7"), whole("hello", "7"), "7")
+                http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: page_url("", "") }, page(",\"items\":[{\"name\":\"f\"}]")))
+            } else {
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.clear_requests()
+            }
+            let log = shunt.Log.new()
+            defer Shared.release_mutex<shunt.Log>(move log)
+            let folders = shunt.Folders.new([used.clone()])?
+            provide { shunt.Source.End, Gcs("gcs", access), shunt.Remote(folders, log) } {
+                assert std.sys.Fs.list("/data")? == [std.sys.DirEntry { name: "f", kind: .File }]
+                assert std.sys.Fs.read_text("/data/f")? == "hello"
+            }
+            assert http.ClientStubCtrl.requests().is_empty() == !online
+        }
+        let texts: Vec<str> = [std.sys.Fs.read_text("/data.lock")?]
+        for entry in std.sys.Fs.list("/kept")? { texts.push(std.sys.Fs.read_text("/kept/${entry.name}")?) }
+        assert texts.len() >= 2
+        for text in texts {
+            for hidden in ["gserviceaccount", "key-7", "PRIVATE", "t1"] { assert !text.contains(hidden) }
+        }
+    }
+}

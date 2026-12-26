@@ -19,6 +19,7 @@ Package {
         Dep { name: "shunt", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt" }, caps: [.Fs, .Scheduler] }
         Dep { name: "shunt.https", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/https" }, caps: $web }
         Dep { name: "shunt.s3", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/s3" }, caps: $web }
+        Dep { name: "shunt.gcs", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/gcs" }, caps: $web }
         Dep { name: "http", source: .Blood, caps: $web }
     ]
     grants: [
