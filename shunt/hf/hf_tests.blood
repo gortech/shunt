@@ -65,15 +65,15 @@ priv fn asked() -> Vec<str> needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.requests().map { request => "${http.method_name(request.method)} ${request.url}" }
 }
 
-priv fn with_token(token: str) -> Access { Access { token: .Some(std.Redacted.new(token.clone())) } }
+priv fn with_token(token: str) -> Config { Config { token: .Some(std.Redacted.new(token.clone())) } }
 
 priv fn data() -> shunt.Folder { shunt.Folder { path: "/data", source: "hf", address: "hf://datasets/o/n" } }
 
-priv fn read(folder: shunt.Folder, access: Access, name: str) -> (str, str) needs { std.sys.Fs, http.Client, std.sys.Clock } {
+priv fn read(folder: shunt.Folder, access: Config, name: str) -> (str, str) needs { std.sys.Fs, http.Client, std.sys.Clock } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([folder.clone()]) catch { shunt.Folder.Error { why, .. } => return (why, "") }
-    provide { shunt.Source.End, Hf("hf", access), shunt.Remote(folders, log) } {
+    provide { shunt.Source.End, Source("hf", access), shunt.Remote(folders, log) } {
         let got = std.sys.Fs.read_text("/data/$name") catch {
             std.sys.IoError { kind, .. } => "$kind",
             std.Malformed { .. } => "not text",
@@ -83,7 +83,7 @@ priv fn read(folder: shunt.Folder, access: Access, name: str) -> (str, str) need
 }
 
 test "an address names a repository, a branch and a folder" {
-    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Hf("hf", Access {}) } {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Source("hf", Config {}) } {
         for (address, repo, branch, start) in [
             ("hf://o/n", "models/o/n", "main", ""),
             ("hf://o/n/", "models/o/n", "main", ""),
@@ -112,7 +112,7 @@ test "an address names a repository, a branch and a folder" {
 }
 
 test "an address without an owner and a name is refused" {
-    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Hf("hf", Access {}) } {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Source("hf", Config {}) } {
         for (address, why) in [
             ("hf://gpt2", "no owner"),
             ("hf://datasets/squad", "no owner"),
@@ -136,12 +136,12 @@ test "a file is asked for at the commit that last changed it" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
         for hash in [HELLO_GIT, HELLO_SHA] {
             serve(about(5, hash, OLD), reply(200, [("ETag", "\"other\"")], "hello"), OLD)
-            assert read(data(), Access {}, "f").0 == "hello"
+            assert read(data(), Config {}, "f").0 == "hello"
             assert asked() == ["POST ${HUB}api/datasets/o/n/paths-info/main", "GET ${bytes_url(OLD)}"]
             assert http.ClientStubCtrl.requests()[1].headers.get("If-Match") == .None
         }
         serve(about(0, EMPTY_GIT, OLD), reply(500, [], ""), OLD)
-        assert read(data(), Access {}, "f").0 == ""
+        assert read(data(), Config {}, "f").0 == ""
         assert http.ClientStubCtrl.request_count() == 1
         for body in [
             "",
@@ -155,7 +155,7 @@ test "a file is asked for at the commit that last changed it" {
             "[{\"type\":\"link\",\"path\":\"f\",\"oid\":\"$HELLO_GIT\",\"size\":5,\"lastCommit\":{\"id\":\"$OLD\"}}]",
         ] {
             serve(reply(200, [], body), reply(200, [], "hello"), OLD)
-            let (got, told) = read(data(), Access {}, "f")
+            let (got, told) = read(data(), Config {}, "f")
             assert got == "Input/output error" && told.contains("BadReply")
         }
     }
@@ -169,12 +169,12 @@ test "a repository can use SHA-256 for its commits and hashes" {
     for (body, want) in [("hello", "hello"), ("hellO", "Input/output error")] {
         provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
             serve(reply(200, [], question), reply(200, [], body), commit)
-            assert read(data(), Access {}, "f").0 == want
+            assert read(data(), Config {}, "f").0 == want
             // In the address, it is a commit like any other.
             serve(reply(500, [], ""), reply(200, [], body), commit)
             on("${HUB}api/datasets/o/n/tree/$commit?limit=1000", reply(200, [], question))
             let folder = shunt.Folder { address: "hf://datasets/o/n@$commit", ..data() }
-            for _ in 0..2 { assert read(folder, Access {}, "f").0 == want }
+            for _ in 0..2 { assert read(folder, Config {}, "f").0 == want }
         }
     }
 }
@@ -184,7 +184,7 @@ test "every open gets the newest file, and an unchanged one is not downloaded ag
         let folder = shunt.Folder { keep: .Folder("/kept"), ..data() }
         for (commit, hash, text, requests) in [(OLD, HELLO_GIT, "hello", 2u64), (OLD, HELLO_GIT, "hello", 1), (NEW, OLDER_GIT, "older", 2)] {
             serve(about(5, hash, commit), reply(200, [], text), commit)
-            assert read(folder, Access {}, "f").0 == text
+            assert read(folder, Config {}, "f").0 == text
             assert http.ClientStubCtrl.request_count() == requests
         }
     }
@@ -194,7 +194,7 @@ test "bytes with another hash are not used, and not kept" {
     for hash in [HELLO_GIT, HELLO_SHA] {
         provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
             serve(about(5, hash, OLD), reply(200, [], "hellO"), OLD)
-            let (got, told) = read(shunt.Folder { keep: .Folder("/kept"), ..data() }, Access {}, "f")
+            let (got, told) = read(shunt.Folder { keep: .Folder("/kept"), ..data() }, Config {}, "f")
             assert got == "Input/output error" && told.contains("do not have the hash")
             assert !std.sys.Fs.exists("/kept")? || std.sys.Fs.list("/kept")?.is_empty()
         }
@@ -209,7 +209,7 @@ test "a file replaced while it is read in pieces is read to its end, or not at a
             let log = shunt.Log.new()
             defer Shared.release_mutex<shunt.Log>(move log)
             let folders = shunt.Folders.new([shunt.Folder { fetch: .Pieces, ..data() }])?
-            provide { shunt.Source.End, Hf("hf", Access {}), shunt.Remote(folders, log) } {
+            provide { shunt.Source.End, Source("hf", Config {}), shunt.Remote(folders, log) } {
                 serve(about(65_537, HELLO_SHA, OLD), part.clone(), OLD)
                 let file = std.sys.Fs.open("/data/f", .Read)?
                 defer std.sys.Fs.close_quiet(move file)
@@ -237,16 +237,16 @@ test "a locked run gets the recorded version back while the history has it" {
     ] {
         provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
             serve(about(5, HELLO_GIT, OLD), reply(200, [], "hello"), OLD)
-            assert read(recording, Access {}, "f").0 == "hello"
+            assert read(recording, Config {}, "f").0 == "hello"
             serve(about(5, hash, NEW), reply(200, [], now), NEW)
             on(bytes_url(OLD), old.clone())
-            let (got, told) = read(locked, Access {}, "f")
+            let (got, told) = read(locked, Config {}, "f")
             assert got == want
             assert asked()[0] == "GET ${bytes_url(OLD)}"
             if want != "hello" { assert told.contains("Changed") }
         }
     }
-    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Hf("hf", Access {}) } {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Source("hf", Config {}) } {
         for version in ["", "main", "main-$HELLO_GIT", OLD, "$OLD-", "$OLD-../x", "$OLD/../../x-$HELLO_GIT"] {
             assert (try shunt.Source.fetch(place("hf://o/n", "f"), shunt.Source.Described { size: 5, version: .Some(version.clone()) }, .None)) is .Err(.BadReply(_))
         }
@@ -266,7 +266,7 @@ priv fn only_the_site_gets_the_token() needs { http.Client, http.ClientStubCtrl,
         shunt.Folder { path: "/open", source: "open", address: "hf://datasets/o/n", listing: true },
         shunt.Folder { path: "/site", source: "site", address: "${HUB}datasets/o/n/resolve/main" },
     ]) catch { _ => return assert false }
-    provide { shunt.Source.End, Hf("mine", with_token("mine")), Hf("open", Access {}), shunt.https.Https("site"), shunt.Remote(folders, log) } {
+    provide { shunt.Source.End, Source("mine", with_token("mine")), Source("open", Config {}), shunt.https.Source("site", shunt.https.Config {}), shunt.Remote(folders, log) } {
         for (path, want) in [("/mine", "Bearer mine"), ("/open", "none")] {
             serve(about(5, HELLO_SHA, OLD), reply(302, [("Location", "https://cdn.test/f?sig=s")], ""), OLD)
             on("https://cdn.test/f?sig=s", reply(200, [], "hello"))
@@ -306,9 +306,9 @@ test "only huggingface.co gets the token, and only from its own source" {
     }
 }
 
-priv fn failures(access: Access, next: http.StubReply) -> Vec<shunt.Source.Error> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
+priv fn failures(access: Config, next: http.StubReply) -> Vec<shunt.Source.Error> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
     let out: Vec<shunt.Source.Error> = []
-    provide { shunt.Source.End, Hf("hf", access) } {
+    provide { shunt.Source.End, Source("hf", access) } {
         answer(next.clone())
         if (try shunt.Source.describe(place("hf://o/n", "f"))) is .Err(why) { out.push(why.clone()) }
         if (try shunt.Source.fetch(place("hf://o/n", "f"), shunt.Source.Described { size: 5, version: .Some("$OLD-$HELLO_GIT") }, .None)) is .Err(why) { out.push(why.clone()) }
@@ -320,10 +320,10 @@ priv fn failures(access: Access, next: http.StubReply) -> Vec<shunt.Source.Error
 test "only an answer about the file makes it missing or changed" {
     provide { std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}) } {
         for body in ["[]", "[{\"type\":\"directory\",\"oid\":\"$OLD\",\"size\":0,\"path\":\"f\"}]"] {
-            assert failures(Access {}, reply(200, [], body))[0] == .Missing
+            assert failures(Config {}, reply(200, [], body))[0] == .Missing
         }
         for code in ["EntryNotFound", "RevisionNotFound"] {
-            assert failures(Access {}, said(404, code, "m")) == [shunt.Source.Error.Refused("status 404, $code: m"), .Changed]
+            assert failures(Config {}, said(404, code, "m")) == [shunt.Source.Error.Refused("status 404, $code: m"), .Changed]
         }
         for (status, code, told) in [
             (401u16, "", "status 401, m"),
@@ -335,16 +335,16 @@ test "only an answer about the file makes it missing or changed" {
             (404, "", "status 404, m"),
             (412, "", "status 412, m"),
         ] {
-            for why in failures(Access {}, said(status, code, "m")) { assert why == .Refused(told.clone()) }
+            for why in failures(Config {}, said(status, code, "m")) { assert why == .Refused(told.clone()) }
         }
-        for why in failures(Access {}, said(403, "", "")) { assert why == .Refused("status 403, no reason given") }
+        for why in failures(Config {}, said(403, "", "")) { assert why == .Refused("status 403, no reason given") }
         for status in [300u16, 416, 501] {
-            for why in failures(Access {}, said(status, "EntryNotFound", "m")) { assert why is .BadReply(_) }
+            for why in failures(Config {}, said(status, "EntryNotFound", "m")) { assert why is .BadReply(_) }
         }
         for status in [429u16, 500, 503] {
             for why in failures(with_token("s3cret"), said(status, "", "wait, s3cret, see https://cdn.test/f?sig=s")) { assert why == .Busy("status $status, wait, ..., see https://cdn.test/f?...") }
         }
-        for why in failures(Access {}, .Err { kind: .Transport { detail: "cut" } }) { assert why is .Unreachable(_) }
+        for why in failures(Config {}, .Err { kind: .Transport { detail: "cut" } }) { assert why is .Unreachable(_) }
     }
 }
 
@@ -353,7 +353,7 @@ test "a question is repeated a few times, without a long wait" {
         let log = shunt.Log.new()
         defer Shared.release_mutex<shunt.Log>(move log)
         let folders = shunt.Folders.new([data()])?
-        provide { shunt.Source.End, Hf("hf", Access {}), shunt.Remote(folders, log) } {
+        provide { shunt.Source.End, Source("hf", Config {}), shunt.Remote(folders, log) } {
             answer(reply(429, [("Retry-After", "50"), ("X-Error-Message", "too many")], ""))
             assert (try std.sys.Fs.exists("/data/f")).is_err()
             assert http.ClientStubCtrl.request_count() == 3
@@ -383,7 +383,6 @@ test "neither the token nor a signed address is shown" {
             let told = "$why"
             assert told.contains("Authorization") && !told.contains("sec") && !told.contains("ret")
         }
-        for why in failures(with_token(""), about(5, HELLO_GIT, OLD)) { assert why == .Refused("the access token is empty") }
         assert asked().is_empty()
         assert !"${with_token("hf_mine").token}".contains("hf_mine")
     }

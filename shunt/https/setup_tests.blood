@@ -25,7 +25,7 @@ test "two packages, two sources that accept the same address, one file layer" {
     let config = http.ClientStubConfig {
         default_reply: .Some(.Ok { status: 200, headers, body: std.bytes.of_str("from http") }),
     }
-    provide { std.sys.MemFs, http.Client.Stub(move config), shunt.Source.End, Https("https"), Other("from other"), shunt.Remote(folders, log) } {
+    provide { std.sys.MemFs, http.Client.Stub(move config), shunt.Source.End, Source("https", Config {}), Other("from other"), shunt.Remote(folders, log) } {
         assert std.sys.Fs.read("/a/f")? == std.bytes.of_str("from http")
         assert std.sys.Fs.read("/b/f")? == std.bytes.of_str("from other")
     }

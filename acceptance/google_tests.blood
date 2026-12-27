@@ -7,16 +7,16 @@ priv fn google(name: str) -> str needs { std.sys.Env } {
 }
 
 /// The login file that this variable names. `KEY` is that of the test account, `USER` that of gcloud.
-priv fn from_file(name: str) -> shunt.gcs.Access needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    shunt.gcs.Access { login: .Some(.File(std.Redacted.new(std.sys.Fs.read_text(google(name))?))) }
+priv fn from_file(name: str) -> shunt.gcs.Config needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    shunt.gcs.Config { login: .Some(.File(std.Redacted.new(std.sys.Fs.read_text(google(name))?))) }
 }
 
-priv fn from_token(token: str) -> shunt.gcs.Access {
-    shunt.gcs.Access { login: .Some(.Token(std.Redacted.new(token.clone()))) }
+priv fn from_token(token: str) -> shunt.gcs.Config {
+    shunt.gcs.Config { login: .Some(.Token(std.Redacted.new(token.clone()))) }
 }
 
 /// The test account: by its key file, or by a token where the organization forbids key files.
-priv fn account() -> shunt.gcs.Access needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn account() -> shunt.gcs.Config needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     if google("KEY").is_empty() { from_token(google("TOKEN")) } else { from_file("KEY")? }
 }
 
@@ -25,11 +25,11 @@ priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse need
     provide { http.Client.Bearer(token.clone()) } { http.Client.put(url, .Bytes { data: data.clone() })? }
 }
 
-priv fn ask_google(folder: shunt.Folder, access: shunt.gcs.Access) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+priv fn ask_google(folder: shunt.Folder, access: shunt.gcs.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([folder.clone()]) catch { shunt.Folder.Error { why, .. } => return not_started(why) }
-    provide { shunt.Source.End, shunt.gcs.Gcs("google", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
+    provide { shunt.Source.End, shunt.gcs.Source("google", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
 
 @tag("google")
@@ -54,7 +54,7 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
             let newest = shunt.Folder { path: "/data", source: "google", address: "gs://${google("FILES")}/in", fetch, listing: true }
             let recording = shunt.Folder { keep: .Folder(tmp.join("kept ${fetch == .Whole}")?), data: .Recording(lockfile.clone()), ..newest.clone() }
             let locked = shunt.Folder { data: .Locked(lockfile), ..recording.clone() }
-            for (folder, used) in [(newest, access.clone()), (recording, access.clone()), (locked, shunt.gcs.Access {})] {
+            for (folder, used) in [(newest, access.clone()), (recording, access.clone()), (locked, shunt.gcs.Config {})] {
                 let got = ask_google(folder, used)
                 for i in 0..same.contract.len() { assert got.contract[i] == same.contract[i] }
                 for i in 0..same.folders.len() { assert got.folders[i] == same.folders[i] }
@@ -65,7 +65,7 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
 }
 
 /// The text of the file at `path`, or why it cannot be read.
-priv fn read_google(path: str, access: shunt.gcs.Access, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+priv fn read_google(path: str, access: shunt.gcs.Config, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([
@@ -74,7 +74,7 @@ priv fn read_google(path: str, access: shunt.gcs.Access, data: shunt.Folder.Data
         shunt.Folder { path: "/none", source: "google", address: "gs://${google("CLOSED")}-none", forbidden_is_missing: true },
         shunt.Folder { path: "/lenient", source: "google", address: "gs://${google("FILES")}", forbidden_is_missing: true },
     ]) catch { shunt.Folder.Error { why, .. } => return why }
-    provide { shunt.Source.End, shunt.gcs.Gcs("google", access), shunt.Remote(folders, log) } {
+    provide { shunt.Source.End, shunt.gcs.Source("google", access), shunt.Remote(folders, log) } {
         std.sys.Fs.read_text(path) catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
     } catch { shunt.Folder.Error { why, .. } => why }
 }
@@ -98,7 +98,7 @@ test "a Google bucket lets each login in, and says why it refuses others" {
         }
         assert outcome(read_google("/closed/readers.txt", reader, .Newest)) == "Forbidden"
         assert outcome(read_google("/none/readers.txt", reader, .Newest)) == "Refused"
-        assert outcome(read_google("/lenient/readers.txt", shunt.gcs.Access {}, .Newest)) == "Refused"
+        assert outcome(read_google("/lenient/readers.txt", shunt.gcs.Config {}, .Newest)) == "Refused"
 
         // Only the beginning: Google fills a token up with dots, so a change at its end may not matter.
         assert outcome(read_google("/lenient/readers.txt", from_token(google("TOKEN")[..20].clone()), .Newest)) == "Refused"
@@ -120,7 +120,7 @@ test "a replaced file comes back in its recorded version, and by its number" {
         assert upload("report.csv", std.bytes.of_str("other"), google("OWNER"))?.status == 200
         assert read_google("/files/report.csv", access, .Newest) == "other"
         assert read_google("/files/report.csv", access, .Locked(lockfile)) == "first"
-        assert read_google("/files/report.csv#$number", shunt.gcs.Access { old_versions: true, ..access.clone() }, .Newest) == "first"
+        assert read_google("/files/report.csv#$number", shunt.gcs.Config { versions_in_names: true, ..access.clone() }, .Newest) == "first"
     }
 }
 
@@ -151,7 +151,7 @@ test "the token from a key file can only read, and a damaged key is refused" {
         // One letter in the private exponent is another one.
         let lines = std.sys.Fs.read_text(google("KEY"))?.split("\\n").map { line => line.clone() }
         lines[8] = "${if lines[8].starts_with("A") { "B" } else { "A" }}${lines[8][1..]}"
-        let spoiled = shunt.gcs.Access { login: .Some(.File(std.Redacted.new(std.text.join(lines, "\\n")))) }
+        let spoiled = shunt.gcs.Config { login: .Some(.File(std.Redacted.new(std.text.join(lines, "\\n")))) }
         assert outcome(read_google("/lenient/readers.txt", spoiled, .Newest)) == "Refused"
     }
 }

@@ -19,7 +19,7 @@ priv fn file(name: str) -> shunt.Source.Entry { shunt.Source.Entry { name: name.
 priv fn folder(name: str) -> shunt.Source.Entry { shunt.Source.Entry { name: name.clone(), is_folder: true } }
 
 test "names in a listing are those in the folder, from all pages" {
-    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Gcs("gcs", Access {}) } {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Source("gcs", Config {}) } {
         on_page("", page(",\"nextPageToken\":\"a=/\",\"items\":[{\"name\":\"my folder/\"},{\"name\":\"my folder/a+b %2F#\\\"\\\\\\u00e9\"}],\"prefixes\":[\"my folder/c d/\"]"))
         on_page("&pageToken=a%3D%2F", page(",\"nextPageToken\":\"b\""))
         on_page("&pageToken=b", page(",\"items\":[{\"name\":\"my folder/z\"}]"))
@@ -34,7 +34,7 @@ test "names in a listing are those in the folder, from all pages" {
 }
 
 test "an empty bucket is there, and a folder without anything is not" {
-    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Gcs("gcs", Access {}) } {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Source("gcs", Config {}) } {
         answer(page(""))
         assert shunt.Source.list(place("gs://b", ""), .None)?.is_empty()
         assert (try shunt.Source.list(place("gs://b", "no"), .None)) == .Err(.Missing)
@@ -44,7 +44,7 @@ test "an empty bucket is there, and a folder without anything is not" {
 }
 
 test "a listing that is not whole, or not Google's, fails" {
-    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Gcs("gcs", Access {}) } {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Source("gcs", Config {}) } {
         for next in [
             reply(200, [], ""),
             reply(200, [], "{\"kind\":\"storage#objects\",\"items\":[{\"name\":\"csv/a\"}"),
@@ -62,11 +62,11 @@ test "a listing that is not whole, or not Google's, fails" {
 
 test "a file whose name reads as an old version stops a listing that could mix them up" {
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
-        for old_versions in [true, false] {
-            provide { shunt.Source.End, Gcs("gcs", Access { old_versions }) } {
+        for versions_in_names in [true, false] {
+            provide { shunt.Source.End, Source("gcs", Config { versions_in_names }) } {
                 answer(page(",\"items\":[{\"name\":\"notes#12\"}]"))
                 let got = try shunt.Source.list(place("gs://b", ""), .None)
-                if old_versions { assert got is .Err(.CannotList(why)) && why.contains("notes#12") } else { assert got == .Ok([file("notes#12")]) }
+                if versions_in_names { assert got is .Err(.CannotList(why)) && why.contains("notes#12") } else { assert got == .Ok([file("notes#12")]) }
                 answer(page(",\"prefixes\":[\"notes#12/\"]"))
                 assert shunt.Source.list(place("gs://b", ""), .None)? == [folder("notes#12")]
             }
@@ -80,7 +80,7 @@ test "a refusal stops a walk, and is not recorded" {
             let log = shunt.Log.new()
             defer Shared.release_mutex<shunt.Log>(move log)
             let folders = shunt.Folders.new([shunt.Folder { data: .Recording("/data.lock"), forbidden_is_missing: true, listing: true, ..data() }])?
-            provide { shunt.Source.End, Gcs("gcs", Access {}), shunt.Remote(folders, log) } {
+            provide { shunt.Source.End, Source("gcs", Config {}), shunt.Remote(folders, log) } {
                 answer(said(status, message)[0].clone())
                 assert (try std.fs_ops.walk_dir("/data")).is_err()
             }
@@ -92,9 +92,9 @@ test "a refusal stops a walk, and is not recorded" {
 test "recorded files hold no login, and a locked run needs none" {
     let recording = shunt.Folder { keep: .Folder("/kept"), data: .Recording("/data.lock"), listing: true, ..data() }
     let locked = shunt.Folder { data: .Locked("/data.lock"), ..recording.clone() }
-    let nothing = Access { login: .Some(.File(std.Redacted.new(""))) }
+    let nothing = Config { login: .Some(.File(std.Redacted.new(""))) }
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
-        for (used, access, online) in [(recording, Access { login: .Some(login(key_file())) }, true), (locked, nothing, false)] {
+        for (used, access, online) in [(recording, Config { login: .Some(login(key_file())) }, true), (locked, nothing, false)] {
             if online {
                 serve(details(5, "7"), whole("hello", "7"), "7")
                 http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: page_url("", "") }, page(",\"items\":[{\"name\":\"f\"}]")))
@@ -105,7 +105,7 @@ test "recorded files hold no login, and a locked run needs none" {
             let log = shunt.Log.new()
             defer Shared.release_mutex<shunt.Log>(move log)
             let folders = shunt.Folders.new([used.clone()])?
-            provide { shunt.Source.End, Gcs("gcs", access), shunt.Remote(folders, log) } {
+            provide { shunt.Source.End, Source("gcs", access), shunt.Remote(folders, log) } {
                 assert std.sys.Fs.list("/data")? == [std.sys.DirEntry { name: "f", kind: .File }]
                 assert std.sys.Fs.read_text("/data/f")? == "hello"
             }

@@ -16,7 +16,7 @@ fn main() fails { std.sys.IoError, shunt.Folder.Error } {
         },
     ])?
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
-        provide { shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+        provide { shunt.Source.End, shunt.https.Source("web", shunt.https.Config {}), shunt.Remote(folders, log) } {
             let line = first_line("/data/ghcnd-countries.txt") catch {
                 _ => "failed: ${Shared.with_mutex(log) { mut l => l.last.clone() }}"
             }

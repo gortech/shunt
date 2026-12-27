@@ -7,11 +7,11 @@ test "each source says what it can do, without a request or a good key" {
     provide { NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
         provide {
             shunt.Source.End
-            shunt.https.Https("web")
-            shunt.https.HttpsWithToken("private", no_key.clone())
-            shunt.s3.S3("s3", shunt.s3.Service {})
-            shunt.gcs.Gcs("gcs", shunt.gcs.Access { login: .Some(.Token(no_key.clone())) })
-            shunt.hf.Hf("hf", shunt.hf.Access { token: .Some(no_key.clone()) })
+            shunt.https.Source("web", shunt.https.Config {})
+            shunt.https.Source("private", shunt.https.Config { token: .Some(no_key.clone()) })
+            shunt.s3.Source("s3", shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "", secret: no_key.clone() }) })
+            shunt.gcs.Source("gcs", shunt.gcs.Config { login: .Some(.Token(no_key.clone())) })
+            shunt.hf.Source("hf", shunt.hf.Config { token: .Some(no_key.clone()) })
         } {
             for name in ["web", "private"] {
                 assert shunt.Source.abilities(name)? == shunt.Abilities { listing: false, versions: .Depends, old_versions: .Never, checksums: false }
@@ -21,6 +21,45 @@ test "each source says what it can do, without a request or a good key" {
                 assert shunt.Source.abilities(name)? == shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }
             }
             assert (try shunt.Source.abilities("other")) == .Err(.NoSource)
+            assert http.ClientStubCtrl.request_count() == 0
+        }
+    }
+}
+
+test "a setting that is given but empty is an error that names it, and no request is sent" {
+    let empty = std.Redacted.new("")
+    let keys = shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }
+    provide { NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide {
+            shunt.Source.End
+            shunt.https.Source("site", shunt.https.Config { token: .Some(empty.clone()) })
+            shunt.s3.Source("id", shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "", ..keys.clone() }) })
+            shunt.s3.Source("secret", shunt.s3.Config { keys: .Some(shunt.s3.Keys { secret: empty.clone(), ..keys.clone() }) })
+            shunt.s3.Source("session", shunt.s3.Config { keys: .Some(shunt.s3.Keys { session_token: .Some(empty.clone()), ..keys.clone() }) })
+            shunt.s3.Source("endpoint", shunt.s3.Config { endpoint: .Some("") })
+            shunt.s3.Source("region", shunt.s3.Config { region_name: "" })
+            shunt.gcs.Source("token", shunt.gcs.Config { login: .Some(.Token(empty.clone())) })
+            shunt.gcs.Source("file", shunt.gcs.Config { login: .Some(.File(empty.clone())) })
+            shunt.gcs.Source("bill", shunt.gcs.Config { bill_to: .Some("") })
+            shunt.hf.Source("hub", shunt.hf.Config { token: .Some(empty.clone()) })
+        } {
+            for (source, address, want) in [
+                ("site", "https://h.test", shunt.Source.Error.Refused("the access token is empty")),
+                ("id", "s3://b", .Refused("the access key ID is empty")),
+                ("secret", "s3://b", .Refused("the secret access key is empty")),
+                ("session", "s3://b", .Refused("the session token is empty")),
+                ("endpoint", "s3://b", .BadAddress("the setting `endpoint` is empty")),
+                ("region", "s3://b", .BadAddress("the setting `region_name` is empty")),
+                ("token", "gs://b", .Refused("the access token is empty")),
+                ("file", "gs://b", .Refused("the login file cannot be understood")),
+                ("bill", "gs://b", .Refused("the setting `bill_to` is empty")),
+                ("hub", "hf://o/n", .Refused("the access token is empty")),
+            ] {
+                let place = shunt.Source.Place { source: source.clone(), address: address.clone(), name: "f" }
+                assert (try shunt.Source.describe(place)) is .Err(why) && why == want
+                assert (try shunt.Source.fetch(place, shunt.Source.Described { size: 1, version: .Some("1") }, .None)) is .Err(why) && why == want
+                if shunt.Source.abilities(source)?.listing { assert (try shunt.Source.list(place, .None)) is .Err(why) && why == want }
+            }
             assert http.ClientStubCtrl.request_count() == 0
         }
     }
@@ -206,7 +245,7 @@ test "a website, with a token or without, follows the rules for every source" {
     let server = Shared.new_mutex<Server>(Server { kind: "web" })
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Source.End, Lister, shunt.https.Https("web"), shunt.https.HttpsWithToken("private", std.Redacted.new("t")) } {
+        provide { Scripted(server), shunt.Source.End, Lister, shunt.https.Source("web", shunt.https.Config {}), shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new("t")) }) } {
             for source in ["web", "private"] {
                 assert broken_rules(source, "https://h.test", "s3://b") { now, later => bring(server, now, later) } == "not produced: listings\nnot produced: Situation.OldVersionKept"
             }
@@ -218,9 +257,9 @@ test "S3 follows the rules for every source" {
     assert NEW.len() == OLD.len()
     let server = Shared.new_mutex<Server>(Server { kind: "s3" })
     defer Shared.release_mutex<Server>(move server)
-    let service = shunt.s3.Service { keys: .Some(shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }) }
+    let service = shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }) }
     provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Source.End, Lister, shunt.s3.S3("s3", service) } {
+        provide { Scripted(server), shunt.Source.End, Lister, shunt.s3.Source("s3", service) } {
             assert broken_rules("s3", "s3://b", "https://h.test") { now, later => bring(server, now, later) } == "not produced: Situation.OldVersionKept"
         }
     }
@@ -230,7 +269,7 @@ test "Google follows the rules for every source" {
     let server = Shared.new_mutex<Server>(Server { kind: "gcs" })
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Source.End, Lister, shunt.gcs.Gcs("gcs", shunt.gcs.Access { login: .Some(.Token(std.Redacted.new("t"))) }) } {
+        provide { Scripted(server), shunt.Source.End, Lister, shunt.gcs.Source("gcs", shunt.gcs.Config { login: .Some(.Token(std.Redacted.new("t"))) }) } {
             assert broken_rules("gcs", "gs://b", "s3://b") { now, later => bring(server, now, later) } == "not produced: Situation.Longer\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
         }
     }
@@ -240,7 +279,7 @@ test "Hugging Face follows the rules for every source" {
     let server = Shared.new_mutex<Server>(Server { kind: "hf" })
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Source.End, Lister, shunt.hf.Hf("hf", shunt.hf.Access { token: .Some(std.Redacted.new("t")) }) } {
+        provide { Scripted(server), shunt.Source.End, Lister, shunt.hf.Source("hf", shunt.hf.Config { token: .Some(std.Redacted.new("t")) }) } {
             let none = "not produced: Situation.GoneAndHidden\nnot produced: Situation.Longer\nnot produced: Situation.NotAllowed\nnot produced: Situation.NotAllowed in a listing\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
             assert broken_rules("hf", "hf://datasets/o/n", "s3://b") { now, later => bring(server, now, later) } == none
         }

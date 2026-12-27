@@ -1,7 +1,7 @@
 namespace shunt.hf
 
 /// How to reach Hugging Face. Without a token, only public repositories can be read.
-pub struct Access {
+pub struct Config {
     /// shunt never looks for a token by itself, and never leaves it out when it is refused.
     pub token: Option<std.Redacted<str>> = .None
 }
@@ -9,15 +9,15 @@ pub struct Access {
 /// Files in Hugging Face repositories, for folders whose source is `name`. Their addresses look like
 /// `hf://owner/name/folder` for a model, and `hf://datasets/owner/name/folder` or
 /// `hf://spaces/owner/name/folder` for the others. `@` after the name chooses a branch, a tag or a
-/// commit. Other sources do not get the token in `access`.
-pub layer Hf(name: str, access: Access): shunt.Source needs { shunt.Source, http.Client, std.sys.Clock } {
+/// commit. Other sources do not get the token in `config`.
+pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, http.Client, std.sys.Clock } {
     let held: std.sync.Mutex<Seen> = nothing_seen()
     defer forget(move held)
 
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
         let place = hf_place(file)?
-        let token = token_of(access)?
+        let token = token_of(config)?
         provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
             hf_describe(token, held, place) catch { why => fail cleaned(why) }
         }
@@ -26,7 +26,7 @@ pub layer Hf(name: str, access: Access): shunt.Source needs { shunt.Source, http
     fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         let place = hf_place(file)?
-        let token = token_of(access)?
+        let token = token_of(config)?
         provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
             hf_fetch(token, place, known, range) catch { why => fail cleaned(why) }
         }
@@ -35,7 +35,7 @@ pub layer Hf(name: str, access: Access): shunt.Source needs { shunt.Source, http
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         let place = hf_place(folder)?
-        let token = token_of(access)?
+        let token = token_of(config)?
         provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
             hf_list(token, held, place, enough) catch { why => fail cleaned(why) }
         }
@@ -47,8 +47,8 @@ pub layer Hf(name: str, access: Access): shunt.Source needs { shunt.Source, http
     }
 }
 
-priv fn token_of(access: Access) -> str fails { shunt.Source.Error } {
-    let .Some(token) = access.token else { return "" }
+priv fn token_of(config: Config) -> str fails { shunt.Source.Error } {
+    let .Some(token) = config.token else { return "" }
     if token.expose().is_empty() { fail .Refused("the access token is empty") }
     token.expose().to_owned()
 }

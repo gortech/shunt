@@ -4,7 +4,7 @@ priv fn checksum(database: str, name: str, fetch: shunt.Folder.Fetch, keep: shun
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "https://physionet-open.s3.amazonaws.com/$database/1.0.0", fetch, keep: keep.clone() }])?
-    provide { std.sys.MemFs, shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+    provide { std.sys.MemFs, shunt.Source.End, shunt.https.Source("web", shunt.https.Config {}), shunt.Remote(folders, log) } {
         std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/$name")?))
     }
 }
@@ -31,7 +31,7 @@ test "buckets that are open to everyone need no keys" {
         shunt.Folder { path: "/s3", source: "amazon", address: "s3://noaa-ghcn-pds", listing: true },
     ])?
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
-        provide { shunt.Source.End, shunt.s3.S3("amazon", shunt.s3.Service {}), shunt.Remote(folders, log) } {
+        provide { shunt.Source.End, shunt.s3.Source("amazon", shunt.s3.Config {}), shunt.Remote(folders, log) } {
             let years = std.sys.Fs.list("/s3/csv")?
             assert years.contains(std.sys.DirEntry { name: "by_station", kind: .Dir }) && years.contains(std.sys.DirEntry { name: "by_year", kind: .Dir })
             assert std.sys.Fs.list("/s3")?.contains(std.sys.DirEntry { name: "ghcnd-countries.txt", kind: .File })
@@ -54,7 +54,7 @@ test "Google buckets that are open to everyone need no login" {
             shunt.Folder { path: "/none", source: "google", address: "gs://gcp-public-data-landsat-no-such-bucket", listing: true, forbidden_is_missing: true },
         ])?
         provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
-            provide { shunt.Source.End, shunt.gcs.Gcs("google", shunt.gcs.Access {}), shunt.Remote(folders, log) } {
+            provide { shunt.Source.End, shunt.gcs.Source("google", shunt.gcs.Config {}), shunt.Remote(folders, log) } {
                 assert std.sys.Fs.list("/data")?.contains(std.sys.DirEntry { name: "001", kind: .Dir })
                 assert std.sys.Fs.list("/data/001/003/$scene")?.contains(std.sys.DirEntry { name: "${scene}_MTL.txt", kind: .File })
                 // The checksum that Google publishes.
@@ -86,7 +86,7 @@ test "public Hugging Face repositories need no token" {
             shunt.Folder { path: "/no-commit", source: "hf", address: "hf://datasets/nyu-mll/glue@1111111111111111111111111111111111111111", listing: true, forbidden_is_missing: true },
         ])?
         provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
-            provide { shunt.Source.End, shunt.hf.Hf("hf", shunt.hf.Access {}), shunt.Remote(folders, log) } {
+            provide { shunt.Source.End, shunt.hf.Source("hf", shunt.hf.Config {}), shunt.Remote(folders, log) } {
                 // This file is stored apart from the repository. Hugging Face publishes its checksum.
                 assert std.sys.Fs.list("/data/wnli")?.contains(std.sys.DirEntry { name: "test-00000-of-00001.parquet", kind: .File })
                 assert std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/wnli/test-00000-of-00001.parquet")?)) == "766d3754c46a80f3275cb81a32ee6b7b49176fa8c1ef85ea92a4a3676510b902"

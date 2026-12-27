@@ -1,13 +1,13 @@
 namespace shunt.gcs
 
 /// How to reach Google Cloud Storage. Without a login, only buckets that are open to everyone can be read.
-pub struct Access {
+pub struct Config {
     pub login: Option<Login> = .None
-    /// The project that pays for buckets where the reader pays. Empty means that nothing is billed.
-    pub bill_to: str = ""
+    /// The project that pays for buckets where the reader pays.
+    pub bill_to: Option<str> = .None
     /// Lets a name such as `report.csv#1642651542972116` mean that version of `report.csv`. A file whose
     /// own name ends in `#` and digits cannot be read then.
-    pub old_versions: bool = false
+    pub versions_in_names: bool = false
 }
 
 /// shunt never looks for a login by itself, and never tries another one when it is refused.
