@@ -18,14 +18,52 @@ pub fn file_url(address: str, name: str) -> str fails { shunt.Source.Error } {
     url
 }
 
-/// Sends a request and gives the reply, whatever its status is.
-pub fn send(move request: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
+/// Sends a request and gives the reply, whatever its status is. With `redirects`, it is the reply of the
+/// server that they lead to. The layers of a source see every request on the way there.
+pub fn send(move request: http.ClientRequest, redirects: bool) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
     set_header(mut request, "Accept-Encoding", "identity")?
+    if redirects { return http.execute_with_redirects(request, http.RedirectConfig {}) catch { e => fail failure(e) } }
     http.Client.execute(request) catch { e => fail failure(e) }
 }
 
+/// The token in a source's settings, or an empty text without one.
+pub fn token_of(token: Option<std.Redacted<str>>) -> str fails { shunt.Source.Error } {
+    let .Some(given) = token else { return "" }
+    if given.expose().is_empty() { fail .Refused("the access token is empty") }
+    given.expose().to_owned()
+}
+
+/// Sends the token to its own site only. A redirect can lead anywhere.
+pub layer WithToken(site: str, token: str): http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if token.is_empty() { return http.Client.open(req)? }
+        if !same_server(site, req.url) { return open_without_key(req)? }
+        let request = req.clone()
+        request.headers.set("Authorization", "Bearer $token") catch { err => fail .Request { method: req.method, url: req.url.clone(), kind: .InvalidHeader { err } } }
+        http.Client.open(request)?
+    }
+    ..
+}
+
+pub fn same_server(site: str, url: str) -> bool {
+    let own = http.parse_url(site) catch { _ => return false }
+    let asked = http.parse_url(url) catch { _ => return false }
+    http.same_origin(own, asked)
+}
+
+/// Asks a server that a key or token is not meant for. When it refuses, the missing key can be the reason,
+/// so that says nothing about the file and must not look like a missing or forbidden one.
+pub fn open_without_key(req: http.ClientRequest) -> http.OpenedResponse needs { http.Client } fails { http.ClientError } {
+    let (status, headers, body) = http.OpenedResponse.into_parts(http.Client.open(req)?)
+    if status is 401 | 403 | 404 {
+        http.Client.close_body_quiet(move body)
+        fail .Request { method: req.method, url: req.url.clone(), kind: .BadRedirect { detail: "status $status, and this server does not get the key or token" } }
+    }
+    http.OpenedResponse.new(status, move headers, move body)
+}
+
 /// Asks for the bytes of `range`, or of the whole file without one. [[fetched]] reads the reply.
-pub fn ask_for_file(url: str, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
+pub fn ask_for_file(url: str, known: shunt.Source.Described, range: Option<shunt.Source.Range>, redirects: bool) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
     // The default total limit would stop a large download that is still moving.
     let request = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 0 })
     if known.version is .Some(version) { set_header(mut request, "If-Match", version)? }
@@ -33,7 +71,7 @@ pub fn ask_for_file(url: str, known: shunt.Source.Described, range: Option<shunt
     let len = if range is .Some(part) { part.len } else { known.size }
     // The client holds error replies to this limit too, so a short range must not shrink it.
     request.max_response_bytes = std.num.max(len, 65_536)
-    send(move request)?
+    send(move request, redirects)?
 }
 
 /// The file in a reply to [[ask_for_file]]. It fails unless these are exactly the bytes that were asked for.
@@ -56,6 +94,31 @@ pub fn described(reply: http.ClientResponse) -> shunt.Source.Described fails { s
     shunt.Source.Described { size, version: version(reply) }
 }
 
+/// Asks about a file by its first byte, for servers that refuse HEAD or give no reason then.
+/// [[described_by_byte]] reads the reply.
+pub fn ask_for_byte(url: str, redirects: bool) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
+    let request = http.ClientRequest.get(url)
+    request.max_response_bytes = 65_536
+    let question = request.clone()
+    set_header(mut question, "Range", "bytes=0-0")?
+    let reply = send(move question, redirects)?
+    // An empty file has no first byte.
+    if reply.status == 416 { return send(move request, redirects)? }
+    reply
+}
+
+pub fn described_by_byte(reply: http.ClientResponse) -> shunt.Source.Described fails { shunt.Source.Error } {
+    if reply.status == 200 {
+        check(reply, 200)?
+        return shunt.Source.Described { size: reply.body.len(), version: version(reply) }
+    }
+    check(reply, 206)?
+    let total = std.text.strip_prefix(reply.headers.get("Content-Range") ?? "", "bytes 0-0/") ?? ""
+    let size = std.num.parse_u64(total) catch { _ => fail .BadReply("no stated size") }
+    if size == 0 { fail .BadReply("a first byte of an empty file") }
+    shunt.Source.Described { size, version: version(reply) }
+}
+
 /// Fails unless the reply has this status and plain bytes. A service that says more about its errors
 /// than HTTP does has to look at them first.
 pub fn check(reply: http.ClientResponse, status: u16) fails { shunt.Source.Error } {
@@ -66,7 +129,9 @@ pub fn check(reply: http.ClientResponse, status: u16) fails { shunt.Source.Error
     if reply.status == 412 { fail .Changed }
     if reply.status >= 300 && reply.status < 400 {
         let target = reply.headers.get("Location") ?? "an unnamed address"
-        fail .BadReply("status ${reply.status}, a redirect to ${without_url_queries(target)}")
+        // It can be relative, such as `file.txt?signature=...`.
+        let shown = match try std.text.split_once(target, "?") { .Ok(cut) => "${cut.before}?...", .Err(_) => target.clone() }
+        fail .BadReply("status ${reply.status}, a redirect to $shown")
     }
     if reply.status != status { fail .BadReply("status ${reply.status}, not $status") }
     // Encoded bytes are not the file's bytes, and their count is not the file's size.

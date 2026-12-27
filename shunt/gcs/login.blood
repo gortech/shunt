@@ -8,6 +8,8 @@ pub struct Config {
     /// Lets a name such as `report.csv#1642651542972116` mean that version of `report.csv`. A file whose
     /// own name ends in `#` and digits cannot be read then.
     pub versions_in_names: bool = false
+    /// Follow redirects, which can lead to any other server. That server does not get the login.
+    pub redirects: bool = false
 }
 
 /// shunt never looks for a login by itself, and never tries another one when it is refused.
@@ -77,7 +79,7 @@ priv fn sign_in(login: Login, now: i64) -> Token needs { http.Client, std.sys.Cl
             let request = sign_in_request(read_login(contents.expose())?, now)?
             // The program's own `Retry` never repeats a POST. Asking for a token twice does no harm.
             provide { http.Client.Retry(http.RetryConfig.backoff(http.BackoffOptions { retry_non_idempotent: true })) } {
-                (shunt.https.send(request)?, "Google's sign-in service")
+                (shunt.https.send(request, false)?, "Google's sign-in service")
             }
         },
         _ => (ask_machine()?, "the Google machine"),
@@ -198,7 +200,7 @@ priv shareable service Machine {
 priv layer LiveMachine: Machine needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
         provide { http.LiteralLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), http.Client.Retry(http.RetryConfig.backoff(http.BackoffOptions {})) } {
-            shunt.https.send(request.clone())?
+            shunt.https.send(request.clone(), false)?
         }
     }
 }

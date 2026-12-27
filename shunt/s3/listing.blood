@@ -31,7 +31,7 @@ priv fn s3_list(bucket: str, start: str, enough: Option<u64>) -> Vec<shunt.Sourc
 }
 
 priv fn ask_for_listing(url: str) -> str needs { http.Client } fails { shunt.Source.Error } {
-    let reply = shunt.https.send(http.ClientRequest.get(url))?
+    let reply = shunt.https.send(http.ClientRequest.get(url), false)?
     s3_refusal(reply)?
     // Any other refusal of the request itself comes from a server that is not a bucket.
     if reply.status >= 400 && reply.status < 500 { fail .BadReply("status ${reply.status}, not a bucket listing") }

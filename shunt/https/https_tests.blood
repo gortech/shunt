@@ -276,20 +276,3 @@ test "a content encoded reply is refused" {
     let stacked = try describe(.Ok { status: 200, headers: twice }, place("f"))
     assert stacked.err() is .Some(.BadReply(_))
 }
-
-test "the redirect layer lets a redirect to a good reply succeed" {
-    let moved = headers([("Location", "https://elsewhere.test/moved")])?
-    let config = http.ClientStubConfig {
-        routes: [http.StubRoute.any(.Exact { path: "/moved" }, part([("ETag", "\"v2\"")])?)],
-        default_reply: .Some(.Ok { status: 302, headers: moved }),
-    }
-    provide { http.Client.Stub(move config), http.Client.Redirects(http.RedirectConfig {}), shunt.Folders([]), Source("https", Config {}) } {
-        let got = shunt.Source.fetch(place("f"), shunt.Source.Described { size: 9, version: .Some("\"v2\"") }, middle())?
-        assert got.bytes == std.bytes.of_str("cde")
-        let sent = http.ClientStubCtrl.requests()
-        assert sent.len() == 2
-        assert sent[1].url == "https://elsewhere.test/moved"
-        assert sent[1].headers.get("Range") == .Some("bytes=2-4")
-        assert sent[1].headers.get("If-Match") == .Some("\"v2\"")
-    }
-}

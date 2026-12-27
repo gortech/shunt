@@ -1,6 +1,7 @@
 namespace shunt.gcs
 
 const STORAGE: str = "https://storage.googleapis.com/storage/v1/b/"
+const DOWNLOAD: str = "https://storage.googleapis.com/download/storage/v1/b/"
 const SIGN_IN_URL: str = "https://oauth2.googleapis.com/token"
 
 /// What the source needs to ask a Google machine, which these tests never do.
@@ -50,7 +51,7 @@ priv fn answer(move next: http.StubReply) needs { http.ClientStubCtrl } {
 priv fn serve(move about: http.StubReply, move bytes: http.StubReply, version: str) needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.clear_routes()
     http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN_URL }, new_token("t1")))
-    http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${STORAGE}b/o/f?alt=media&generation=$version" }, move bytes))
+    http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${DOWNLOAD}b/o/f?alt=media&generation=$version" }, move bytes))
     answer(move about)
 }
 
@@ -103,7 +104,7 @@ test "bytes are asked for at one version, and compared with their checksum" {
         provide { std.sys.MemFs } {
             serve(details(5, "7"), whole("hello", "7"), "7")
             assert read(data(), Config {}, "f").0 == "hello"
-            assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding", "GET ${STORAGE}b/o/f?alt=media&generation=7"]
+            assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding", "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"]
             assert http.ClientStubCtrl.requests()[1].headers.get("If-Match") == .None
             serve(details(0, "7"), whole("", "7"), "7")
             assert read(data(), Config {}, "f").0 == ""
@@ -235,7 +236,7 @@ test "a login that is refused is not left out" {
 test "a token that ends while many files are fetched is renewed" {
     provide { NoNetwork, std.tasks.PoolTasks, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
         http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN_URL }, reply(200, [], "{\"access_token\":\"t1\",\"expires_in\":300}")))
-        for i in 0..100 { http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${STORAGE}b/o/$i?alt=media&generation=7" }, whole("hello", "7"))) }
+        for i in 0..100 { http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${DOWNLOAD}b/o/$i?alt=media&generation=7" }, whole("hello", "7"))) }
         answer(details(5, "7"))
         // Every look at the clock takes a second.
         std.sys.Clock.TestControl.set_step(std.time.seconds(1))
@@ -279,6 +280,27 @@ test "each source sends only its own token, and no other server gets it" {
     }
 }
 
+test "a redirect is followed without the token when the source allows it" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
+        for redirects in [false, true] {
+            let config = Config { login: .Some(.Token(std.Redacted.new("mine"))), redirects }
+            for (next, good) in [(details(5, "7"), true), (said(404, GONE)[0].clone(), false)] {
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "https://elsewhere.test/f" }, next.clone()))
+                answer(reply(302, [("Location", "https://elsewhere.test/f")], ""))
+                provide { shunt.Folders([]), Source("gcs", config) } {
+                    match try shunt.Source.describe(place("gs://b", "f")) {
+                        .Ok(known) => assert redirects && good && known.size == 5,
+                        .Err(why) => assert !(redirects && good) && why is .BadReply(text) && text.contains("https://elsewhere.test/f"),
+                    }
+                }
+                let sent = http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" }
+                assert sent == (if redirects { ["Bearer mine", "none"] } else { ["Bearer mine"] })
+            }
+        }
+    }
+}
+
 test "a refusal is never remembered" {
     for keeping in [shunt.Folder.Data.Kept, .Recording("/data.lock")] {
         for (status, message) in [(403u16, NO_BILLING), (404, NO_BUCKET), (401, "Invalid Credentials")] {
@@ -314,10 +336,10 @@ test "a locked run gets the recorded version back while the bucket has it" {
             serve(details(5, "7"), whole("hello", "7"), "7")
             assert read(recording, Config {}, "f").0 == "hello"
             serve(details(5, now.1), now.0.clone(), now.1)
-            http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${STORAGE}b/o/f?alt=media&generation=7" }, old.clone()))
+            http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${DOWNLOAD}b/o/f?alt=media&generation=7" }, old.clone()))
             let (got, told) = read(locked, Config {}, "f")
             assert got == want
-            assert asked()[0] == "GET ${STORAGE}b/o/f?alt=media&generation=7"
+            assert asked()[0] == "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"
             if want != "hello" { assert told.contains("Changed") }
         }
     }
@@ -330,7 +352,7 @@ test "an old version is opened by its number, if the source allows it" {
             provide { std.sys.MemFs } {
                 serve(details(5, "7"), whole("older", "7"), "7")
                 assert read(shunt.Folder { data: keeping.clone(), ..data() }, on, "f#7").0 == "older"
-                assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding&generation=7", "GET ${STORAGE}b/o/f?alt=media&generation=7"]
+                assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding&generation=7", "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"]
             }
         }
         provide { shunt.Folders([]), Source("gcs", on) } {

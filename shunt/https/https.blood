@@ -5,20 +5,22 @@ pub struct Config {
     /// An access token, sent with every request for the folders of this source. shunt never leaves it out
     /// when it is refused, and other sources do not get it.
     pub token: Option<std.Redacted<str>> = .None
+    /// Follow redirects, which can lead to any other server. That server does not get the token.
+    pub redirects: bool = false
 }
 
 /// Files on websites, for folders whose source is `name`. Websites cannot be listed.
 pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, http.Client } {
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
-        let .Some(token) = token_of(config)? else { return https_describe(file)? }
-        provide { http.Client.Bearer(token) } { https_describe(file)? }
+        let token = token_of(config.token)?
+        provide { WithToken(file.address, token) } { https_describe(file, config.redirects)? }
     }
 
     fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
-        let .Some(token) = token_of(config)? else { return https_fetch(file, known, range)? }
-        provide { http.Client.Bearer(token) } { https_fetch(file, known, range)? }
+        let token = token_of(config.token)?
+        provide { WithToken(file.address, token) } { https_fetch(file, known, range, config.redirects)? }
     }
 
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
@@ -32,18 +34,15 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
     }
 }
 
-priv fn token_of(config: Config) -> Option<str> fails { shunt.Source.Error } {
-    let .Some(token) = config.token else { return .None }
-    if token.expose().is_empty() { fail .Refused("the access token is empty") }
-    .Some(token.expose().to_owned())
+priv fn https_describe(file: shunt.Source.Place, redirects: bool) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
+    let url = file_url(file.address, file.name)?
+    try { described(send(http.ClientRequest.head(url), redirects)?)? } catch {
+        // Many sites redirect to an address that is signed for GET only, and refuses HEAD.
+        why => if redirects && why is .Forbidden | .BadReply(_) { described_by_byte(ask_for_byte(url, redirects)?)? } else { fail why }
+    }
 }
 
-priv fn https_describe(file: shunt.Source.Place) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
+priv fn https_fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, redirects: bool) -> shunt.Source.Fetched needs { http.Client } fails { shunt.Source.Error } {
     let url = file_url(file.address, file.name)?
-    described(send(http.ClientRequest.head(url))?)?
-}
-
-priv fn https_fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client } fails { shunt.Source.Error } {
-    let url = file_url(file.address, file.name)?
-    fetched(ask_for_file(url, known, range)?, known, range)?
+    fetched(ask_for_file(url, known, range, redirects)?, known, range)?
 }

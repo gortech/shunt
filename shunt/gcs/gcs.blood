@@ -10,21 +10,21 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
         if file.source != name { return shunt.Source.describe(file)? }
         let place = gcs_place(file)?
         let token = token_for(config, held)?
-        provide { WithToken(token) } { gcs_describe(config, token, place)? }
+        provide { shunt.https.WithToken(SITE, token) } { gcs_describe(config, token, place)? }
     }
 
     fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         let place = gcs_place(file)?
         let token = token_for(config, held)?
-        provide { WithToken(token) } { gcs_fetch(config, token, place, known, range)? }
+        provide { shunt.https.WithToken(SITE, token) } { gcs_fetch(config, token, place, known, range)? }
     }
 
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         let place = gcs_place(folder)?
         let token = token_for(config, held)?
-        provide { WithToken(token) } { gcs_list(config, token, place, enough)? }
+        provide { shunt.https.WithToken(SITE, token) } { gcs_list(config, token, place, enough)? }
     }
 
     fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
@@ -42,16 +42,7 @@ priv fn token_for(config: Config, held: std.sync.Mutex<Held>) -> str needs { htt
     got
 }
 
-/// Blood's `http.Client.Redirects` drops this header on the way to another server.
-priv layer WithToken(token: str): http.Client needs { http.Client } {
-    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
-        if token.is_empty() { return http.Client.open(req)? }
-        let request = req.clone()
-        request.headers.set("Authorization", "Bearer $token") catch { err => fail .Request { method: req.method, url: req.url.clone(), kind: .InvalidHeader { err } } }
-        http.Client.open(request)?
-    }
-    ..
-}
+const SITE: str = "https://storage.googleapis.com"
 
 priv struct Place {
     bucket: str
@@ -71,10 +62,11 @@ priv fn gcs_place(place: shunt.Source.Place) -> Place fails { shunt.Source.Error
     Place { bucket, name }
 }
 
-/// The address of a question about the bucket, such as `o?prefix=csv`.
-priv fn storage_url(config: Config, bucket: str, question: str) -> str {
+/// The address of a question about the bucket, such as `o?prefix=csv`. Google can redirect a download that
+/// is not asked for at `download/storage`.
+priv fn storage_url(config: Config, api: str, bucket: str, question: str) -> str {
     let payer = if config.bill_to is .Some(project) { "&userProject=${encoded(project)}" } else { "" }
-    "https://storage.googleapis.com/storage/v1/b/${encoded(bucket)}/$question$payer"
+    "$SITE/$api/v1/b/${encoded(bucket)}/$question$payer"
 }
 
 priv fn encoded(text: str) -> str {
@@ -95,7 +87,7 @@ priv fn versioned(config: Config, name: str) -> (str, Option<str>) {
 
 /// Google's answer to a question about a bucket.
 priv fn ask(config: Config, token: str, url: str) -> str needs { http.Client } fails { shunt.Source.Error } {
-    let reply = shunt.https.send(http.ClientRequest.get(url))?
+    let reply = shunt.https.send(http.ClientRequest.get(url), config.redirects)?
     google_refusal(reply, config, token)?
     shunt.https.check(reply, 200)?
     std.text.from_utf8_lossy(reply.body)
@@ -117,7 +109,7 @@ priv fn gcs_describe(config: Config, token: str, place: Place) -> shunt.Source.D
         if (std.num.parse_i64(asked) ?? 0) == 0 { fail .Missing }
         question.push("&generation=$asked")
     }
-    let text = ask(config, token, storage_url(config, place.bucket, question))?
+    let text = ask(config, token, storage_url(config, "storage", place.bucket, question))?
     let details = std.json.decode<Details>(text) catch { _ => fail .BadReply("no size and version") }
     not_compressed(details.encoding)?
     let size = std.num.parse_u64(details.size) catch { _ => fail .BadReply("no stated size") }
@@ -131,10 +123,10 @@ priv fn not_compressed(encoding: str) fails { shunt.Source.Error } {
 
 priv fn gcs_fetch(config: Config, token: str, place: Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client } fails { shunt.Source.Error } {
     let (name, _) = versioned(config, place.name)
-    let url = storage_url(config, place.bucket, "o/${encoded(name)}?alt=media&generation=${encoded(known.version ?? "")}")
+    let url = storage_url(config, "download/storage", place.bucket, "o/${encoded(name)}?alt=media&generation=${encoded(known.version ?? "")}")
     // The version is in the address. Google's numbers are no ETags, so `known` goes on without one.
     let unversioned = shunt.Source.Described { size: known.size, version: .None }
-    let reply = shunt.https.ask_for_file(url, unversioned, range)?
+    let reply = shunt.https.ask_for_file(url, unversioned, range, config.redirects)?
     google_refusal(reply, config, token) catch {
         // The file was there with this version.
         why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }

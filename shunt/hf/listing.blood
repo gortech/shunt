@@ -117,7 +117,7 @@ priv fn read_folder(token: str, folder: Place, want: Option<u64>) -> (Vec<Item>,
     url.push("?limit=${std.num.min(want ?? PAGE, PAGE)}")
     let items: Vec<Item> = []
     loop {
-        let reply = shunt.https.send(http.ClientRequest.get(url))?
+        let reply = shunt.https.send(http.ClientRequest.get(url), true)?
         hf_refusal(reply, token, ["EntryNotFound"], .Missing)?
         shunt.https.check(reply, 200)?
         let page = std.json.decode<Vec<Item>>(std.text.from_utf8_lossy(reply.body)) catch { _ => fail .BadReply("the reply is not a whole listing") }

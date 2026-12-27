@@ -13,7 +13,7 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         let (bucket, key) = s3_place(config, file)?
         provide { Signed(config) } {
-            let reply = shunt.https.ask_for_file(shunt.https.file_url(bucket, key)?, known, range)?
+            let reply = shunt.https.ask_for_file(shunt.https.file_url(bucket, key)?, known, range, false)?
             s3_refusal(reply)?
             shunt.https.fetched(move reply, known, range)?
         }
@@ -51,25 +51,10 @@ priv fn s3_place(config: Config, place: shunt.Source.Place) -> (str, str) fails 
 }
 
 priv fn s3_describe(url: str) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
-    let question = http.ClientRequest.get(url)
     // A refused HEAD gives no reason. The first byte costs the same, and its reply gives one.
-    question.headers.set("Range", "bytes=0-0") catch { _ => fail .BadReply("cannot send Range") }
-    question.max_response_bytes = 65_536
-    let reply = shunt.https.send(question.clone())?
+    let reply = shunt.https.ask_for_byte(url, false)?
     s3_refusal(reply)?
-    // An empty file has no first byte.
-    if reply.status == 416 || reply.status == 200 {
-        let whole = shunt.https.send(http.ClientRequest.head(url))?
-        // Either the file or the whole bucket went away in between, and only the first question tells.
-        if whole.status == 404 { whole = shunt.https.send(question)? }
-        s3_refusal(whole)?
-        return shunt.https.described(whole)?
-    }
-    shunt.https.check(reply, 206)?
-    let total = std.text.strip_prefix(reply.headers.get("Content-Range") ?? "", "bytes 0-0/") ?? ""
-    let size = std.num.parse_u64(total) catch { _ => fail .BadReply("no stated size") }
-    if size == 0 { fail .BadReply("a first byte of an empty file") }
-    shunt.Source.Described { size, version: shunt.https.version(reply) }
+    shunt.https.described_by_byte(reply)?
 }
 
 /// Fails when an S3 service is busy or refuses a request. Only `NoSuchKey` and `AccessDenied` are about the file.
