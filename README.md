@@ -40,7 +40,7 @@ You need [Blood 0.0.25](https://github.com/anomalyco/blood#get-started). Add thi
 
 ```blood
 deps: [
-    Dep { name: "shunt", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt" }, caps: [.Fs, .Scheduler] }
+    Dep { name: "shunt", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt" }, caps: [.Clock, .Fs, .Scheduler] }
     Dep { name: "shunt.https", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "shunt.s3", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/s3" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "shunt.gcs", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/gcs" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
@@ -83,6 +83,7 @@ of them. With your own source, you need only `shunt` and no grants.
 | `data` | `.Newest`: the source is asked at every open | `.Kept`, `.Recording("data.lock")` or `.Locked("data.lock")`: see below |
 | `forbidden_is_missing` | `false` | `true`: "forbidden" means "not found", as on S3 buckets that cannot be listed |
 | `listing` | `false` | `true`: the folder and the folders inside it can be listed: see below |
+| `retries` | up to 3 tries, with waits of 0.5 and 1 second | such as `shunt.Folder.Retries { tries: 5, first_wait_ms: 1000 }`: see [retries](#access-tokens-retries-and-redirects) |
 
 - With `.Newest`, every open asks the source for the file's version. Kept bytes are used only if it is unchanged.
 - An open file never mixes versions. If it changes while you read it in pieces, the read fails, unless the source can
@@ -123,9 +124,9 @@ These reasons come from the source:
 | `Forbidden` | The key is good, but may not read this file. | Ask for access. |
 | `Refused` | The server refuses the key, or does not know the bucket or repository. Or the key is empty, such as from an environment variable that is not set. | Correct the settings. |
 | `Changed` | The file was replaced or deleted after shunt saw it. | Open it again. With `.Kept`, `.Recording` or `.Locked`, [accept the new data](#working-offline-and-with-the-same-data-every-time) first. |
-| `Unreachable` | There was no answer. | Try again later. |
-| `Busy` | The server has too much to do, or a problem of its own. | Try again later, or [add retries](#access-tokens-retries-and-redirects). |
-| `BadReply` | The answer is damaged, incomplete or something else than a file. | Look at the text beside it. |
+| `Unreachable` | There was no complete answer, although shunt [tried again](#access-tokens-retries-and-redirects). | Check the connection, or try later. |
+| `Busy` | The server has too much to do, or a problem of its own, although shunt [tried again](#access-tokens-retries-and-redirects). | Try later, or set more tries. |
+| `BadReply` | The answer is damaged or something else than a file, such as [a redirect](#access-tokens-retries-and-redirects). | Look at the text beside it. |
 | `BadAddress` | The folder's address has the wrong form, or the source's `endpoint` or `region_name` is empty. | Correct the address or the setting. |
 | `CannotList` | A local folder could not hold a name in the listing. | Rename the file. |
 | `NoSource` | No installed source has the name that the folder gives. | Install the source, or correct the name. |
@@ -177,7 +178,7 @@ for cause in failed { std.sys.Stdio.write_out("${cause.path}: ${cause.why}\n")? 
   changed.
 - Fetched files stay in memory unless you use `keep: .Folder`. With `.Recording`, all of them are added to the lockfile,
   even if nothing reads them, and recording a very long list is slow.
-- Some connections can fail when you open many. Add retries: see
+- Some connections can fail when you open many. shunt tries those files again: see
   [Access tokens, retries and redirects](#access-tokens-retries-and-redirects).
 
 With `fetch: .Pieces`, code that reads a large file from start to end gets more at a time: up to 4 MiB per request, but
@@ -227,9 +228,9 @@ provide {
 - If the bucket may not be listed, a missing file is "forbidden". Use `forbidden_is_missing` then.
 - Local copies are not encrypted, and reading them needs no key. After changing the account or the service, use another
   source name or another local folder. Otherwise the files that were saved before are used.
-- S3 needs no redirects. If other folders do, install `shunt.Folders`, with all folders, and `shunt.s3.Source` in an
-  outer `provide`, and `http.Client.Redirects` with the rest inside it. Otherwise a redirected request loses its
-  signature, so the file looks "forbidden", and the session token goes to the other server.
+- Amazon redirects only when `region_name` is wrong, and the cause then names the right region. For a service that sends
+  downloads from another server, set `redirects: true`: see
+  [Access tokens, retries and redirects](#access-tokens-retries-and-redirects).
 - For a service on your own computer, use this client instead of `http.Client.Live`:
   `http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })`.
 
@@ -281,8 +282,8 @@ provide {
   another local folder.
 - Blood cannot make the signature that key files need, so shunt does. Somebody who can measure how long this takes on
   the same computer may learn something about the key.
-- If the program follows redirects and Google's sign-in service ever redirected to another server, the login would go
-  there too. The token never does.
+- The sign-in does not use the program's HTTP client but a connection of its own, which follows no redirects. So the
+  login goes to Google and nowhere else, and settings of your client, such as a proxy, have no effect on it.
 
 ### Old versions
 
@@ -341,9 +342,8 @@ provide {
 - Make a token that can only read, at <https://huggingface.co/settings/tokens>. It is used only for the folders of its
   own source. shunt does not look for a token, save it or show it in an error, and it never tries without one when a
   token is refused.
-- The token goes only to `huggingface.co`, not to the servers that send the files. You do not need
-  `http.Client.Redirects` here. If you install it, do not set `strip_sensitive_cross_origin: false`: the token would go to
-  those servers too.
+- Hugging Face sends files from other servers, so this source always follows redirects. The token goes only to
+  `huggingface.co`.
 - When Hugging Face refuses access, the cause has its reason. This is never taken for a missing file, and neither is an
   unknown repository or branch. Without a token, an unknown or private repository gives `Invalid username or password`.
 - Hugging Face ignores a wrong token for a public repository, so shunt cannot tell you about it there.
@@ -358,37 +358,51 @@ provide {
 
 ## Access tokens, retries and redirects
 
-For a website that needs an access token, set `token` in `shunt.https.Config`. It is sent with every request for the folders of its own source, and with no
-others. Retries and redirects come from Blood's `http` package. Put them between the HTTP client and the sources:
+**Access tokens.** For a website that needs one, set `token`. It is sent with every request for the folders of its own
+source, and with no others:
 
 ```blood
-provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
-    provide {
-        http.Client.Redirects(http.RedirectConfig {})
-        http.Client.Retry(http.RetryConfig.backoff(http.BackoffOptions {}))
-    } {
-        provide {
-            shunt.Folders([
-                shunt.Folder { path: "/data", source: "web", address: "https://noaa-ghcn-pds.s3.amazonaws.com" },
-                shunt.Folder { path: "/private", source: "private", address: "https://example.com/files" },
-            ])
-            shunt.https.Source("web", shunt.https.Config {})
-            shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new(token)) })
-            shunt.Remote
-        } {
-            let line = first_line("/data/ghcnd-countries.txt")?
-        }
-    }
-}
+shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new(token)) })
 ```
 
-- `Redirects` follows redirects, which some sites need, such as GitHub for the files of a release. They can lead outside
-  the listed address. The token does not go to another server.
-- `Retry` tries up to 3 times when a connection fails or the server is busy. It works for the other sources too.
 - A site that answers 401 refuses the token, and that is an error. Some sites answer 403 instead. With
   `forbidden_is_missing`, a wrong token then looks like a missing file.
 - Some sites, such as GitHub, answer "not found" for a private file when the token is wrong or not there. shunt then
   reports a missing file.
+
+**Retries.** When a source is busy or cannot be reached, or the connection breaks, shunt asks again: up to 3 times in all,
+after 0.5 and 1 second. This works for every source. Each folder can have its own setting:
+
+```blood
+shunt.Folder { path: "/data", source: "web", address: "https://example.com/files", retries: shunt.Folder.Retries { tries: 1 } }
+```
+
+- `tries` is 1 to 10, and 1 turns retries off. `first_wait_ms` is the first wait, and each wait is twice as long as the one
+  before.
+- An error can take a while: with 3 tries, about 30 seconds when no connection can be made, and 90 seconds when the
+  server accepts it and then says nothing.
+
+**Redirects.** Some servers send you on to another one for the file, such as GitHub for the files of a release. That is an
+error unless you allow it, because the other server can be anywhere:
+
+```blood
+provide {
+    shunt.Folders([shunt.Folder { path: "/data", source: "github", address: "https://github.com/jqlang/jq/releases/download/jq-1.8.1" }])
+    shunt.https.Source("github", shunt.https.Config { redirects: true })
+    shunt.Remote
+} {
+    let line = first_line("/data/sha256sum.txt")?
+}
+```
+
+- `shunt.s3` and `shunt.gcs` have the same setting. `shunt.hf` needs none and always follows.
+- The other server does not get the token, the keys or the login. If it refuses the file, that is an error and never
+  a missing file.
+- Some sites send you to a login page instead of refusing. shunt cannot tell this page from the file.
+
+Do not add `http.Client.Redirects` or `http.Client.Retry` from Blood's `http` package. shunt does not see what they do:
+redirects are then followed even where you did not allow them, the tries multiply, and the session token of temporary S3
+keys goes to the other server. Nobody can use it without the secret key.
 
 ## Working offline, and with the same data every time
 
@@ -454,7 +468,6 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
   Hugging Face address prevents that.
 - Websites and S3 rely on the server's strong `ETag`: a change the server does not report goes unnoticed. Compressed
   replies are refused.
-- Redirects are errors unless you install `http.Client.Redirects`. Only `shunt.hf` follows them by itself.
 - Blood's TLS code is unaudited and supports only TLS 1.3. Website tokens, session tokens, gcloud logins, Google tokens
   and Hugging Face tokens are sent over it. An S3 secret and the key in a key file are never sent.
 - SQLite needs about 20 requests to open a database and 4 per query, so use a client that reuses connections,
@@ -470,6 +483,7 @@ blood test acceptance --tag live
 acceptance/minio.sh                # S3 with keys, needs Docker
 acceptance/google.sh MY-PROJECT    # Google with every login, needs gcloud and costs a few cents
 acceptance/hugging_face.sh         # a private Hugging Face dataset, needs uv and two tokens
+acceptance/hugging_face_s3.sh      # a bucket at Hugging Face's S3 service, needs its S3 keys
 acceptance/outside.sh              # the last commit, as another project gets it
 ```
 

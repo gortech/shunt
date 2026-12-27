@@ -80,7 +80,7 @@ priv struct Token {
     expires_in: u32
 }
 
-priv fn sign_in(login: Login, now: i64) -> Token needs { std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+priv fn sign_in(login: Login, now: i64) -> Token needs { LoginConnection } fails { shunt.Source.Error } {
     let (reply, who) = match login {
         .File(contents) => {
             let request = sign_in_request(read_login(contents.expose())?, now)?

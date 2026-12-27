@@ -291,7 +291,7 @@ test "only huggingface.co gets the token, and only from its own source" {
     }
 }
 
-priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
+priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error> needs { http.Client, http.ClientStubCtrl } {
     let out: Vec<shunt.Source.Error> = []
     provide { shunt.Folders([]), Source("hf", config) } {
         answer(next.clone())

@@ -52,10 +52,10 @@ priv layer Waits(waits: Shared<Mutex<Vec<i64>>>): std.sys.Clock needs { std.sys.
 
 /// How often the source was asked and how long shunt waited, when a program asks once about a file
 /// that is there.
-priv fn asked_and_waited(folder: Folder, move trouble: Trouble) -> (u64, Vec<i64>) needs { std.sys.Fs, std.sys.Clock } fails { Folder.Error } {
+priv fn asked_and_waited(folder: Folder, move plan: Trouble) -> (u64, Vec<i64>) needs { std.sys.Fs, std.sys.Clock } fails { Folder.Error } {
     let server = serving("f", "abcdef")
     defer Shared.release_mutex<Server>(move server)
-    let trouble = Shared.new_mutex<Trouble>(move trouble)
+    let trouble = Shared.new_mutex<Trouble>(move plan)
     defer Shared.release_mutex<Trouble>(move trouble)
     let waits = Shared.new_mutex<Vec<i64>>([])
     defer Shared.release_mutex<Vec<i64>>(move waits)

@@ -11,7 +11,7 @@ acceptance/minio.sh                     # after a change to S3, needs Docker
 acceptance/outside.sh                   # tests the last commit, so commit first
 ```
 
-- Do not run `acceptance/google.sh` (it costs money) or `acceptance/hugging_face.sh` (it needs the user's tokens). Say when a change should be tested with them.
+- Do not run `acceptance/google.sh` (it costs money), `acceptance/hugging_face.sh` or `acceptance/hugging_face_s3.sh` (they need the user's keys). Say when a change should be tested with them.
 - Blood is a new language, so do not guess. Its reference is `~/.blood/toolchains/v<version>/share/skill/SKILL.md`, with the `toolchain` version from `workspace.blood`.
 
 ## What must stay true
