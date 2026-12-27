@@ -1,7 +1,14 @@
 namespace shunt.hf
 
-/// The most entries that Hugging Face puts on one page.
+/// The most entries that Hugging Face puts on one page, and the most with dates.
 const PAGE: u64 = 1_000
+const DATED_PAGE: u64 = 100
+
+/// So many entries of a folder at a commit are read at once. The others are asked about one by one.
+const READ_AHEAD: u64 = 1_000
+
+/// Folders that share a lock are read one after another.
+const LOCKS: u64 = 64
 
 /// What Hugging Face said about the names at a commit. They never change, so it is not asked twice.
 priv struct Seen {
@@ -10,6 +17,8 @@ priv struct Seen {
     listed: Map<str, Vec<shunt.Source.Entry>> = Map.new()
     /// Folders that go on after their first page, whose entries are known one by one.
     long: Set<str> = Set.new()
+    /// How often reading a folder failed, and why the last time.
+    failed: Map<str, (u64, shunt.Source.Error)> = Map.new()
 }
 
 priv enum Named {
@@ -21,6 +30,16 @@ priv enum Named {
 priv fn nothing_seen() -> std.sync.Mutex<Seen> { std.sync.Mutex.new<Seen>(Seen {}) }
 
 priv fn forget(move held: std.sync.Mutex<Seen>) { let _ = std.sync.Mutex.into_inner(move held) }
+
+priv fn new_locks() -> Vec<std.sync.Mutex<bool>> {
+    let locks: Vec<std.sync.Mutex<bool>> = []
+    for _ in 0..LOCKS { locks.push(std.sync.Mutex.new<bool>(false)) }
+    locks
+}
+
+priv fn drop_locks(move locks: Vec<std.sync.Mutex<bool>>) {
+    for lock in move locks { let _ = std.sync.Mutex.into_inner(move lock) }
+}
 
 priv fn is_fixed(place: Place) -> bool { is_whole(place.branch) }
 
@@ -62,32 +81,49 @@ priv fn entries_of(items: Vec<Item>) -> Vec<shunt.Source.Entry> {
     }
 }
 
-/// Looks a name up at a commit. The first question about a folder asks for its first page, which
+/// Looks a name up at a commit. The first question about a folder reads up to 1,000 entries, which
 /// answers for most folders everything that is asked later.
-///
-/// No lock is held while Hugging Face answers, so tasks that start together may ask the same.
-priv fn look_up(token: str, held: std.sync.Mutex<Seen>, place: Place) -> Named needs { http.Client } fails { shunt.Source.Error } {
+priv fn look_up(token: str, held: std.sync.Mutex<Seen>, locks: Vec<std.sync.Mutex<bool>>, place: Place) -> Named needs { http.Client } fails { shunt.Source.Error } {
     if recall(held, place) is .Some(named) { return named }
-    let folder = folder_of(place)
-    let folder_key = key_of(folder)
-    let long = held.with { mut seen => seen.long.contains(folder_key) }
-    if !long {
-        let (items, whole) = read_folder(token, folder, .Some(PAGE)) catch {
-            why => {
-                if why is .Missing {
-                    // Only this name: what should be its folder can be a file.
-                    held.with { mut seen => seen.names.insert(key_of(place), .Nothing) }
-                    return .Nothing
-                }
-                fail why
-            }
-        }
-        remember(held, folder, items, whole)?
-        if recall(held, place) is .Some(named) { return named }
-    }
+    let folder_key = key_of(folder_of(place))
+    let failures = failures_of(held, folder_key)
+    // One task reads the folder and the others wait for it: many requests at once would soon be refused.
+    let found = locks[std.hash.crc32c(std.bytes.of_str(folder_key)).to_u64() % LOCKS].with { mut _reading => read_ahead(token, held, place, failures)? }
+    if found is .Some(named) { return named }
     let named = ask_about(token, place)?
     held.with { mut seen => seen.names.insert(key_of(place), named.clone()) }
     named
+}
+
+priv fn failures_of(held: std.sync.Mutex<Seen>, folder_key: str) -> u64 {
+    held.with { mut seen => if seen.failed.lookup(folder_key) is .Some((count, _)) { count } else { 0 } }
+}
+
+/// Reads the folder that `place` is in, unless another task did so meanwhile. `failures` is how often that
+/// had failed before this task waited: it shares a newer failure. `.None` when the name is not among the
+/// entries that were read.
+priv fn read_ahead(token: str, held: std.sync.Mutex<Seen>, place: Place, failures: u64) -> Option<Named> needs { http.Client } fails { shunt.Source.Error } {
+    if recall(held, place) is .Some(named) { return .Some(named) }
+    let folder = folder_of(place)
+    let folder_key = key_of(folder)
+    let (long, failed) = held.with { mut seen => (seen.long.contains(folder_key), seen.failed.lookup(folder_key)) }
+    if long { return .None }
+    if failed is .Some((count, why)) && count > failures { fail why }
+    try {
+        let (items, whole) = read_folder(token, folder, .Some(READ_AHEAD))?
+        remember(held, folder, items, whole)?
+    } catch {
+        why => {
+            if why is .Missing {
+                // Only this name: what should be its folder can be a file.
+                held.with { mut seen => seen.names.insert(key_of(place), .Nothing) }
+                return .Some(.Nothing)
+            }
+            held.with { mut seen => seen.failed.insert(folder_key, (failures + 1, why.clone())) }
+            fail why
+        }
+    }
+    recall(held, place)
 }
 
 priv fn hf_list(token: str, held: std.sync.Mutex<Seen>, place: Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> needs { http.Client } fails { shunt.Source.Error } {
@@ -114,7 +150,9 @@ priv fn read_folder(token: str, folder: Place, want: Option<u64>) -> (Vec<Item>,
     let url = api_url(folder, "tree")?
     // With a `/` at its end, the address of the top folder is redirected.
     if !folder.path.is_empty() { url = shunt.https.file_url(url, folder.path)? }
-    url.push("?limit=${std.num.min(want ?? PAGE, PAGE)}")
+    // Only at a commit is anything remembered, so dates are of no use elsewhere.
+    let most = if is_fixed(folder) { DATED_PAGE } else { PAGE }
+    url.push("?${if is_fixed(folder) { "expand=true&" } else { "" }}limit=${std.num.min(want ?? most, most)}")
     let items: Vec<Item> = []
     loop {
         let reply = shunt.https.send(http.ClientRequest.get(url), true)?

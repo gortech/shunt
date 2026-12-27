@@ -13,12 +13,14 @@ pub struct Config {
 pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, http.Client } {
     let held: std.sync.Mutex<Seen> = nothing_seen()
     defer forget(move held)
+    let locks: Vec<std.sync.Mutex<bool>> = new_locks()
+    defer drop_locks(move locks)
 
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
         let place = hf_place(file)?
         let token = shunt.https.token_of(config.token)?
-        provide { shunt.https.WithToken(SITE, token) } { hf_describe(token, held, place)? }
+        provide { shunt.https.WithToken(SITE, token) } { hf_describe(token, held, locks, place)? }
     }
 
     fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
@@ -149,8 +151,8 @@ priv struct Commit {
     date: str = ""
 }
 
-priv fn hf_describe(token: str, held: std.sync.Mutex<Seen>, place: Place) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
-    let named = if is_fixed(place) { look_up(token, held, place)? } else { ask_about(token, place)? }
+priv fn hf_describe(token: str, held: std.sync.Mutex<Seen>, locks: Vec<std.sync.Mutex<bool>>, place: Place) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
+    let named = if is_fixed(place) { look_up(token, held, locks, place)? } else { ask_about(token, place)? }
     let .File(known) = named else { fail .Missing }
     known
 }

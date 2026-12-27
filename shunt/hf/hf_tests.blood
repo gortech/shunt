@@ -180,7 +180,7 @@ test "a repository can use SHA-256 for its commits and hashes" {
             assert read(data(), Config {}, "f").0 == want
             // In the address, it is a commit like any other.
             serve(reply(500, [], ""), reply(200, [], body), commit)
-            on("${HUB}api/datasets/o/n/tree/$commit?limit=1000", reply(200, [], question))
+            on("${HUB}api/datasets/o/n/tree/$commit?expand=true&limit=100", reply(200, [], question))
             let folder = shunt.Folder { address: "hf://datasets/o/n@$commit", ..data() }
             for _ in 0..2 { assert read(folder, Config {}, "f").0 == want }
         }
