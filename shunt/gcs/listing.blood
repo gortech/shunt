@@ -15,16 +15,16 @@ priv struct Item {
     name: str
 }
 
-priv fn gcs_list(access: Access, token: str, folder: Place, enough: Option<u64>) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
+priv fn gcs_list(config: Config, token: str, folder: Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> needs { http.Client } fails { shunt.Source.Error } {
     let start = if folder.name.is_empty() { "" } else { "${folder.name}/" }
     let question = "o?delimiter=%2F&fields=kind,nextPageToken,prefixes,items(name)&prefix=${encoded(start)}"
     if enough is .Some(n) { question.push("&maxResults=$n") }
-    let entries: Vec<shunt.Entry> = []
+    let entries: Vec<shunt.Source.Entry> = []
     // A bucket has no folders, only names that begin alike. The bucket itself may be empty.
     let there = start.is_empty()
     let more = ""
     while true {
-        let text = ask(access, token, storage_url(access, folder.bucket, "$question$more"))?
+        let text = ask(config, token, storage_url(config, folder.bucket, "$question$more"))?
         let page = std.json.decode<Page>(text) catch { _ => fail .BadReply("the reply is not a whole listing") }
         if page.kind != "storage#objects" { fail .BadReply("the reply is not a listing of a bucket") }
         let names = page.items.map { item => item.name.clone() }
@@ -35,8 +35,8 @@ priv fn gcs_list(access: Access, token: str, folder: Place, enough: Option<u64>)
             // The entry of the folder itself, which some tools make to keep an empty one.
             if rest.is_empty() { continue }
             // The name of a folder ends in `/` here, so it never does.
-            if versioned(access, rest).1 is .Some(_) { fail .CannotList("`$name` is a file, but reads as an old version") }
-            entries.push(shunt.Entry { name: std.text.strip_suffix(rest, "/") ?? rest.clone(), is_folder: rest.ends_with("/") })
+            if versioned(config, rest).1 is .Some(_) { fail .CannotList("`$name` is a file, but reads as an old version") }
+            entries.push(shunt.Source.Entry { name: std.text.strip_suffix(rest, "/") ?? rest.clone(), is_folder: rest.ends_with("/") })
         }
         if enough is .Some(n) && entries.len() >= n { break }
         if page.next.is_empty() { break }

@@ -16,7 +16,7 @@ priv fn new_token(name: str) -> http.StubReply {
     reply(200, [], "{\"access_token\":\"$name\",\"expires_in\":3600,\"token_type\":\"Bearer\"}")
 }
 
-priv fn first_token(login: Login) -> str needs { http.Client, std.sys.Clock, Machine } fails { shunt.Failure } {
+priv fn first_token(login: Login) -> str needs { http.Client, std.sys.Clock, Machine } fails { shunt.Source.Error } {
     let held = nobody_signed_in()
     defer forget(move held)
     token(login, held)?
@@ -31,7 +31,7 @@ priv fn sent_form() -> str needs { http.ClientStubCtrl } {
 
 /// Stands for the Google machine that the program runs on.
 priv layer ScriptedMachine(status: u16, flavor: str, body: str): Machine {
-    fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Failure } {
+    fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
         assert request.url == "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"
         assert request.headers.get("Metadata-Flavor") == .Some("Google")
         let headers = http.ClientHeaders.new()
@@ -131,7 +131,7 @@ test "many files at once sign in once" {
 
 /// A machine that takes 11 seconds to fail, and says when it did.
 priv layer SlowMachine: Machine needs { std.sys.Clock.TestControl } {
-    fn ask(_request: http.ClientRequest) -> http.ClientResponse fails { shunt.Failure } {
+    fn ask(_request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
         std.sys.Clock.TestControl.advance(std.time.seconds(11))
         fail .Unreachable("after ${std.sys.Clock.TestControl.reading()}")
     }

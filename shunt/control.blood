@@ -3,17 +3,25 @@ namespace shunt
 /// What a program can ask of shunt itself, beside reading files. [[Remote]] provides it.
 pub shareable service Control {
     /// Fetches one file and keeps it. Returns why it could not. [[fetch_all]] does this for many files.
-    fn fetch_one(path: str) -> Option<Cause>;
+    fn fetch(path: str) -> Option<Cause>;
+
+    /// Why the last operation that failed on this file or folder did so. Give the path exactly as the file
+    /// error has it. `.None` when shunt knows of no failure there, or has forgotten it.
+    fn why(path: str) -> Option<Cause>;
+
+    /// Up to `most` of the last causes, the newest first. A file that was looked for and is not there is
+    /// one of them, although nothing went wrong: only the program knows whether that mattered.
+    fn last_causes(most: u64) -> Vec<Cause>;
 
     /// What can be done in the folder that `path` belongs to: what its source can do, as far as the
     /// folder's options allow it. It sends no request.
-    fn abilities(path: str) -> Abilities fails { BadFolder };
+    fn abilities(path: str) -> Abilities fails { Folder.Error };
 }
 
-priv fn abilities_at(folders: Folders, path: str) -> Abilities needs { Source } fails { BadFolder } {
+priv fn abilities_at(folders: CheckedFolders, path: str) -> Abilities needs { Source } fails { Folder.Error } {
     let i = match find(folders, path) {
         .Root(i) | .File { folder: i, .. } | .Inner { folder: i, .. } => i,
-        .Outside => fail BadFolder { path: path.clone(), why: "no listed folder has this path" },
+        .Outside => fail Folder.Error { path: path.clone(), why: "no listed folder has this path" },
     }
     let folder: view Folder = folders.list[i]
     let .Some(can) = abilities_of(folder)? else { fail unusable(folder, "no source named `${folder.source}` is installed") }
@@ -22,15 +30,17 @@ priv fn abilities_at(folders: Folders, path: str) -> Abilities needs { Source } 
 }
 
 /// A folder whose source is not installed passes, because a locked one with all its files needs none.
-priv fn check_abilities(folders: Folders) needs { Source } fails { BadFolder } {
+priv fn usable_folders() -> CheckedFolders needs { FolderList, Source } fails { Folder.Error } {
+    let folders = FolderList.folders()
     for folder in folders.list {
         let .Some(can) = abilities_of(folder)? else { continue }
         if folder.listing && !can.listing { fail unusable(folder, "`listing: true`, but the source `${folder.source}` cannot list folders") }
         if folder.fetch is .Pieces && can.versions is .Never { fail unusable(folder, "`fetch: .Pieces`, but the source `${folder.source}` never gives versions") }
     }
+    folders
 }
 
-priv fn abilities_of(folder: Folder) -> Option<Abilities> needs { Source } fails { BadFolder } {
+priv fn abilities_of(folder: Folder) -> Option<Abilities> needs { Source } fails { Folder.Error } {
     match try Source.abilities(folder.source) {
         .Ok(can) => .Some(can),
         .Err(.NoSource) => .None,
@@ -38,6 +48,6 @@ priv fn abilities_of(folder: Folder) -> Option<Abilities> needs { Source } fails
     }
 }
 
-priv fn unusable(folder: Folder, why: str) -> BadFolder {
-    BadFolder { path: shown(folder.path), why: why.clone() }
+priv fn unusable(folder: Folder, why: str) -> Folder.Error {
+    Folder.Error { path: shown(folder.path), why: why.clone() }
 }

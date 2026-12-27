@@ -14,23 +14,18 @@ priv fn upload_to_hub(from: str, name: str) needs { std.sys.Env, std.sys.Process
     let _ = std.sys.Process.run(command)?
 }
 
-priv fn ask_hub(folder: shunt.Folder, access: shunt.hf.Access) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return not_started(why) }
-    provide { shunt.Source.End, shunt.hf.Hf("hub", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.BadFolder { why, .. } => not_started(why) }
+priv fn ask_hub(folder: shunt.Folder, config: shunt.hf.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
+    provide { shunt.Folders([folder.clone()]), shunt.hf.Source("hub", config), shunt.Remote } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
 
-priv fn report(token: str, data: shunt.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([
+priv fn report(token: str, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
+    let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/data", source: "hub", address: "hf://datasets/${hugging_face("REPO")}", data: data.clone(), forbidden_is_missing: true },
-    ]) catch { shunt.BadFolder { why, .. } => return why }
-    let access = shunt.hf.Access { token: if token.is_empty() { .None } else { .Some(std.Redacted.new(token.clone())) } }
-    provide { shunt.Source.End, shunt.hf.Hf("hub", access), shunt.Remote(folders, log) } {
-        std.sys.Fs.read_text("/data/report.csv") catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
-    } catch { shunt.BadFolder { why, .. } => why }
+    ]
+    let config = shunt.hf.Config { token: if token.is_empty() { .None } else { .Some(std.Redacted.new(token.clone())) } }
+    provide { shunt.Folders(folders), shunt.hf.Source("hub", config), shunt.Remote } {
+        std.sys.Fs.read_text("/data/report.csv") catch { _ => "${shunt.Control.last_causes(1)}" }
+    } catch { shunt.Folder.Error { why, .. } => why }
 }
 
 @tag("huggingface")
@@ -50,13 +45,13 @@ test "a private Hugging Face repository is like a local folder, for a token that
         // Not into the top folder, where Hugging Face has a file of its own.
         upload_to_hub(dir, "in")?
         let token = hugging_face("TOKEN")
-        let access = shunt.hf.Access { token: .Some(std.Redacted.new(token.clone())) }
-        for fetch in [shunt.Fetch.Whole, .Pieces] {
+        let config = shunt.hf.Config { token: .Some(std.Redacted.new(token.clone())) }
+        for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
             let lockfile = tmp.join("${fetch == .Whole}.lock")?
             let newest = shunt.Folder { path: "/data", source: "hub", address: "hf://datasets/${hugging_face("REPO")}/in", fetch, listing: true }
             let recording = shunt.Folder { keep: .Folder(tmp.join("kept ${fetch == .Whole}")?), data: .Recording(lockfile.clone()), ..newest.clone() }
             let locked = shunt.Folder { data: .Locked(lockfile), ..recording.clone() }
-            for (folder, used) in [(newest, access.clone()), (recording, access.clone()), (locked, shunt.hf.Access {})] {
+            for (folder, used) in [(newest, config.clone()), (recording, config.clone()), (locked, shunt.hf.Config {})] {
                 let got = ask_hub(folder, used)
                 for i in 0..same.contract.len() { assert got.contract[i] == same.contract[i] }
                 for i in 0..same.folders.len() { assert got.folders[i] == same.folders[i] }

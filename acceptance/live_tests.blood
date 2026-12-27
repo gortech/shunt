@@ -1,10 +1,8 @@
 namespace acceptance
 
-priv fn checksum(database: str, name: str, fetch: shunt.Fetch, keep: shunt.Keep) -> str needs { std.sys.Fs, http.Client } fails { std.sys.IoError, shunt.BadFolder } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "https://physionet-open.s3.amazonaws.com/$database/1.0.0", fetch, keep: keep.clone() }])?
-    provide { std.sys.MemFs, shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+priv fn checksum(database: str, name: str, fetch: shunt.Folder.Fetch, keep: shunt.Folder.Keep) -> str needs { std.sys.Fs, http.Client } fails { std.sys.IoError, shunt.Folder.Error } {
+    let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "https://physionet-open.s3.amazonaws.com/$database/1.0.0", fetch, keep: keep.clone() }]
+    provide { std.sys.MemFs, shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
         std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/$name")?))
     }
 }
@@ -13,8 +11,8 @@ priv fn checksum(database: str, name: str, fetch: shunt.Fetch, keep: shunt.Keep)
 @timeout(ms: 300_000)
 test "a recording and its header match their published checksums in every combination" {
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
-        for fetch in [shunt.Fetch.Whole, .Pieces] {
-            for keep in [shunt.Keep.Memory, .Folder("/kept")] {
+        for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+            for keep in [shunt.Folder.Keep.Memory, .Folder("/kept")] {
                 assert checksum("mitdb", "100.dat", fetch, keep)? == "b2ea3c250e56e48f4b7b90697832b8ecd1afa1e0bb31f2dcfea4ed6e1075a639"
                 assert checksum("mitdb", "100.hea", fetch, keep)? == "60ebc904c7bf3e04d142638d3fd5c903e8dc9f10f1ea3264e07926aa089ee75e"
             }
@@ -25,13 +23,11 @@ test "a recording and its header match their published checksums in every combin
 @tag("live")
 @timeout(ms: 300_000)
 test "buckets that are open to everyone need no keys" {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([
+    let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/s3", source: "amazon", address: "s3://noaa-ghcn-pds", listing: true },
-    ])?
+    ]
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
-        provide { shunt.Source.End, shunt.s3.S3("amazon", shunt.s3.Service {}), shunt.Remote(folders, log) } {
+        provide { shunt.Folders(folders), shunt.s3.Source("amazon", shunt.s3.Config {}), shunt.Remote } {
             let years = std.sys.Fs.list("/s3/csv")?
             assert years.contains(std.sys.DirEntry { name: "by_station", kind: .Dir }) && years.contains(std.sys.DirEntry { name: "by_year", kind: .Dir })
             assert std.sys.Fs.list("/s3")?.contains(std.sys.DirEntry { name: "ghcnd-countries.txt", kind: .File })
@@ -46,15 +42,13 @@ test "buckets that are open to everyone need no keys" {
 @timeout(ms: 300_000)
 test "Google buckets that are open to everyone need no login" {
     let scene = "LC08_L1GT_001003_20130323_20170505_01_T2"
-    for fetch in [shunt.Fetch.Whole, .Pieces] {
-        let log = shunt.Log.new()
-        defer Shared.release_mutex<shunt.Log>(move log)
-        let folders = shunt.Folders.new([
+    for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+        let folders: Vec<shunt.Folder> = [
             shunt.Folder { path: "/data", source: "google", address: "gs://gcp-public-data-landsat/LC08/01", fetch, listing: true },
             shunt.Folder { path: "/none", source: "google", address: "gs://gcp-public-data-landsat-no-such-bucket", listing: true, forbidden_is_missing: true },
-        ])?
+        ]
         provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
-            provide { shunt.Source.End, shunt.gcs.Gcs("google", shunt.gcs.Access {}), shunt.Remote(folders, log) } {
+            provide { shunt.Folders(folders), shunt.gcs.Source("google", shunt.gcs.Config {}), shunt.Remote } {
                 assert std.sys.Fs.list("/data")?.contains(std.sys.DirEntry { name: "001", kind: .Dir })
                 assert std.sys.Fs.list("/data/001/003/$scene")?.contains(std.sys.DirEntry { name: "${scene}_MTL.txt", kind: .File })
                 // The checksum that Google publishes.
@@ -62,7 +56,7 @@ test "Google buckets that are open to everyone need no login" {
                 assert !std.sys.Fs.exists("/data/no-such-file")?
                 assert (try std.sys.Fs.exists("/none/f")).is_err()
                 assert (try std.sys.Fs.list("/none")).is_err()
-                assert Shared.with_mutex(log) { mut l => "${l.last}" }.contains("does not exist")
+                assert "${shunt.Control.last_causes(1)}".contains("does not exist")
             }
         }
     }
@@ -72,10 +66,8 @@ test "Google buckets that are open to everyone need no login" {
 @timeout(ms: 300_000)
 test "public Hugging Face repositories need no token" {
     let gpt2 = "hf://openai-community/gpt2@607a30d783dfa663caf39e06633721c8d4cfcd7e"
-    for fetch in [shunt.Fetch.Whole, .Pieces] {
-        let log = shunt.Log.new()
-        defer Shared.release_mutex<shunt.Log>(move log)
-        let folders = shunt.Folders.new([
+    for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+        let folders: Vec<shunt.Folder> = [
             shunt.Folder { path: "/data", source: "hf", address: "hf://datasets/nyu-mll/glue", fetch, listing: true },
             shunt.Folder { path: "/convert", source: "hf", address: "hf://datasets/nyu-mll/glue@refs/convert/parquet/ax", listing: true },
             shunt.Folder { path: "/model", source: "hf", address: gpt2.clone(), fetch, listing: true },
@@ -84,9 +76,9 @@ test "public Hugging Face repositories need no token" {
             shunt.Folder { path: "/gated", source: "hf", address: "hf://meta-llama/Llama-2-7b", fetch, listing: true, forbidden_is_missing: true },
             shunt.Folder { path: "/no-branch", source: "hf", address: "hf://datasets/nyu-mll/glue@no-such-branch", listing: true, forbidden_is_missing: true },
             shunt.Folder { path: "/no-commit", source: "hf", address: "hf://datasets/nyu-mll/glue@1111111111111111111111111111111111111111", listing: true, forbidden_is_missing: true },
-        ])?
+        ]
         provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
-            provide { shunt.Source.End, shunt.hf.Hf("hf", shunt.hf.Access {}), shunt.Remote(folders, log) } {
+            provide { shunt.Folders(folders), shunt.hf.Source("hf", shunt.hf.Config {}), shunt.Remote } {
                 // This file is stored apart from the repository. Hugging Face publishes its checksum.
                 assert std.sys.Fs.list("/data/wnli")?.contains(std.sys.DirEntry { name: "test-00000-of-00001.parquet", kind: .File })
                 assert std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/wnli/test-00000-of-00001.parquet")?)) == "766d3754c46a80f3275cb81a32ee6b7b49176fa8c1ef85ea92a4a3676510b902"
@@ -100,7 +92,7 @@ test "public Hugging Face repositories need no token" {
                 assert std.sys.Fs.list("/gated")?.contains(std.sys.DirEntry { name: "README.md", kind: .File })
                 for path in ["/gated/config.json", "/unknown/f", "/no-branch/README.md", "/no-commit/README.md"] {
                     assert (try std.sys.Fs.read(path)).is_err()
-                    assert Shared.with_mutex(log) { mut l => "${l.last}" }.contains("Refused")
+                    assert "${shunt.Control.last_causes(1)}".contains("Refused")
                 }
                 for path in ["/unknown", "/no-branch", "/no-commit"] { assert (try std.sys.Fs.list(path)).is_err() }
             }

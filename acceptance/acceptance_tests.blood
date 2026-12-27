@@ -123,17 +123,15 @@ test "unchanged code reads the same from a local copy and from every kind of rem
                 let _ = std.tasks.Task.join(move server)
             }
             for (source, address) in [("web", "http://127.0.0.1:$port"), ("disk", dir.clone())] {
-                for fetch in [shunt.Fetch.Whole, .Pieces] {
-                    for keep in [shunt.Keep.Memory, .Folder(tmp.join("kept $source ${fetch == .Whole}")?)] {
-                        let log = shunt.Log.new()
-                        defer Shared.release_mutex<shunt.Log>(move log)
-                        let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), fetch, keep: keep.clone() }])?
+                for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+                    for keep in [shunt.Folder.Keep.Memory, .Folder(tmp.join("kept $source ${fetch == .Whole}")?)] {
+                        let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), fetch, keep: keep.clone() }]
                         // The second run is another program that finds what the first one kept.
                         for run in 0..2 {
                             let before = Shared.with_mutex(site) { mut s => s.downloads }
                             // A source that reads the disk goes outside, or it would read through the folders.
-                            provide { http.ClientFetch(local()), shunt.Source.End, shunt.https.Https("web"), Disk("disk") } {
-                                provide { shunt.Remote(folders, log) } {
+                            provide { http.ClientFetch(local()), shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config {}), Disk("disk") } {
+                                provide { shunt.Remote } {
                                     let got = read_contract("/data")
                                     for i in 0..same.len() { assert got[i] == same[i] }
                                     assert queries("/data/items.db") == answers
@@ -168,15 +166,12 @@ priv fn answers_in(root: str, listing: bool) -> Answers needs { std.sys.Fs } {
 }
 
 priv fn ask(folder: shunt.Folder, server: Option<str>) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return not_started(why) }
     if server is .Some(address) {
-        return provide { shunt.Source.End, shunt.https.Https("web"), shunt.s3.S3("s3", shunt.s3.Service { address: address.clone() }), Disk("disk") } {
-            provide { shunt.Remote(folders, log) } { answers_in("/data", folder.listing) } catch { shunt.BadFolder { why, .. } => not_started(why) }
-        }
+        return provide { shunt.Folders([folder.clone()]), shunt.https.Source("web", shunt.https.Config {}), shunt.s3.Source("s3", shunt.s3.Config { endpoint: .Some(address.clone()) }), Disk("disk") } {
+            provide { shunt.Remote } { answers_in("/data", folder.listing) }
+        } catch { shunt.Folder.Error { why, .. } => not_started(why) }
     }
-    provide { shunt.Source.End, shunt.Remote(folders, log) } { answers_in("/data", folder.listing) } catch { shunt.BadFolder { why, .. } => not_started(why) }
+    provide { shunt.Folders([folder.clone()]), shunt.Remote } { answers_in("/data", folder.listing) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
 
 @timeout(ms: 120_000)
@@ -203,7 +198,7 @@ test "unchanged code gets the same answers again without the server" {
             }
             for hides_missing in [false, true] {
                 Shared.with_mutex(site) { mut s => s.hides_missing = hides_missing }
-                for fetch in [shunt.Fetch.Whole, .Pieces] {
+                for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
                     let name = "$hides_missing ${fetch == .Whole}"
                     let lockfile = tmp.join("$name.lock")?
                     let recording = shunt.Folder {
@@ -256,7 +251,7 @@ test "unchanged code finds the same files in a local folder and in every kind of
                 let _ = std.tasks.Task.join(move server)
             }
             for (source, address) in [("s3", "s3://files"), ("disk", dir.clone())] {
-                for fetch in [shunt.Fetch.Whole, .Pieces] {
+                for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
                     let name = "$source ${fetch == .Whole}"
                     let lockfile = tmp.join("$name.lock")?
                     let newest = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), fetch, listing: true }
@@ -292,19 +287,17 @@ test "a file that was replaced has changed, also when the server ignores the ver
                 let _ = std.tasks.Task.join(move server)
             }
             for (source, address) in [("web", "http://127.0.0.1:$port/files"), ("s3", "s3://files")] {
-                for fetch in [shunt.Fetch.Whole, .Pieces] {
+                for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
                     // The HTTP client stops at 65,536 bytes, or at the old size when that is more.
                     for (before, after) in [(100_000u64, 200_000u64), (10, 65_537), (100_000, 90_000), (10, 10)] {
-                        let log = shunt.Log.new()
-                        defer Shared.release_mutex<shunt.Log>(move log)
-                        let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), fetch }])?
+                        let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), fetch }]
                         Shared.with_mutex(site) { mut s => {
                             s.files.insert("/f", numbers(before))
                             s.replace_by = .Some(numbers(after))
                         } }
-                        provide { http.ClientFetch(local()), shunt.Source.End, shunt.https.Https("web"), shunt.s3.S3("s3", shunt.s3.Service { address: "http://127.0.0.1:$port" }), shunt.Remote(folders, log) } {
+                        provide { http.ClientFetch(local()), shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config {}), shunt.s3.Source("s3", shunt.s3.Config { endpoint: .Some("http://127.0.0.1:$port") }), shunt.Remote } {
                             assert (try std.sys.Fs.read("/data/f")).is_err()
-                            assert Shared.with_mutex(log) { mut l => "${l.last}" }.contains("Changed")
+                            assert "${shunt.Control.last_causes(1)}".contains("Changed")
                         }
                     }
                 }
@@ -331,11 +324,9 @@ test "a query that is asked again sends no requests when local copies come first
                 stop(port)
                 let _ = std.tasks.Task.join(move server)
             }
-            for fetch in [shunt.Fetch.Whole, .Pieces] {
-                let log = shunt.Log.new()
-                defer Shared.release_mutex<shunt.Log>(move log)
-                let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", fetch, data: .Kept }])?
-                provide { http.ClientFetch(local()), shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+            for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+                let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", fetch, data: .Kept }]
+                provide { http.ClientFetch(local()), shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
                     let first = queries("/data/items.db")
                     assert first[1] == "1234 \n"
                     let before = Shared.with_mutex(site) { mut s => s.requests }
@@ -380,11 +371,8 @@ test "a list that was fetched in parallel can be read when the source is gone" {
         let recording = shunt.Folder { path: "/data", source: "disk", address: tmp.join("files")?, keep: .Folder(tmp.join("recorded")?), data: .Recording(lockfile.clone()) }
         let kept = shunt.Folder { keep: .Folder(tmp.join("kept")?), data: .Kept, ..recording.clone() }
         for folder in [recording.clone(), kept.clone()] {
-            let log = shunt.Log.new()
-            defer Shared.release_mutex<shunt.Log>(move log)
-            let folders = shunt.Folders.new([folder.clone()])?
-            provide { shunt.Source.End, Disk("disk") } {
-                provide { shunt.Remote(folders, log) } { assert shunt.fetch_all(paths) == [] }
+            provide { shunt.Folders([folder.clone()]), Disk("disk") } {
+                provide { shunt.Remote } { assert shunt.fetch_all(paths) == [] }
             }
         }
         std.sys.Fs.remove_tree(tmp.join("files")?)?
@@ -401,8 +389,8 @@ priv struct Busy {
 }
 
 priv layer Slow(busy: Shared<Mutex<Busy>>): shunt.Source needs { shunt.Source, std.tasks.Tasks } {
-    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } { shunt.Source.describe(file)? }
-    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+    fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } { shunt.Source.describe(file)? }
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         Shared.with_mutex(busy) { mut b => { b.now += 1; b.most = std.num.max(b.most, b.now) } }
         defer Shared.with_mutex(busy) { mut b => b.now -= 1 }
         std.tasks.sleep(std.time.millis(20)) catch { _ => fail .Unreachable("cancelled") }
@@ -423,11 +411,8 @@ test "no more files are fetched at once than the program allows" {
         }
         let busy = Shared.new_mutex<Busy>(Busy {})
         defer Shared.release_mutex<Busy>(move busy)
-        let log = shunt.Log.new()
-        defer Shared.release_mutex<shunt.Log>(move log)
-        let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "disk", address: tmp.path().clone() }])?
-        provide { shunt.Source.End, Disk("disk"), Slow(busy) } {
-            provide { shunt.Remote(folders, log) } { assert shunt.fetch_all(paths, 3) == [] }
+        provide { shunt.Folders([shunt.Folder { path: "/data", source: "disk", address: tmp.path().clone() }]), Disk("disk"), Slow(busy) } {
+            provide { shunt.Remote } { assert shunt.fetch_all(paths, 3) == [] }
         }
         let most = Shared.with_mutex(busy) { mut b => b.most }
         assert most > 1 && most <= 3
@@ -435,17 +420,14 @@ test "no more files are fetched at once than the program allows" {
 }
 
 priv fn reads_right(folder: shunt.Folder, from: u64, to: u64) -> bool needs { std.sys.Fs } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { _ => return false }
-    provide { shunt.Source.End, Disk("disk") } {
-        provide { shunt.Remote(folders, log) } {
+    provide { shunt.Folders([folder.clone()]), Disk("disk") } {
+        provide { shunt.Remote } {
             for i in from..to {
                 let text = std.sys.Fs.read_text("/data/$i") catch { _ => return false }
                 if text != "file $i" { return false }
             }
-        } catch { shunt.BadFolder { .. } => return false }
-    }
+        }
+    } catch { shunt.Folder.Error { .. } => return false }
     true
 }
 
@@ -463,23 +445,21 @@ test "a server that makes mistakes gives errors, never wrong bytes" {
                 stop(port)
                 let _ = std.tasks.Task.join(move server)
             }
-            for fetch in [shunt.Fetch.Whole, .Pieces] {
+            for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
                 for fault in [Fault.IgnoreRange, .IgnoreVersion, .NoSize, .Cut, .Swap] {
                     let good = numbers(100_000)
                     Shared.with_mutex(site) { mut s =>
                         s.files.insert("/f", good.clone())
                         s.fault = fault
                     }
-                    let log = shunt.Log.new()
-                    defer Shared.release_mutex<shunt.Log>(move log)
-                    let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", fetch }])?
-                    provide { http.ClientFetch(local()), shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+                    let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", fetch }]
+                    provide { http.ClientFetch(local()), shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
                         let got = try std.sys.Fs.read("/data/f")
                         // These two change nothing for a request that has no range or finds the same version.
                         let harmless = fault == .IgnoreVersion || (fault == .IgnoreRange && fetch is .Whole)
                         if harmless { assert got == .Ok(good.clone()) } else {
                             assert got is .Err(e) && !(e.kind is .NotFound)
-                            assert Shared.with_mutex(log) { mut l => l.last.clone() } is .Some(shunt.Cause { why: .Source(_), .. })
+                            assert shunt.Control.last_causes(1)[0].why is .Source(_)
                         }
                     }
                 }
@@ -509,16 +489,14 @@ test "a database replaced under an open connection is never mixed with the new o
                 let _ = std.tasks.Task.join(move server)
             }
             for fault in [Fault.None, .IgnoreVersion] {
-                for fetch in [shunt.Fetch.Whole, .Pieces] {
+                for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
                     Shared.with_mutex(site) { mut s =>
                         s.files.insert("/items.db", old.clone())
                         s.version += 1
                         s.fault = fault
                     }
-                    let log = shunt.Log.new()
-                    defer Shared.release_mutex<shunt.Log>(move log)
-                    let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", fetch }])?
-                    provide { http.ClientFetch(local()), shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+                    let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", fetch }]
+                    provide { http.ClientFetch(local()), shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
                         let sql = "SELECT count(*) FROM items WHERE name LIKE 'old%'"
                         let db = bsqlite.Database.open("/data/items.db")?
                         defer bsqlite.Database.close(move db)

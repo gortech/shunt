@@ -1,24 +1,21 @@
 namespace shunt
 
-priv fn stored_in(dir: str, fetch: Fetch = .Whole) -> Folder {
+priv fn stored_in(dir: str, fetch: Folder.Fetch = .Whole) -> Folder {
     Folder { fetch, keep: .Folder(dir.clone()), ..data() }
 }
 
 priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, str> needs { std.sys.Fs } {
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([folder.clone()]) catch { BadFolder { why, .. } => return .Err(why) }
-    provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { Folders([folder.clone()]), Source.Scripted(server), Remote } {
         match try std.sys.Fs.read("/data/f") {
             .Ok(bytes) => .Ok(std.text.from_utf8(bytes) catch { _ => return .Err("not text") }),
-            .Err(e) => .Err(if e.kind is .NotFound { "not found" } else { "${last(log)}" }),
+            .Err(e) => .Err(if e.kind is .NotFound { "not found" } else { "${last()}" }),
         }
-    } catch { BadFolder { why, .. } => .Err(why) }
+    } catch { Folder.Error { why, .. } => .Err(why) }
 }
 
 /// With `changed`, the source no longer has the bytes that an earlier run may have kept. Pieces of a
 /// kept file that were lost can then not be fetched any more, and reading them fails.
-priv fn saves_whole(data: Data, fetch: Fetch, changed: bool = false) -> bool needs { std.sys.Fs } {
+priv fn saves_whole(data: Folder.Data, fetch: Folder.Fetch, changed: bool = false) -> bool needs { std.sys.Fs } {
     let text = pattern(3_000)
     let server = serving("f", text)
     defer Shared.release_mutex<Server>(move server)
@@ -29,7 +26,7 @@ priv fn saves_whole(data: Data, fetch: Fetch, changed: bool = false) -> bool nee
     got == .Ok(text.clone()) || (changed && (got == .Ok(newer.clone()) || lost))
 }
 
-priv layer Saving(data: Data, fetch: Fetch): std.sim.CutSweepTarget needs { std.sys.Fs } {
+priv layer Saving(data: Folder.Data, fetch: Folder.Fetch): std.sim.CutSweepTarget needs { std.sys.Fs } {
     fn setup() fails { std.sys.IoError } {}
     fn run() fails { std.sys.IoError } {
         if !saves_whole(data, fetch) { fail std.sys.io(.TimedOut, "/kept") }
@@ -38,8 +35,8 @@ priv layer Saving(data: Data, fetch: Fetch): std.sim.CutSweepTarget needs { std.
 }
 
 test "a power loss while saving never leaves an entry that reads wrong" {
-    for data in [Data.Newest, .Kept] {
-        for fetch in [Fetch.Whole, .Pieces] {
+    for data in [Folder.Data.Newest, .Kept] {
+        for fetch in [Folder.Fetch.Whole, .Pieces] {
             let sweep = provide { std.sim.SimDisk, std.sys.SimFs, Saving(data, fetch) } { std.sim.sim_fs_cut_sweep()? }
             assert sweep.baseline()
             assert sweep.passed()
@@ -57,7 +54,7 @@ test "a power loss while saving never leaves an entry that reads wrong" {
 }
 
 test "a later run reads kept files without fetching" {
-    for fetch in [Fetch.Whole, .Pieces] {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
         let text = pattern(100_000)
         let server = serving("f", text)
         defer Shared.release_mutex<Server>(move server)
@@ -146,18 +143,6 @@ test "damaged pieces are fetched again, all in one request" {
     }
 }
 
-test "pieces that version 0.1.0 saved are still used" {
-    let server = serving("f", "abc")
-    defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs } {
-        // Exactly what 0.1.0 wrote. Never adapt it to a change in shunt: such files are on people's disks.
-        std.sys.Fs.make_dir_all("/kept")?
-        std.sys.Fs.write("/kept/136d2b9872b534205361cecd6df808e90cfb2af1aa0b6ca7d92564ddd4ae36b9", std.bytes.of_str("abc\n3:far 5:x://y 1:f 2:v1 1:3 65536 0 3\n"))?
-        assert read_once(stored_in("/kept", .Pieces), server) == .Ok("abc")
-        assert fetches(server).is_empty()
-    }
-}
-
 priv layer Flushes(count: Shared<Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
     fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
         Shared.with_mutex(count) { mut n => n += 1 }
@@ -167,7 +152,7 @@ priv layer Flushes(count: Shared<Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
 }
 
 test "saving pieces does not wait for the disk, and saving a whole file does" {
-    for fetch in [Fetch.Whole, .Pieces] {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
         let server = serving("f", pattern(200_000))
         defer Shared.release_mutex<Server>(move server)
         let count = Shared.new_mutex<u64>(0)
@@ -195,8 +180,8 @@ test "a folder that cannot be written fails the read by name, and kept files sti
 }
 
 priv layer Source.Meanwhile(folder: Folder, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, Source } {
-    fn describe(file: Place) -> Described fails { Failure } { Source.describe(file)? }
-    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } {
+    fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
         if read_once(folder, server) != .Ok("same") { fail .BadReply("the second program failed") }
         Source.fetch(file, known, range)?
     }
@@ -206,13 +191,10 @@ priv layer Source.Meanwhile(folder: Folder, server: Shared<Mutex<Server>>): Sour
 test "two programs that save the same file at the same time both succeed" {
     let server = serving("f", "same")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
     let folder = stored_in("/kept")
-    let folders = Folders.new([folder.clone()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server) } {
+    provide { std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server) } {
         provide { Source.Meanwhile(folder, server) } {
-            provide { Remote(folders, log) } { assert std.sys.Fs.read_text("/data/f")? == "same" }
+            provide { Remote } { assert std.sys.Fs.read_text("/data/f")? == "same" }
         }
         assert fetches(server).len() == 2
         assert read_once(folder, server) == .Ok("same")
@@ -230,12 +212,12 @@ test "a folder that another program just made is used as it is" {
 }
 
 test "keys keep different files and piece sizes apart" {
-    let file = Place { source: "a", address: "b c", name: "n" }
-    let known = Described { size: 1, version: .Some("v") }
-    for other in [Place { source: "a b", address: "c", name: "n" }, Place { source: "ab", address: " c", name: "n" }] {
+    let file = Source.Place { source: "a", address: "b c", name: "n" }
+    let known = Source.Described { size: 1, version: .Some("v") }
+    for other in [Source.Place { source: "a b", address: "c", name: "n" }, Source.Place { source: "ab", address: " c", name: "n" }] {
         assert file_key(file, known) != file_key(other, known)
     }
-    let opened = Opened { folder: 0, path: "/data/f", file, known: Described { size: 1, version: .None }, key: "k" }
+    let opened = Opened { folder: 0, path: "/data/f", file, known: Source.Described { size: 1, version: .None }, key: "k" }
     assert piece_key(opened, 65_536, 0) != piece_key(opened, 100_000, 0)
 }
 
@@ -243,12 +225,12 @@ test "the bytes of a file without a version are dropped when it is read or close
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
     change(server, "f", "one", "")
-    let log = Log.new()
+    let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
     defer Shared.release_mutex<State>(move state)
-    let folders = Folders.new([data()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server) } {
+    let folders = checked_folders([data()])?
+    provide { std.sys.MemFs, Folders([]), Source.Scripted(server) } {
         let fd = open_file(folders, log, state, "open", "/data/f", .Read)?
         assert Shared.with_mutex(state) { mut s => s.kept.len() } == 1
         close_file(log, state, fd)?

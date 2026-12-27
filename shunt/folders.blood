@@ -2,7 +2,7 @@ namespace shunt
 
 /// How a folder's files are fetched.
 @derive(Copy, Eq)
-pub enum Fetch {
+pub enum Folder.Fetch {
     /// The whole file when it is opened.
     Whole
     /// Only the parts that are read, when they are read, and more at a time while a file is read in
@@ -12,7 +12,7 @@ pub enum Fetch {
 
 /// Where a folder's fetched bytes are kept.
 @derive(Eq)
-pub enum Keep {
+pub enum Folder.Keep {
     Memory
     /// In this local folder, for later runs too. Only shunt should change what is in it.
     Folder(str)
@@ -20,7 +20,7 @@ pub enum Keep {
 
 /// Which version of a folder's files is read.
 @derive(Eq)
-pub enum Data {
+pub enum Folder.Data {
     /// The newest one. The source is asked at every open.
     Newest
     /// The one that was read first, for as long as its copy is kept.
@@ -38,9 +38,9 @@ pub struct Folder {
     /// The name of the source that serves the folder.
     pub source: str
     pub address: str
-    pub fetch: Fetch = .Whole
-    pub keep: Keep = .Memory
-    pub data: Data = .Newest
+    pub fetch: Folder.Fetch = .Whole
+    pub keep: Folder.Keep = .Memory
+    pub data: Folder.Data = .Newest
     /// Report a "forbidden" answer as "not found". Some servers answer that for missing files.
     pub forbidden_is_missing: bool = false
     /// List this folder and recognize the folders inside it. The source must be able to list, and
@@ -48,14 +48,37 @@ pub struct Folder {
     pub listing: bool = false
 }
 
-/// A checked list of folders.
-pub struct Folders {
-    priv list: Vec<Folder>
+priv struct CheckedFolders {
+    list: Vec<Folder>
+}
+
+/// How [[Remote]] gets the folders from [[Folders]]. Programs do not need it.
+pub shareable service FolderList {
+    fn folders() -> CheckedFolders;
+}
+
+/// The remote folders of a program. They may not overlap, so that every path belongs to one folder.
+///
+/// It is also the end of every chain of sources: a source passes on what is not for it, and what no
+/// source answers ends here. So it must be in the outermost `provide` that installs a source, and only
+/// there. A second one inside hides the sources outside.
+pub layer Folders(list: Vec<Folder>): FolderList, Source fails { Folder.Error } {
+    let checked: CheckedFolders = checked_folders(list)?
+
+    fn folders() -> CheckedFolders { checked.clone() }
+
+    fn describe(_file: Source.Place) -> Source.Described fails { Source.Error } { fail .NoSource }
+
+    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { fail .NoSource }
+
+    fn list(_folder: Source.Place, _enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { fail .NoSource }
+
+    fn abilities(_source: str) -> Abilities fails { Source.Error } { fail .NoSource }
 }
 
 /// A folder that cannot be used as it is set up, or a path that is in no folder.
 @derive(Eq, Show)
-pub struct BadFolder {
+pub struct Folder.Error {
     pub path: str
     pub why: str
 }
@@ -68,10 +91,9 @@ priv enum Spot {
     Inner { folder: u64, name: str }
 }
 
-/// Checks `list`. Folders may not overlap, so that every path belongs to one folder.
-pub fn Folders.new(move list: Vec<Folder>) -> Folders fails { BadFolder } {
+priv fn checked_folders(list: Vec<Folder>) -> CheckedFolders fails { Folder.Error } {
     let checked: Vec<Folder> = Vec.with_capacity(list.len())
-    for folder in move list {
+    for folder in list {
         let .Some(clean) = clean_path(folder.path) else { fail bad(folder, "the local path must be absolute and without `..`") }
         if folder.source.is_empty() { fail bad(folder, "no source name") }
         if folder.address.is_empty() { fail bad(folder, "no address") }
@@ -81,9 +103,9 @@ pub fn Folders.new(move list: Vec<Folder>) -> Folders fails { BadFolder } {
                 fail bad(folder, "overlaps ${shown(other.path)}")
             }
         }
-        checked.push(Folder { path: clean, ..folder })
+        checked.push(Folder { path: clean, ..folder.clone() })
     }
-    Folders { list: checked }
+    CheckedFolders { list: checked }
 }
 
 priv fn lockfile_of(folder: Folder) -> Option<str> {
@@ -93,8 +115,8 @@ priv fn lockfile_of(folder: Folder) -> Option<str> {
     }
 }
 
-priv fn bad(folder: Folder, why: str) -> BadFolder {
-    BadFolder { path: folder.path.clone(), why: why.clone() }
+priv fn bad(folder: Folder, why: str) -> Folder.Error {
+    Folder.Error { path: folder.path.clone(), why: why.clone() }
 }
 
 priv fn clean_path(path: str) -> Option<str> {
@@ -113,7 +135,7 @@ priv fn shown(clean: str) -> str {
     if clean.is_empty() { "/" } else { clean.clone() }
 }
 
-priv fn find(folders: Folders, path: str) -> Spot {
+priv fn find(folders: CheckedFolders, path: str) -> Spot {
     let .Some(clean) = clean_path(path) else { return .Outside }
     for i in 0..folders.list.len() {
         let root: view str = folders.list[i].path

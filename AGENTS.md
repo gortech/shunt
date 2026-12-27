@@ -1,0 +1,33 @@
+# Rules for agents
+
+## Commands
+
+```
+blood check                             # first: it finds most mistakes in seconds
+blood test shunt/https -k "signed"      # one package, only tests with this text in their name
+blood test --skip-tag live --skip-tag minio --skip-tag google --skip-tag huggingface    # before every commit
+blood test acceptance --tag live        # after a change to a source, needs internet
+acceptance/minio.sh                     # after a change to S3, needs Docker
+acceptance/outside.sh                   # tests the last commit, so commit first
+```
+
+- Do not run `acceptance/google.sh` (it costs money) or `acceptance/hugging_face.sh` (it needs the user's tokens). Say when a change should be tested with them.
+- Blood is a new language, so do not guess. Its reference is `~/.blood/toolchains/v<version>/share/skill/SKILL.md`, with the `toolchain` version from `workspace.blood`.
+
+## What must stay true
+
+- A wrong answer is worse than an error: programs trust the bytes, sizes and names they get.
+- Only a file that is really missing may be reported as missing. Databases, for example, act on that answer.
+- Never show a key, a token or a signed address in an error or a log, and never commit a real one. Keep secrets in `std.Redacted`.
+- `shunt` is the core and knows no service. `shunt.s3`, `shunt.gcs` and `shunt.hf` may use `shunt.https`, but never each other, so that a program installs only what it needs.
+- Every source follows the same rules. A new source or a new failure also goes into `acceptance/source_rules_tests.blood`.
+- shunt only reads files, and does not know file formats. Ask before changing that.
+
+## How to work
+
+- Old data and backward compatibility do not matter. Names, functions, local folders, notes and lockfiles may change in any way. Do not add migrations, transitions, tests with old data, notes about breaking changes, or questions about any of this.
+- Make the smallest change that fully solves the problem. Mark a known limit with `// shortcut: <the limit>, <when to change it>`.
+- Comments say only why, in one line where possible. The code already says what.
+- Write the README in short, plain English, without version numbers or release notes: people install from `main`.
+- Commit messages and pull request titles look like `fix: never show what signs a download address`. Do not mention plans or their numbering, because readers cannot see them.
+- Ask before you push, open a pull request, merge or release.

@@ -121,13 +121,11 @@ PACKAGE
 cat >"$work/machine/main.blood" <<PROGRAM
 namespace read
 
-fn main() fails { std.sys.IoError, shunt.BadFolder } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "google", address: "gs://$name-files" }])?
+fn main() fails { std.sys.IoError, shunt.Folder.Error } {
+    let folder = shunt.Folder { path: "/data", source: "google", address: "gs://$name-files" }
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
-        provide { shunt.Source.End, shunt.gcs.Gcs("google", shunt.gcs.Access { login: .Some(.Machine) }), shunt.Remote(folders, log) } {
-            let text = std.sys.Fs.read_text("/data/readers.txt") catch { _ => "\${Shared.with_mutex(log) { mut l => "\${l.last}" }}" }
+        provide { shunt.Folders([folder]), shunt.gcs.Source("google", shunt.gcs.Config { login: .Some(.Machine) }), shunt.Remote } {
+            let text = std.sys.Fs.read_text("/data/readers.txt") catch { _ => "\${shunt.Control.last_causes(1)}" }
             std.sys.Stdio.write_out("\$text\n")?
         }
     }

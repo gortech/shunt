@@ -2,7 +2,7 @@ namespace shunt
 
 /// Why an operation was refused or failed.
 @derive(Eq, Show)
-pub enum Why {
+pub enum Cause.Why {
     /// The path is outside every listed folder, or is not valid text.
     NotListed
     ReadOnly
@@ -19,48 +19,83 @@ pub enum Why {
     NotLocked
     /// The lockfile cannot be used.
     Lockfile(str)
-    Source(Failure)
+    Source(Source.Error)
 }
 
 /// An operation that was refused or failed.
 @derive(Eq, Show)
 pub struct Cause {
     pub op: str
+    /// The path as the program gave it. It is empty when the file is not open.
     pub path: str
-    /// The folder's source, or empty when no listed folder is involved.
-    pub source: str
-    pub why: Why
+    /// The folder's source, if a listed folder is involved.
+    pub source: Option<str>
+    pub why: Cause.Why
 }
 
-/// The last [[Cause]], shared between the program and [[Remote]].
-pub struct Log {
-    pub last: Option<Cause> = .None
+/// So many causes are remembered, and older ones are forgotten: a program that looks for a million files
+/// must not fill the memory.
+const REMEMBERED: u64 = 1_000
+
+priv struct Log {
+    causes: std.VecDeque<Cause>
 }
 
-pub fn Log.new() -> Shared<Mutex<Log>> {
-    Shared.new_mutex<Log>(Log {})
+priv fn new_log() -> Shared<Mutex<Log>> {
+    Shared.new_mutex<Log>(Log { causes: std.VecDeque.new() })
+}
+
+/// Some operations ask a second question inside, which fails first. So a cause of the same operation and
+/// path takes the place of the newest one.
+priv fn add(log: Shared<Mutex<Log>>, cause: Cause) {
+    Shared.with_mutex(log) { mut l =>
+        let again = l.causes.back() is .Some(newest) && newest.op == cause.op && newest.path == cause.path
+        if again { let _ = l.causes.pop_back() }
+        l.causes.push_back(cause.clone())
+        if l.causes.len() > REMEMBERED { let _ = l.causes.pop_front() }
+    }
+}
+
+priv fn last_in(log: Shared<Mutex<Log>>, most: u64) -> Vec<Cause> {
+    Shared.with_mutex(log) { mut l =>
+        let found: Vec<Cause> = []
+        for back in 1..=std.num.min(most, l.causes.len()) {
+            if l.causes.get(l.causes.len() - back) is .Some(cause) { found.push(cause.to_owned()) }
+        }
+        found
+    }
+}
+
+/// A file that is not open has no path, so without one there is nothing to look for.
+priv fn why_in(log: Shared<Mutex<Log>>, path: str) -> Option<Cause> {
+    if path.is_empty() { return .None }
+    Shared.with_mutex(log) { mut l =>
+        for back in 1..=l.causes.len() {
+            if l.causes.get(l.causes.len() - back) is .Some(cause) && cause.path == path { return .Some(cause.to_owned()) }
+        }
+        .None
+    }
 }
 
 /// Records the cause and returns the error for the caller to fail with. Only a file that is
 /// missing may be reported as "not found": callers such as databases act on that answer.
-priv fn refuse(log: Shared<Mutex<Log>>, op: str, path: str, source: str, move why: Why, code: i32) -> std.sys.IoError {
-    let cause = Cause { op: op.clone(), path: path.clone(), source: source.clone(), why }
-    Shared.with_mutex(log) { mut l => l.last = .Some(cause.clone()) }
+priv fn refuse(log: Shared<Mutex<Log>>, op: str, path: str, source: str, move why: Cause.Why, code: i32) -> std.sys.IoError {
+    add(log, Cause { op: op.clone(), path: path.clone(), source: if source.is_empty() { .None } else { .Some(source.clone()) }, why })
     std.sys.io_of(code, path)
 }
 
-priv fn counts_as_missing(folder: Folder, failure: Failure) -> bool {
+priv fn counts_as_missing(folder: Folder, failure: Source.Error) -> bool {
     failure is .Missing || (failure is .Forbidden && folder.forbidden_is_missing)
 }
 
-priv fn source_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Failure) -> std.sys.IoError {
+priv fn source_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Source.Error) -> std.sys.IoError {
     if counts_as_missing(folder, failure) { return refuse(log, op, path, folder.source, .Source(failure), std.os.ENOENT) }
     failure_as_told(log, op, path, folder, failure)
 }
 
 /// A folder walk skips what is "not found" or "permission denied". Every other failure must stop it,
 /// and a forbidden listing never says that the folder is missing.
-priv fn failure_as_told(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Failure) -> std.sys.IoError {
+priv fn failure_as_told(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Source.Error) -> std.sys.IoError {
     let code = match failure {
         .Missing => std.os.ENOENT,
         .Forbidden => std.os.EACCES,

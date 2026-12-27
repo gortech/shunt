@@ -1,7 +1,7 @@
 namespace shunt.hf
 
 /// How to reach Hugging Face. Without a token, only public repositories can be read.
-pub struct Access {
+pub struct Config {
     /// shunt never looks for a token by itself, and never leaves it out when it is refused.
     pub token: Option<std.Redacted<str>> = .None
 }
@@ -9,46 +9,40 @@ pub struct Access {
 /// Files in Hugging Face repositories, for folders whose source is `name`. Their addresses look like
 /// `hf://owner/name/folder` for a model, and `hf://datasets/owner/name/folder` or
 /// `hf://spaces/owner/name/folder` for the others. `@` after the name chooses a branch, a tag or a
-/// commit. Other sources do not get the token in `access`.
-pub layer Hf(name: str, access: Access): shunt.Source needs { shunt.Source, http.Client, std.sys.Clock } {
+/// commit. Other sources do not get the token in `config`.
+pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, http.Client, std.sys.Clock } {
     let held: std.sync.Mutex<Seen> = nothing_seen()
     defer forget(move held)
 
-    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+    fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
         let place = hf_place(file)?
-        let token = token_of(access)?
-        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
-            hf_describe(token, held, place) catch { why => fail cleaned(why) }
-        }
+        let token = token_of(config)?
+        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } { hf_describe(token, held, place)? }
     }
 
-    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         let place = hf_place(file)?
-        let token = token_of(access)?
-        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
-            hf_fetch(token, place, known, range) catch { why => fail cleaned(why) }
-        }
+        let token = token_of(config)?
+        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } { hf_fetch(token, place, known, range)? }
     }
 
-    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+    fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         let place = hf_place(folder)?
-        let token = token_of(access)?
-        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
-            hf_list(token, held, place, enough) catch { why => fail cleaned(why) }
-        }
+        let token = token_of(config)?
+        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } { hf_list(token, held, place, enough)? }
     }
 
-    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
         if source != name { return shunt.Source.abilities(source)? }
         shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }
     }
 }
 
-priv fn token_of(access: Access) -> str fails { shunt.Failure } {
-    let .Some(token) = access.token else { return "" }
+priv fn token_of(config: Config) -> str fails { shunt.Source.Error } {
+    let .Some(token) = config.token else { return "" }
     if token.expose().is_empty() { fail .Refused("the access token is empty") }
     token.expose().to_owned()
 }
@@ -66,27 +60,6 @@ priv layer WithToken(token: str): http.Client needs { http.Client } {
     ..
 }
 
-/// Signed download addresses let anyone read the file, and errors of the HTTP client contain them.
-priv fn cleaned(why: shunt.Failure) -> shunt.Failure {
-    match why {
-        .Unreachable(text) => .Unreachable(without_url_queries(text)),
-        .Busy(text) => .Busy(without_url_queries(text)),
-        .BadReply(text) => .BadReply(without_url_queries(text)),
-        .BadAddress(text) => .BadAddress(without_url_queries(text)),
-        .CannotList(text) => .CannotList(without_url_queries(text)),
-        .Refused(text) => .Refused(without_url_queries(text)),
-        .Missing | .Forbidden | .Changed | .NoSource => why.clone(),
-    }
-}
-
-priv fn without_url_queries(text: str) -> str {
-    let words = text.split(" ").map { word =>
-        let cut = std.text.split_once(word, "?") catch { std.NotFound {} => return word.clone() }
-        if cut.before.contains("://") { "${cut.before}?..." } else { word.clone() }
-    }
-    std.text.join(words, " ")
-}
-
 priv struct Place {
     /// `models`, `datasets` or `spaces`.
     kind: str
@@ -97,7 +70,7 @@ priv struct Place {
     path: str
 }
 
-priv fn hf_place(place: shunt.Place) -> Place fails { shunt.Failure } {
+priv fn hf_place(place: shunt.Source.Place) -> Place fails { shunt.Source.Error } {
     let address: view str = place.address
     let rest = std.text.strip_prefix(address, "hf://") catch { _ => fail .BadAddress("not an hf:// address: $address") }
     if rest == "buckets" || rest.starts_with("buckets/") { fail .BadAddress("storage buckets are not supported: $address") }
@@ -154,7 +127,7 @@ priv fn is_whole(text: str) -> bool {
     (text.len() == 40 || text.len() == 64) && std.enc.is_lower_hex(text)
 }
 
-priv fn api_url(place: Place, question: str) -> str fails { shunt.Failure } {
+priv fn api_url(place: Place, question: str) -> str fails { shunt.Source.Error } {
     let url = shunt.https.file_url(SITE, "api/${place.kind}/${place.repo}/$question")?
     url.push("/")
     std.url.encode_component(mut url, place.branch)
@@ -192,13 +165,13 @@ priv struct Commit {
     id: str
 }
 
-priv fn hf_describe(token: str, held: std.sync.Mutex<Seen>, place: Place) -> shunt.Described needs { http.Client, std.sys.Clock } fails { shunt.Failure } {
+priv fn hf_describe(token: str, held: std.sync.Mutex<Seen>, place: Place) -> shunt.Source.Described needs { http.Client, std.sys.Clock } fails { shunt.Source.Error } {
     let named = if is_fixed(place) { look_up(token, held, place)? } else { ask_about(token, place)? }
     let .File(known) = named else { fail .Missing }
     known
 }
 
-priv fn ask_about(token: str, place: Place) -> Named needs { http.Client, std.sys.Clock } fails { shunt.Failure } {
+priv fn ask_about(token: str, place: Place) -> Named needs { http.Client, std.sys.Clock } fails { shunt.Source.Error } {
     let request = http.ClientRequest.post(api_url(place, "paths-info")?).with_json(Question { paths: [place.path.clone()], expand: !is_fixed(place) })
     // The program's own `Retry` never repeats a POST, and this one only asks.
     let reply = provide { http.Client.Retry(http.RetryConfig.backoff(http.BackoffOptions { retry_non_idempotent: true, respect_retry_after: false })) } {
@@ -213,13 +186,13 @@ priv fn ask_about(token: str, place: Place) -> Named needs { http.Client, std.sy
     named_of(items[0], place.branch)?
 }
 
-priv fn named_of(item: Item, branch: str) -> Named fails { shunt.Failure } {
+priv fn named_of(item: Item, branch: str) -> Named fails { shunt.Source.Error } {
     if item.kind == "directory" { .Folder } else { .File(described(item, branch)?) }
 }
 
 /// The version is the commit that last changed the file, so that it can be asked for later, and the
 /// hash to compare its bytes with. A commit in the address takes the first place.
-priv fn described(item: Item, branch: str) -> shunt.Described fails { shunt.Failure } {
+priv fn described(item: Item, branch: str) -> shunt.Source.Described fails { shunt.Source.Error } {
     if item.kind != "file" { fail .BadReply("`${item.path}` is neither a file nor a folder") }
     let commit = if is_whole(branch) { branch.clone() } else if item.last is .Some(last) { last.id.clone() } else { "" }
     let (hash, stated) = if item.lfs is .Some(real) { (real.oid.clone(), real.size) } else {
@@ -228,22 +201,22 @@ priv fn described(item: Item, branch: str) -> shunt.Described fails { shunt.Fail
     }
     let version = "$commit-$hash"
     let _ = parts_of(version) catch { _ => fail .BadReply("no commit and hash for `${item.path}`") }
-    shunt.Described { size: stated, version: .Some(version) }
+    shunt.Source.Described { size: stated, version: .Some(version) }
 }
 
 /// The commit and the hash in a version, which can come from a lockfile.
-priv fn parts_of(version: str) -> (str, str) fails { shunt.Failure } {
+priv fn parts_of(version: str) -> (str, str) fails { shunt.Source.Error } {
     let (commit, hash) = cut_at(version, "-")
     if !is_whole(commit) || !is_whole(hash) { fail .BadReply("not a version of a Hugging Face file: $version") }
     (commit, hash)
 }
 
-priv fn hf_fetch(token: str, place: Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched needs { http.Client } fails { shunt.Failure } {
+priv fn hf_fetch(token: str, place: Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client } fails { shunt.Source.Error } {
     let (commit, hash) = parts_of(known.version ?? "")?
     let kind = if place.kind == "models" { "" } else { "${place.kind}/" }
     let url = shunt.https.file_url(SITE, "$kind${place.repo}/resolve/$commit/${place.path}")?
     // The version is in the address. It is no ETag, so `known` goes on without one.
-    let unversioned = shunt.Described { size: known.size, version: .None }
+    let unversioned = shunt.Source.Described { size: known.size, version: .None }
     let reply = shunt.https.ask_for_file(url, unversioned, range)?
     // The file was there with this version.
     hf_refusal(reply, token, ["EntryNotFound", "RevisionNotFound"], .Changed)?
@@ -251,7 +224,7 @@ priv fn hf_fetch(token: str, place: Place, known: shunt.Described, range: Option
     // The hash is that of the whole file, so parts cannot be compared with it.
     if range is .None && !has_hash(bytes, hash) { fail .BadReply("the bytes do not have the hash that Hugging Face gives") }
     // A commit never changes, so these are the bytes of the version that was asked for.
-    shunt.Fetched { bytes, version: known.version.clone() }
+    shunt.Source.Fetched { bytes, version: known.version.clone() }
 }
 
 /// `hash` is the SHA-256 of a file that is stored apart, or Git's hash of one in the repository.
@@ -275,7 +248,7 @@ priv fn has_hash(bytes: [u8], hash: str) -> bool {
 /// Fails when the site is busy or refuses a request. Only the error codes in `gone` are about the
 /// file, and they mean `meaning`. All others are about the token, the repository or the branch, and
 /// must not look like a missing or forbidden file.
-priv fn hf_refusal(reply: http.ClientResponse, token: str, gone: [str], meaning: shunt.Failure) fails { shunt.Failure } {
+priv fn hf_refusal(reply: http.ClientResponse, token: str, gone: [str], meaning: shunt.Source.Error) fails { shunt.Source.Error } {
     let busy = http.is_retryable_status(reply.status)
     if !busy && (reply.status < 400 || reply.status >= 500 || reply.status == 416) { return }
     let code = reply.headers.get("X-Error-Code") ?? ""
@@ -284,7 +257,8 @@ priv fn hf_refusal(reply: http.ClientResponse, token: str, gone: [str], meaning:
     if !token.is_empty() { message = std.text.replace(message, token, "...") }
     message = message[..std.text.floor_char_boundary(message, 300)].clone()
     let told = if code.is_empty() || message.is_empty() { "$code$message" } else { "$code: $message" }
-    let why = "status ${reply.status}, ${if told.is_empty() { "no reason given" } else { told }}"
+    // The message can contain a signed download address.
+    let why = shunt.https.without_url_queries("status ${reply.status}, ${if told.is_empty() { "no reason given" } else { told }}")
     if busy { fail .Busy(why) }
     fail .Refused(why)
 }

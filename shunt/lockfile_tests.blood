@@ -1,18 +1,18 @@
 namespace shunt
 
-priv fn at_far(name: str) -> Place {
-    Place { source: "far", address: "x://y", name: name.clone() }
+priv fn at_far(name: str) -> Source.Place {
+    Source.Place { source: "far", address: "x://y", name: name.clone() }
 }
 
 priv fn sized(size: u64, version: str) -> Note {
-    .File { known: Described { size, version: given(version) }, sha256: .None }
+    .File { known: Source.Described { size, version: given(version) }, sha256: .None }
 }
 
 priv fn hashed(size: u64, version: str, text: str) -> Note {
-    .File { known: Described { size, version: given(version) }, sha256: .Some(sha256_of(std.bytes.of_str(text))) }
+    .File { known: Source.Described { size, version: given(version) }, sha256: .Some(sha256_of(std.bytes.of_str(text))) }
 }
 
-priv fn note_in(path: str, file: Place) -> Option<Note> needs { std.sys.Fs } fails { LockfileError } {
+priv fn note_in(path: str, file: Source.Place) -> Option<Note> needs { std.sys.Fs } fails { LockfileError } {
     match load_lockfile(path, false)?.lookup(place_key(file)) {
         .Some((_, note)) => .Some(note),
         .None => .None,
@@ -37,7 +37,7 @@ test "notes come back from a lockfile as they were" {
             ("e", .Missing),
             ("é \"quoted\"\n\\", sized(1, "v \"3\"")),
             ("f", .Folder),
-            ("f/", .Listing([Entry { name: "a", is_folder: false }, Entry { name: "é \"quoted\"\n", is_folder: true }])),
+            ("f/", .Listing([Source.Entry { name: "a", is_folder: false }, Source.Entry { name: "é \"quoted\"\n", is_folder: true }])),
             ("g/", .Listing([])),
             ("h/", .Forbidden),
             ("/", .Missing),
@@ -58,7 +58,7 @@ test "a lockfile does not show the order in which files were read" {
         assert to_line(at_far("a"), hashed(3, "v1", "one")) == "{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\",\"size\":3,\"version\":\"v1\",\"sha256\":\"7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed\"}"
         let place = "\"source\":\"far\",\"address\":\"x://y\",\"name\""
         assert to_line(at_far("a"), .Folder) == "{$place:\"a\",\"folder\":true}"
-        assert to_line(at_far("a/"), .Listing([Entry { name: "b", is_folder: false }, Entry { name: "c", is_folder: true }])) == "{$place:\"a/\",\"names\":[\"b\",\"c/\"]}"
+        assert to_line(at_far("a/"), .Listing([Source.Entry { name: "b", is_folder: false }, Source.Entry { name: "c", is_folder: true }])) == "{$place:\"a/\",\"names\":[\"b\",\"c/\"]}"
         assert to_line(at_far("a/"), .Listing([])) == "{$place:\"a/\",\"names\":[]}"
         assert to_line(at_far("a/"), .Forbidden) == "{$place:\"a/\",\"forbidden\":true}"
         assert std.sys.Fs.read_text("/one.lock")? == "{\"shunt_lockfile\":1}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"b\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"c\",\"missing\":true}\n"

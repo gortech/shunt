@@ -7,18 +7,18 @@ priv fn joined(parts: Vec<str>) -> str {
     key
 }
 
-priv fn place_key(file: Place) -> str {
+priv fn place_key(file: Source.Place) -> str {
     joined([file.source.clone(), file.address.clone(), file.name.clone()])
 }
 
 /// Names one version of one file. The size is a part too, in case a source changes a file and not
 /// its version.
-priv fn file_key(file: Place, known: Described) -> str {
+priv fn file_key(file: Source.Place, known: Source.Described) -> str {
     "${place_key(file)}${joined([(known.version ?? "").clone(), "${known.size}"])}"
 }
 
 /// Names a whole file by its bytes, for folders that must find exactly those again.
-priv fn bytes_key(file: Place, size: u64, sha256: str) -> str {
+priv fn bytes_key(file: Source.Place, size: u64, sha256: str) -> str {
     "${place_key(file)}${joined(["sha256", sha256.clone(), "$size"])}"
 }
 
@@ -58,7 +58,7 @@ priv fn copy_kept(state: Shared<Mutex<State>>, dir: Option<str>, key: str, size:
     }
 }
 
-priv fn keep(state: Shared<Mutex<State>>, dir: Option<str>, fetch: Fetch, key: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn keep(state: Shared<Mutex<State>>, dir: Option<str>, fetch: Folder.Fetch, key: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     if dir is .Some(path) {
         return match fetch {
             .Whole => store(path, key, move bytes)?,
@@ -118,8 +118,7 @@ priv fn piece_end(key: str, bytes: [u8]) -> str {
 }
 
 /// Saves a piece without waiting for the disk, which took longer than fetching when there are many.
-/// A power loss can damage it, and the checksum then shows that. Version 0.1.0 saved pieces as
-/// [[store]] does, and they stay valid.
+/// A power loss can damage it, and the checksum then shows that.
 priv fn store_piece(dir: str, key: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     make_private_dir(dir)?
     let end = piece_end(key, bytes)
@@ -139,7 +138,7 @@ priv fn make_private_dir(dir: str) needs { std.sys.Fs } fails { std.sys.IoError 
 
 /// The identity of one version of a file, never 0. Databases compare it between a path and an
 /// open file to notice a replaced file.
-priv fn identity(file: Place, known: Described) -> u64 {
+priv fn identity(file: Source.Place, known: Source.Described) -> u64 {
     let digest = std.crypto.sha256(file_key(file, known))
     std.num.max(std.bytes.load_u64_be(digest, 0), 1)
 }
