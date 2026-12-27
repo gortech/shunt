@@ -393,13 +393,13 @@ test "a file that goes away after shunt asked about it has changed" {
     }
 }
 
-test "after a bad reply, shunt asks once whether the file has changed" {
+test "after a bad reply, shunt asks whether the file has changed" {
     for (how, old_versions, want, questions) in [
         ("nothing", Abilities.Often.Never, "BadReply", 2u64),
         ("gone", .Never, "Changed", 2),
         ("other version", .Never, "Changed", 2),
         ("other size", .Never, "Changed", 2),
-        ("lost", .Never, "BadReply", 2),
+        ("lost", .Never, "BadReply", 4),
         // The version that was asked for may still be there, so a newer one explains nothing.
         ("other version", .Depends, "BadReply", 1),
     ] {

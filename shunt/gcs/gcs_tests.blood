@@ -243,14 +243,14 @@ test "a redirect is followed without the token when the source allows it" {
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
         for redirects in [false, true] {
             let config = Config { login: .Some(.Token(std.Redacted.new("mine"))), redirects }
-            for (next, good) in [(details(5, "7"), true), (said(404, GONE)[0].clone(), false)] {
+            for (next, good) in [(details(5, "7"), true), (said(404, GONE)[0].clone(), false), (said(503, "try https://elsewhere.test/f?sig=s3cret")[1].clone(), false)] {
                 http.ClientStubCtrl.clear_routes()
                 http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "https://elsewhere.test/f" }, next.clone()))
                 answer(reply(302, [("Location", "https://elsewhere.test/f")], ""))
                 provide { shunt.Folders([]), Source("gcs", config) } {
                     match try shunt.Source.describe(place("gs://b", "f")) {
                         .Ok(known) => assert redirects && good && known.size == 5,
-                        .Err(why) => assert !(redirects && good) && why is .BadReply(text) && text.contains("https://elsewhere.test/f"),
+                        .Err(why) => assert !(redirects && good) && why is .BadReply(text) | .Busy(text) && text.contains("https://elsewhere.test/f") && !text.contains("s3cret"),
                     }
                 }
                 let sent = http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" }

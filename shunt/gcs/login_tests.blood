@@ -33,7 +33,7 @@ priv fn sent_form() -> str needs { http.ClientStubCtrl } {
 /// sign-in service.
 priv layer ScriptedLogin(status: u16, flavor: str, body: str): LoginConnection needs { http.Client } {
     fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
-        if request.method is .Post { return shunt.https.send(request.clone(), false)? }
+        if request.method is .Post { return ask_once(request)? }
         assert request.url == "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"
         assert request.headers.get("Metadata-Flavor") == .Some("Google")
         let headers = http.ClientHeaders.new()
@@ -159,7 +159,7 @@ test "files that wait for the same sign-in share its failure" {
 /// The sign-in service is busy the first time.
 priv layer BusyOnce: LoginConnection needs { http.Client, http.ClientStubCtrl } {
     fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
-        let got = shunt.https.send(request.clone(), false)?
+        let got = ask_once(request)?
         serve(details(5, "7"), whole("hello", "7"), "7")
         http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN }, new_token("t1")))
         got

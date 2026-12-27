@@ -239,7 +239,7 @@ priv fn ask_again<T>(folder: Folder, question: () -> Result<T, Source.Error>) ->
 
 /// Sources come from anyone, so their answers are compared with what was asked for.
 priv fn fetch_checked(folder: Folder, file: Source.Place, known: Source.Described, range: Option<Source.Range>, want: u64) -> Vec<u8> needs { std.sys.Clock, Source } fails { Source.Error } {
-    let Source.Fetched { bytes, version } = ask_again(folder) { => try Source.fetch(file, known, range) } catch { failure => fail if replaced(file, known, failure) { Source.Error.Changed } else { failure } }
+    let Source.Fetched { bytes, version } = ask_again(folder) { => try Source.fetch(file, known, range) } catch { failure => fail if replaced(folder, file, known, failure) { Source.Error.Changed } else { failure } }
     if known.version is .Some(_) && version != known.version { fail .Changed }
     if bytes.len() != want { fail .BadReply("${bytes.len()} bytes instead of $want") }
     bytes
@@ -248,10 +248,10 @@ priv fn fetch_checked(folder: Folder, file: Source.Place, known: Source.Describe
 /// A server that ignores the version it is asked for gives bytes that look damaged when the file was
 /// replaced. So the source is asked about the file once more. Where old versions can be fetched, the
 /// version is in the request, and a newer one explains nothing.
-priv fn replaced(file: Source.Place, known: Source.Described, failure: Source.Error) -> bool needs { Source } {
+priv fn replaced(folder: Folder, file: Source.Place, known: Source.Described, failure: Source.Error) -> bool needs { std.sys.Clock, Source } {
     if !(failure is .BadReply(_)) { return false }
     if !((try Source.abilities(file.source)) is .Ok(can) && can.old_versions is .Never) { return false }
-    match try Source.describe(file) {
+    match try (ask_again(folder) { => try Source.describe(file) }) {
         .Ok(now) => now != known,
         .Err(why) => why is .Missing,
     }

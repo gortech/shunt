@@ -205,9 +205,14 @@ priv layer LiveLogin: LoginConnection needs { std.sys.Net, std.sys.Clock, std.sy
     fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
         let is_machine = request.url == MACHINE
         provide { http.ClientFetch(http.ClientFetchConfig { allow_http: is_machine, allow_private_ips: is_machine }) } {
-            shunt.https.send(request.clone(), false)?
+            ask_once(request)?
         }
     }
+}
+
+/// A redirect is not followed: it would take the login along.
+priv fn ask_once(request: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
+    shunt.https.send(request.clone(), false)?
 }
 
 priv fn ask_machine() -> http.ClientResponse needs { LoginConnection } fails { shunt.Source.Error } {

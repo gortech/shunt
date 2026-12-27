@@ -183,7 +183,7 @@ priv fn google_refusal(reply: http.ClientResponse, config: Config, token: str) f
     }
     if reply.status == 404 && message.starts_with("No such object") { fail .Missing }
     if reply.status == 403 && message.contains("does not have storage.objects.") { fail .Forbidden }
-    let safe = shown(message, config.login, token)
+    let safe = shunt.https.without_url_queries(shown(message, config.login, token))
     let why = "status ${reply.status}, ${if safe.is_empty() { "no reason given" } else { safe }}"
     if busy { fail .Busy(why) }
     fail .Refused(why)

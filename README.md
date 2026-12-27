@@ -396,8 +396,8 @@ provide {
 ```
 
 - `shunt.s3` and `shunt.gcs` have the same setting. `shunt.hf` needs none and always follows.
-- The other server does not get the token, the keys or the login. If it refuses the file, that is an error and never
-  a missing file.
+- The other server does not get the token, the keys or the login. If you have set one, a refusal by that server is an
+  error and never a missing file. Without one, its "not found" means that the file is missing.
 - Some sites send you to a login page instead of refusing. shunt cannot tell this page from the file.
 
 Do not add `http.Client.Redirects` or `http.Client.Retry` from Blood's `http` package. shunt does not see what they do:
