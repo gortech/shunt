@@ -23,7 +23,7 @@ pub enum Folder.Keep {
 pub enum Folder.Data {
     /// The newest one. The source is asked at every open.
     Newest
-    /// The one that was read first, for as long as its copy is kept.
+    /// The one that was read first, until [[refresh]] gets a newer one.
     Kept
     /// The one in this lockfile. A file that is not in it yet is read at its newest and added.
     Recording(str)
