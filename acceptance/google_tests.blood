@@ -25,7 +25,7 @@ priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse need
     provide { http.Client.Bearer(token.clone()) } { http.Client.put(url, .Bytes { data: data.clone() })? }
 }
 
-priv fn ask_google(folder: shunt.Folder, config: shunt.gcs.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+priv fn ask_google(folder: shunt.Folder, config: shunt.gcs.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let folders: Vec<shunt.Folder> = [folder.clone()]
     provide { shunt.Folders(folders), shunt.gcs.Source("google", config), shunt.Remote } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
@@ -63,7 +63,7 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
 }
 
 /// The text of the file at `path`, or why it cannot be read.
-priv fn read_google(path: str, config: shunt.gcs.Config, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+priv fn read_google(path: str, config: shunt.gcs.Config, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/files", source: "google", address: "gs://${google("FILES")}", data: data.clone() },
         shunt.Folder { path: "/closed", source: "google", address: "gs://${google("CLOSED")}" },

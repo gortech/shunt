@@ -1,6 +1,6 @@
 namespace acceptance
 
-priv layer NoNetwork = { std.sys.Clock.Fixed, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty }
+priv layer NoNetwork = { std.sys.Clock.Fixed, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup }
 
 test "each source says what it can do, without a request or a good key" {
     let no_key = std.Redacted.new("")

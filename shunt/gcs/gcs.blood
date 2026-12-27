@@ -2,7 +2,7 @@ namespace shunt.gcs
 
 /// Files in Google Cloud Storage, for folders whose source is `name`. Their addresses look like
 /// `gs://bucket/folder`. Other sources do not get the login in `config`.
-pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let held: std.sync.Mutex<Held> = nobody_signed_in()
     defer forget(move held)
 
@@ -34,10 +34,10 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
 }
 
 /// Without a login, the token is empty and is not sent.
-priv fn token_for(config: Config, held: std.sync.Mutex<Held>) -> str needs { http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } fails { shunt.Source.Error } {
+priv fn token_for(config: Config, held: std.sync.Mutex<Held>) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { shunt.Source.Error } {
     if config.bill_to == .Some("") { fail .Refused("the setting `bill_to` is empty") }
     let .Some(login) = config.login else { return "" }
-    let got = provide { LiveMachine } { token(login, held)? }
+    let got = provide { LiveLogin } { token(login, held)? }
     if got.is_empty() { fail .Refused("the access token is empty") }
     got
 }

@@ -16,7 +16,7 @@ priv fn new_token(name: str) -> http.StubReply {
     reply(200, [], "{\"access_token\":\"$name\",\"expires_in\":3600,\"token_type\":\"Bearer\"}")
 }
 
-priv fn first_token(login: Login) -> str needs { http.Client, std.sys.Clock, Machine } fails { shunt.Source.Error } {
+priv fn first_token(login: Login) -> str needs { std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
     let held = nobody_signed_in()
     defer forget(move held)
     token(login, held)?
@@ -29,9 +29,11 @@ priv fn sent_form() -> str needs { http.ClientStubCtrl } {
     }
 }
 
-/// Stands for the Google machine that the program runs on.
-priv layer ScriptedMachine(status: u16, flavor: str, body: str): Machine {
+/// Answers for the Google machine that the program runs on. The scripted client stands for Google's
+/// sign-in service.
+priv layer ScriptedLogin(status: u16, flavor: str, body: str): LoginConnection needs { http.Client } {
     fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
+        if request.method is .Post { return shunt.https.send(request.clone(), false)? }
         assert request.url == "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"
         assert request.headers.get("Metadata-Flavor") == .Some("Google")
         let headers = http.ClientHeaders.new()
@@ -40,8 +42,35 @@ priv layer ScriptedMachine(status: u16, flavor: str, body: str): Machine {
     }
 }
 
+priv fn with_login(login: Login) -> Config { Config { login: .Some(login.clone()) } }
+
+/// [[Source]] with a scripted sign-in.
+priv layer SignedIn(login: Login): shunt.Source needs { shunt.Source, http.Client, std.sys.Clock, LoginConnection } {
+    let held: std.sync.Mutex<Held> = nobody_signed_in()
+    defer forget(move held)
+
+    fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
+        let token = token(login, held)?
+        provide { shunt.https.WithToken(SITE, token) } { gcs_describe(with_login(login), token, gcs_place(file)?)? }
+    }
+
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
+        let token = token(login, held)?
+        provide { shunt.https.WithToken(SITE, token) } { gcs_fetch(with_login(login), token, gcs_place(file)?, known, range)? }
+    }
+
+    fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
+        let token = token(login, held)?
+        provide { shunt.https.WithToken(SITE, token) } { gcs_list(with_login(login), token, gcs_place(folder)?, enough)? }
+    }
+
+    fn abilities(_source: str) -> shunt.Abilities fails { shunt.Source.Error } {
+        shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }
+    }
+}
+
 test "a key file signs in for reading only, and only at Google" {
-    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(new_token("t1")) }), std.sys.Clock.Test, ScriptedMachine(500, "", "") } {
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(new_token("t1")) }), std.sys.Clock.Test, ScriptedLogin(500, "", "") } {
         std.sys.Clock.TestControl.advance(std.time.seconds(1000))
         let contents = std.text.replace(std.json.encode(key_file()), "{", "{\"token_uri\":\"https://elsewhere.test/token\",\"project_id\":\"p\",")
         assert first_token(.File(std.Redacted.new(contents)))? == "t1"
@@ -59,7 +88,7 @@ test "a key file signs in for reading only, and only at Google" {
 }
 
 test "a gcloud login is sent as it is" {
-    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(new_token("t1")) }), std.sys.Clock.Test, ScriptedMachine(500, "", "") } {
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(new_token("t1")) }), std.sys.Clock.Test, ScriptedLogin(500, "", "") } {
         assert first_token(login(user_file()))? == "t1"
         assert sent_form() == "grant_type=refresh_token&client_id=id%2B1&client_secret=se%2Fcret&refresh_token=1%2F%2Fre%3Dfresh%26"
     }
@@ -67,10 +96,10 @@ test "a gcloud login is sent as it is" {
 
 test "a machine gives its token, and a ready token asks nobody" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Test } {
-        provide { ScriptedMachine(200, "Google", "{\"access_token\":\"m1\",\"expires_in\":3599,\"token_type\":\"Bearer\"}") } {
+        provide { ScriptedLogin(200, "Google", "{\"access_token\":\"m1\",\"expires_in\":3599,\"token_type\":\"Bearer\"}") } {
             assert first_token(.Machine)? == "m1"
         }
-        provide { ScriptedMachine(200, "", "{\"access_token\":\"m1\",\"expires_in\":3599}") } {
+        provide { ScriptedLogin(200, "", "{\"access_token\":\"m1\",\"expires_in\":3599}") } {
             assert (try first_token(.Machine)) == .Err(.Refused("no Google machine answered"))
             assert first_token(.Token(std.Redacted.new("ready")))? == "ready"
         }
@@ -79,7 +108,7 @@ test "a machine gives its token, and a ready token asks nobody" {
 }
 
 test "a token is shared, and renewed shortly before its end" {
-    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(new_token("t1")) }), std.sys.Clock.Test, ScriptedMachine(500, "", "") } {
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(new_token("t1")) }), std.sys.Clock.Test, ScriptedLogin(500, "", "") } {
         let held = nobody_signed_in()
         defer forget(move held)
         let user = login(user_file())
@@ -93,29 +122,18 @@ test "a token is shared, and renewed shortly before its end" {
         // While renewing fails, the old token still works until its end.
         http.ClientStubCtrl.set_default_reply(.Some(reply(503, [], "")))
         std.sys.Clock.TestControl.advance(std.time.seconds(3599))
-        assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 5
+        assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 3
         std.sys.Clock.TestControl.advance(std.time.seconds(1))
-        assert (try token(user, held)) is .Err(.Busy(_)) && http.ClientStubCtrl.request_count() == 5
+        assert (try token(user, held)) is .Err(.Busy(_)) && http.ClientStubCtrl.request_count() == 3
         http.ClientStubCtrl.set_default_reply(.Some(new_token("t3")))
         std.sys.Clock.TestControl.advance(std.time.seconds(9))
         assert token(user, held)? == "t3"
     }
 }
 
-test "a sign-in is tried again when the service is busy, but not when it refuses the login" {
-    let replies: Vec<(http.StubReply, u64)> = [
-        (reply(503, [], ""), 3), (.Err { kind: .Transport { detail: "cut" } }, 3), (reply(400, [], "{\"error\":\"invalid_grant\"}"), 1), (reply(403, [], ""), 1),
-    ]
-    for (reply, requests) in replies {
-        provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply.clone()) }), std.sys.Clock.Test, ScriptedMachine(500, "", "") } {
-            assert (try first_token(login(key_file()))).is_err() && http.ClientStubCtrl.request_count() == requests
-        }
-    }
-}
-
 test "many files at once sign in once" {
     for (next, good) in [(new_token("t1"), true), (reply(400, [], "{\"error\":\"invalid_grant\"}"), false)] {
-        provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(next.clone()) }), ScriptedMachine(500, "", "") } {
+        provide { std.sys.Host, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(next.clone()) }), ScriptedLogin(500, "", "") } {
             let held = nobody_signed_in()
             defer forget(move held)
             let user = login(user_file())
@@ -130,7 +148,7 @@ test "many files at once sign in once" {
 }
 
 /// A machine that takes 11 seconds to fail, and says when it did.
-priv layer SlowMachine: Machine needs { std.sys.Clock.TestControl } {
+priv layer SlowMachine: LoginConnection needs { std.sys.Clock.TestControl } {
     fn ask(_request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
         std.sys.Clock.TestControl.advance(std.time.seconds(11))
         fail .Unreachable("after ${std.sys.Clock.TestControl.reading()}")
@@ -152,34 +170,34 @@ test "a login that is refused is never a missing or forbidden file" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Test } {
         for status in [400u16, 401, 403, 404] {
             http.ClientStubCtrl.set_default_reply(.Some(reply(status, [], "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid grant: account not found\"}")))
-            provide { ScriptedMachine(status, "Google", "<h1>no account</h1>") } {
+            provide { ScriptedLogin(status, "Google", "<h1>no account</h1>") } {
                 assert (try first_token(login(key_file()))) == .Err(.Refused("Google's sign-in service, status $status: invalid_grant Invalid grant: account not found"))
                 assert (try first_token(.Machine)) == .Err(.Refused("the Google machine, status $status: "))
             }
         }
         for (status, body) in [(302u16, ""), (412, ""), (501, ""), (200, "<h1>hello</h1>"), (200, "{\"access_token\":\"t\"}")] {
             http.ClientStubCtrl.set_default_reply(.Some(reply(status, [], body)))
-            provide { ScriptedMachine(status, "Google", body) } {
+            provide { ScriptedLogin(status, "Google", body) } {
                 for who in [login(key_file()), login(user_file()), Login.Machine] { assert (try first_token(who)) is .Err(.BadReply(_)) }
             }
         }
         http.ClientStubCtrl.set_default_reply(.Some(reply(503, [], "{\"error\":\"odd\"}")))
         // A busy machine may leave out what shows that it is Google's.
         for flavor in ["Google", ""] {
-            provide { ScriptedMachine(503, flavor, "") } {
+            provide { ScriptedLogin(503, flavor, "") } {
                 assert (try first_token(login(key_file()))) == .Err(.Busy("Google's sign-in service, status 503: odd"))
                 assert (try first_token(.Machine)) == .Err(.Busy("the Google machine, status 503: "))
             }
         }
         http.ClientStubCtrl.set_default_reply(.Some(.Err { kind: .Transport { detail: "cut" } }))
-        provide { ScriptedMachine(500, "", "") } {
+        provide { ScriptedLogin(500, "", "") } {
             assert (try first_token(login(user_file()))) is .Err(.Unreachable(_))
         }
     }
 }
 
 test "a login file that cannot be used is refused, and nothing in it is shown" {
-    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Test, ScriptedMachine(500, "", "") } {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Test, ScriptedLogin(500, "", "") } {
         for (contents, told) in [
             ("", "cannot be understood"),
             ("SECRET", "cannot be understood"),
@@ -209,9 +227,75 @@ test "messages of Google are shown without the login" {
 }
 
 test "a Google machine is asked, and any other computer is told that it is none" {
-    provide { std.sys.Host, LiveMachine } {
+    provide { std.sys.Host, http.DnsLookup, LiveLogin } {
         let got = try ask_machine()
         // "not allowed" would be our own connection, which refuses to ask.
         assert got is .Ok(_) || got is .Err(.Unreachable(text)) && text.contains("no Google machine answered") && !text.contains("not allowed") || got == .Err(.Refused("no Google machine answered"))
+    }
+}
+
+test "a login that is refused is not left out" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(400, [], "{\"error\":\"invalid_grant\"}")) }), ScriptedLogin(500, "", ""), shunt.Folders([]), SignedIn(login(user_file())) } {
+        assert (try shunt.Source.describe(place("gs://b", "f"))) == .Err(.Refused("Google's sign-in service, status 400: invalid_grant"))
+        assert asked() == ["POST $SIGN_IN"]
+    }
+}
+
+test "nothing from a login is shown" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig { routes: [http.StubRoute.any(.Url { url: SIGN_IN }, new_token("t1-secret"))] }) } {
+        provide { ScriptedLogin(500, "", ""), shunt.Folders([]), SignedIn(login(key_file())) } {
+            answer(said(403, "Token t1-secret of reader@p.iam.gserviceaccount.com, key key-7, has no billing.")[0].clone())
+            assert (try shunt.Source.describe(place("gs://b", "f"))) == .Err(.Refused("status 403, Token ... of ..., key ..., has no billing."))
+        }
+        for why in failures(with_token("sec\nret"), details(5, "7")) {
+            let told = "$why"
+            assert told.contains("Authorization") && !told.contains("sec") && !told.contains("ret")
+        }
+    }
+}
+
+test "a token that ends while many files are fetched is renewed" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs, ScriptedLogin(500, "", "") } {
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN }, reply(200, [], "{\"access_token\":\"t1\",\"expires_in\":300}")))
+        for i in 0..100 { http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${DOWNLOAD}b/o/$i?alt=media&generation=7" }, whole("hello", "7"))) }
+        answer(details(5, "7"))
+        // Every look at the clock takes a second.
+        std.sys.Clock.TestControl.set_step(std.time.seconds(1))
+        provide { shunt.Folders([data()]), SignedIn(login(user_file())), shunt.Remote } {
+            let paths: Vec<str> = []
+            for i in 0..100 { paths.push("/data/$i") }
+            for cause in shunt.fetch_all(paths) { assert "$cause" == "" }
+        }
+        let signed_in = asked().filter { one => one == "POST $SIGN_IN" }.len()
+        assert signed_in >= 2 && signed_in < 20
+    }
+}
+
+test "the program's own HTTP client never gets the login" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(new_token("t1")) }), http.Client.Redirects(http.RedirectConfig {}) } {
+        for file in [key_file(), user_file()] {
+            provide { shunt.Folders([]), Source("gcs", Config { redirects: true, ..with_login(login(file)) }) } {
+                // Without a network, the sign-in service cannot be found.
+                assert (try shunt.Source.describe(place("gs://b", "f"))) is .Err(.Unreachable(_))
+            }
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a sign-in service that redirects does not get the login sent on" {
+    for status in [302u16, 307] {
+        let next = reply(status, [("Location", "https://elsewhere.test/token")], "")
+        provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(next) }), ScriptedLogin(500, "", "") } {
+            assert (try first_token(login(user_file()))) == .Err(.BadReply("Google's sign-in service, status $status"))
+            assert asked() == ["POST $SIGN_IN"]
+        }
+    }
+}
+
+@tag("live")
+test "Google's sign-in service refuses a login that is made up" {
+    provide { std.sys.Host, http.DnsLookup, LiveLogin } {
+        assert (try first_token(login(user_file()))) is .Err(.Refused(why)) && why.contains("Google's sign-in service, status 40")
     }
 }
