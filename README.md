@@ -358,7 +358,7 @@ provide {
 
 ## Access tokens, retries and redirects
 
-A website can have an access `token`. It is sent with every request for the folders of its own source, and with no
+For a website that needs an access token, set `token` in `shunt.https.Config`. It is sent with every request for the folders of its own source, and with no
 others. Retries and redirects come from Blood's `http` package. Put them between the HTTP client and the sources:
 
 ```blood

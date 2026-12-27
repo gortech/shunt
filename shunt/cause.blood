@@ -37,49 +37,42 @@ pub struct Cause {
 /// must not fill the memory.
 const REMEMBERED: u64 = 1_000
 
-/// The last causes, in a ring. `next` is where the next one goes. When the ring is full, that is the
-/// place of the oldest.
+/// The newest cause is at the back.
 priv struct Log {
-    causes: Vec<Cause> = []
-    next: u64 = 0
+    causes: std.VecDeque<Cause>
 }
 
 priv fn new_log() -> Shared<Mutex<Log>> {
-    Shared.new_mutex<Log>(Log {})
-}
-
-/// Where the newest cause is, or the one that is `older` places before it.
-priv fn Log.at(log: Log, older: u64) -> u64 {
-    (log.next + log.causes.len() - 1 - older) % log.causes.len()
+    Shared.new_mutex<Log>(Log { causes: std.VecDeque.new() })
 }
 
 /// Some operations ask a second question inside, which fails first. So a cause of the same operation and
 /// path takes the place of the newest one.
 priv fn add(log: Shared<Mutex<Log>>, cause: Cause) {
     Shared.with_mutex(log) { mut l =>
-        if !l.causes.is_empty() {
-            let newest = l.at(0)
-            if l.causes[newest].op == cause.op && l.causes[newest].path == cause.path {
-                l.causes[newest] = cause.clone()
-                return
-            }
-        }
-        if l.causes.len() < REMEMBERED { l.causes.push(cause.clone()) } else { l.causes[l.next] = cause.clone() }
-        l.next = (l.next + 1) % REMEMBERED
+        let again = l.causes.back() is .Some(newest) && newest.op == cause.op && newest.path == cause.path
+        if again { let _ = l.causes.pop_back() }
+        l.causes.push_back(cause.clone())
+        if l.causes.len() > REMEMBERED { let _ = l.causes.pop_front() }
     }
 }
 
 priv fn last_in(log: Shared<Mutex<Log>>, most: u64) -> Vec<Cause> {
-    Shared.with_mutex(log) { mut l => [l.causes[l.at(i)].clone() for i in 0..std.num.min(most, l.causes.len())] }
+    Shared.with_mutex(log) { mut l =>
+        let found: Vec<Cause> = []
+        for back in 1..=std.num.min(most, l.causes.len()) {
+            if l.causes.get(l.causes.len() - back) is .Some(cause) { found.push(cause.to_owned()) }
+        }
+        found
+    }
 }
 
 /// A file that is not open has no path, so without one there is nothing to look for.
 priv fn why_in(log: Shared<Mutex<Log>>, path: str) -> Option<Cause> {
     if path.is_empty() { return .None }
     Shared.with_mutex(log) { mut l =>
-        for i in 0..l.causes.len() {
-            let at = l.at(i)
-            if l.causes[at].path == path { return .Some(l.causes[at].clone()) }
+        for back in 1..=l.causes.len() {
+            if l.causes.get(l.causes.len() - back) is .Some(cause) && cause.path == path { return .Some(cause.to_owned()) }
         }
         .None
     }

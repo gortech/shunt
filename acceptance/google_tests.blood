@@ -25,9 +25,9 @@ priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse need
     provide { http.Client.Bearer(token.clone()) } { http.Client.put(url, .Bytes { data: data.clone() })? }
 }
 
-priv fn ask_google(folder: shunt.Folder, access: shunt.gcs.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+priv fn ask_google(folder: shunt.Folder, config: shunt.gcs.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let folders: Vec<shunt.Folder> = [folder.clone()]
-    provide { shunt.Folders(folders), shunt.gcs.Source("google", access), shunt.Remote } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
+    provide { shunt.Folders(folders), shunt.gcs.Source("google", config), shunt.Remote } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
 
 @tag("google")
@@ -46,13 +46,13 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
         for entry in std.fs_ops.walk_dir(dir)? {
             if !entry.is_dir { assert upload("in${entry.path[dir.len()..]}", std.sys.Fs.read(entry.path)?, google("OWNER"))?.status == 200 }
         }
-        let access = account()?
+        let config = account()?
         for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
             let lockfile = tmp.join("${fetch == .Whole}.lock")?
             let newest = shunt.Folder { path: "/data", source: "google", address: "gs://${google("FILES")}/in", fetch, listing: true }
             let recording = shunt.Folder { keep: .Folder(tmp.join("kept ${fetch == .Whole}")?), data: .Recording(lockfile.clone()), ..newest.clone() }
             let locked = shunt.Folder { data: .Locked(lockfile), ..recording.clone() }
-            for (folder, used) in [(newest, access.clone()), (recording, access.clone()), (locked, shunt.gcs.Config {})] {
+            for (folder, used) in [(newest, config.clone()), (recording, config.clone()), (locked, shunt.gcs.Config {})] {
                 let got = ask_google(folder, used)
                 for i in 0..same.contract.len() { assert got.contract[i] == same.contract[i] }
                 for i in 0..same.folders.len() { assert got.folders[i] == same.folders[i] }
@@ -63,14 +63,14 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
 }
 
 /// The text of the file at `path`, or why it cannot be read.
-priv fn read_google(path: str, access: shunt.gcs.Config, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+priv fn read_google(path: str, config: shunt.gcs.Config, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/files", source: "google", address: "gs://${google("FILES")}", data: data.clone() },
         shunt.Folder { path: "/closed", source: "google", address: "gs://${google("CLOSED")}" },
         shunt.Folder { path: "/none", source: "google", address: "gs://${google("CLOSED")}-none", forbidden_is_missing: true },
         shunt.Folder { path: "/lenient", source: "google", address: "gs://${google("FILES")}", forbidden_is_missing: true },
     ]
-    provide { shunt.Folders(folders), shunt.gcs.Source("google", access), shunt.Remote } {
+    provide { shunt.Folders(folders), shunt.gcs.Source("google", config), shunt.Remote } {
         std.sys.Fs.read_text(path) catch { _ => "${shunt.Control.last_causes(1)}" }
     } catch { shunt.Folder.Error { why, .. } => why }
 }
@@ -88,9 +88,9 @@ priv fn outcome(got: str) -> str {
 test "a Google bucket lets each login in, and says why it refuses others" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
         let reader = account()?
-        for access in [reader.clone(), from_file("USER")?, from_token(google("TOKEN"))] {
-            assert read_google("/files/readers.txt", access, .Newest) == "for readers"
-            assert outcome(read_google("/files/missing.txt", access, .Newest)) == "Missing"
+        for config in [reader.clone(), from_file("USER")?, from_token(google("TOKEN"))] {
+            assert read_google("/files/readers.txt", config, .Newest) == "for readers"
+            assert outcome(read_google("/files/missing.txt", config, .Newest)) == "Missing"
         }
         assert outcome(read_google("/closed/readers.txt", reader, .Newest)) == "Forbidden"
         assert outcome(read_google("/none/readers.txt", reader, .Newest)) == "Refused"
@@ -108,15 +108,15 @@ test "a replaced file comes back in its recorded version, and by its number" {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let lockfile = tmp.join("data.lock")?
-        let access = account()?
+        let config = account()?
         let first = upload("report.csv", std.bytes.of_str("first"), google("OWNER"))?
         let number = first.headers.get("x-goog-generation") ?? ""
         assert first.status == 200 && !number.is_empty()
-        assert read_google("/files/report.csv", access, .Recording(lockfile.clone())) == "first"
+        assert read_google("/files/report.csv", config, .Recording(lockfile.clone())) == "first"
         assert upload("report.csv", std.bytes.of_str("other"), google("OWNER"))?.status == 200
-        assert read_google("/files/report.csv", access, .Newest) == "other"
-        assert read_google("/files/report.csv", access, .Locked(lockfile)) == "first"
-        assert read_google("/files/report.csv#$number", shunt.gcs.Config { versions_in_names: true, ..access.clone() }, .Newest) == "first"
+        assert read_google("/files/report.csv", config, .Newest) == "other"
+        assert read_google("/files/report.csv", config, .Locked(lockfile)) == "first"
+        assert read_google("/files/report.csv#$number", shunt.gcs.Config { versions_in_names: true, ..config.clone() }, .Newest) == "first"
     }
 }
 
@@ -137,8 +137,8 @@ test "the token from a key file can only read, and a damaged key is refused" {
         if google("KEY").is_empty() { return }
         let heard = Shared.new_mutex<str>("")
         defer Shared.release_mutex<str>(move heard)
-        let access = from_file("KEY")?
-        provide { Overheard(heard) } { assert read_google("/files/readers.txt", access, .Newest) == "for readers" }
+        let config = from_file("KEY")?
+        provide { Overheard(heard) } { assert read_google("/files/readers.txt", config, .Newest) == "for readers" }
         let token = Shared.with_mutex(heard) { mut t => t.clone() }
         assert !token.is_empty() && upload("by-key.txt", [], token)?.status == 403
         // gcloud asks for more, so the account itself is not what stops the upload.

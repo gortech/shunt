@@ -257,9 +257,9 @@ test "S3 follows the rules for every source" {
     assert NEW.len() == OLD.len()
     let server = Shared.new_mutex<Server>(Server { kind: "s3" })
     defer Shared.release_mutex<Server>(move server)
-    let service = shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }) }
+    let config = shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }) }
     provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Folders([]), Lister, shunt.s3.Source("s3", service) } {
+        provide { Scripted(server), shunt.Folders([]), Lister, shunt.s3.Source("s3", config) } {
             assert broken_rules("s3", "s3://b", "https://h.test") { now, later => bring(server, now, later) } == "not produced: Situation.OldVersionKept"
         }
     }
