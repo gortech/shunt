@@ -26,9 +26,7 @@ priv fn refresh_path(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Sh
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     if (try refresh_name(folders, log, state, "refresh", path)).is_ok() { return .None }
-    let cause = last_in(log, 1)[0].clone()
-    add(all, cause)
-    .Some(cause)
+    .Some(passed_on(all, log))
 }
 
 priv fn remembered_paths(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) -> Result<Vec<str>, Cause> needs { std.sys.Fs } {
@@ -36,11 +34,7 @@ priv fn remembered_paths(folders: CheckedFolders, all: Shared<Mutex<Log>>, state
     defer Shared.release_mutex<Log>(move log)
     match try paths_below(folders, log, state, "refresh", path) {
         .Ok(paths) => .Ok(paths.clone()),
-        .Err(_) => {
-            let cause = last_in(log, 1)[0].clone()
-            add(all, cause)
-            .Err(cause)
-        },
+        .Err(_) => .Err(passed_on(all, log)),
     }
 }
 
@@ -152,7 +146,6 @@ priv fn newest_note(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex
     }
     if old is .Some(.File { known, .. }) && same_version(known, opened.known) { return unhashed(opened.known) }
     fetch_first(folder, log, state, op, mut opened, false)?
-    .File { known: opened.known.clone(), sha256: opened.sha256.clone() }
 }
 
 priv fn change_at(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, what: Change) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -179,7 +172,7 @@ priv fn contradicts(note: Note, is_inside: bool, is_folder: bool) -> bool {
     }
 }
 
-/// `old` is what is there now. Another program can have added a file's fingerprint meanwhile.
+/// `old` is the note at this moment. Another program can have added a file's fingerprint meanwhile.
 priv fn changed(old: Option<Note>, what: Change) -> Option<Note> {
     match what {
         .Set(note) => match (old, note) {
@@ -195,13 +188,14 @@ priv fn same_version(a: Source.Described, b: Source.Described) -> bool { a.versi
 
 priv fn change_note(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, what: Change) needs { std.sys.Fs } fails { std.sys.IoError, LockfileError } {
     let key = note_key(folder, file)
-    let now: Option<Note> = match (folder.data, folder.keep) {
-        (.Recording(path), _) => change_in_lockfile(path, file, what)?,
-        (_, .Folder(dir)) => change_stored(dir, file, what)?,
-        _ => Shared.with_mutex(state) { mut s => changed(if s.notes.lookup(key) is .Some((_, note)) { Option<Note>.Some(note) } else { Option<Note>.None }, what) },
+    // Elsewhere, the note is in memory only.
+    let saved: Option<Option<Note>> = match (folder.data, folder.keep) {
+        (.Recording(path), _) => .Some(change_in_lockfile(path, file, what)?),
+        (_, .Folder(dir)) => .Some(change_stored(dir, file, what)?),
+        _ => .None,
     }
     Shared.with_mutex(state) { mut s =>
-        match now {
+        match saved ?? changed(note_with(s.notes, key), what) {
             .Some(note) => { s.notes.insert(key.clone(), (file.clone(), note.clone())) },
             .None => { let _ = s.notes.remove(key) },
         }
@@ -211,7 +205,9 @@ priv fn change_note(folder: Folder, state: Shared<Mutex<State>>, file: Source.Pl
 priv fn change_stored(dir: str, file: Source.Place, what: Change) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = own_notes(dir)?
     defer std.sys.Fs.close_quiet(move fd)
-    let now = changed(read_note(dir, file)?, what)
+    let old = read_note(dir, file)?
+    let now = changed(old, what)
+    if now == old { return now }
     match now {
         .Some(note) => store(dir, note_entry(file), std.bytes.of_str(to_line(file, note)))?,
         .None => std.sys.Fs.remove(entry_path(dir, note_entry(file))) catch { e => if !(e.kind is .NotFound) { fail e } },
@@ -225,7 +221,9 @@ priv fn change_in_lockfile(path: str, file: Source.Place, what: Change) -> Optio
         defer std.sys.Fs.close_quiet(move fd)
         let notes = load_lockfile(path, true)?
         let key = place_key(file)
-        let now = changed(if notes.lookup(key) is .Some((_, note)) { Option<Note>.Some(note) } else { Option<Note>.None }, what)
+        let old = note_with(notes, key)
+        let now = changed(old, what)
+        if now == old { return now }
         match now {
             .Some(note) => { notes.insert(key, (file.clone(), note.clone())) },
             .None => { let _ = notes.remove(key) },

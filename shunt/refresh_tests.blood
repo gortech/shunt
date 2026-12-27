@@ -440,3 +440,70 @@ test "a program that only refreshes uses the local folder like any other" {
         }
     }
 }
+
+/// Refreshes the file at the moment when its note, or the lockfile, was just read.
+priv layer RefreshedWhileReading(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): std.sys.Fs needs { std.sys.Fs, std.sys.Clock, Source } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let bytes = std.sys.Fs.read(path)?
+        if path.ends_with(".note") { refresh_now(folders, state, server) }
+        bytes
+    }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        let text = std.sys.Fs.read_text(path)?
+        refresh_now(folders, state, server)
+        text
+    }
+    ..
+}
+
+priv fn refresh_now(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>) needs { std.sys.Fs, std.sys.Clock, Source } {
+    change(server, "f", "newer", "v2")
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    assert refresh_path(folders, log, state, "/data/f") is .None
+}
+
+test "a refresh is not undone by a task that has just read the old note" {
+    for which in [Folder.Data.Kept, .Recording("/data.lock")] {
+        let server = serving("f", "older")
+        defer Shared.release_mutex<Server>(move server)
+        let folder = Folder { data: which.clone(), ..stored_in("/kept") }
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        let folders = checked_folders([folder.clone()])?
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+            assert read_once(folder, server) == .Ok("older")
+            provide { RefreshedWhileReading(folders, state, server) } {
+                assert stat_path(folders, log, state, "stat", "/data/f")?.len == 5
+            }
+            assert read_file(folders, log, state, "read", "/data/f")? == std.bytes.of_str("newer")
+        }
+    }
+}
+
+/// A disk on which nothing can be replaced.
+priv layer NoWrites: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } { fail std.sys.io(.TimedOut, "") }
+    ..
+}
+
+test "refreshing what did not change writes nothing" {
+    for which in [Folder.Data.Kept, .Recording("/data.lock")] {
+        let server = serving("f", "one")
+        defer Shared.release_mutex<Server>(move server)
+        let folder = Folder { data: which.clone(), listing: true, ..stored_in("/kept") }
+        provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs, Waiting } {
+            for changes in [false, true] {
+                provide { Folders([folder.clone()]), Source.Scripted(server), Remote } {
+                    assert std.sys.Fs.read_text("/data/f")? == "one" && std.sys.Fs.list("/data")?.len() == 1
+                }
+                if changes { change(server, "f", "two", "v2") }
+                provide { NoWrites, Folders([folder.clone()]), Source.Scripted(server), Remote } {
+                    assert refresh("/data", deep: true).is_empty() == !changes
+                }
+            }
+        }
+    }
+}

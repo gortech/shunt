@@ -29,19 +29,26 @@ priv fn find_note(folder: Folder, state: Shared<Mutex<State>>, file: Source.Plac
     let lockfile = lockfile_of(folder)
     if lockfile is .Some(path) { load_once(folder, state, path)? }
     let key = note_key(folder, file)
-    let known: Option<Note> = Shared.with_mutex(state) { mut s => if s.notes.lookup(key) is .Some((_, note)) { Option<Note>.Some(note) } else { Option<Note>.None } }
+    let known: Option<Note> = Shared.with_mutex(state) { mut s => note_with(s.notes, key) }
     if known is .Some(_) || lockfile is .Some(_) { return known }
     let .Folder(dir) = folder.keep else { return .None }
     let .Some(note) = read_note(dir, file)? else { return .None }
-    Shared.with_mutex(state) { mut s => s.notes.insert(key.clone(), (file.clone(), note.clone())) }
-    .Some(note)
+    Shared.with_mutex(state) { mut s =>
+        // A refresh meanwhile knows better.
+        let newer = note_with(s.notes, key)
+        if newer is .None { s.notes.insert(key.clone(), (file.clone(), note.clone())) }
+        Option<Note>.Some(newer ?? note)
+    }
 }
+
+priv fn note_with(notes: Map<str, (Source.Place, Note)>, key: str) -> Option<Note> { notes.lookup(key).map { move found => found.1 } }
 
 priv fn load_once(folder: Folder, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs } fails { LockfileError } {
     let loaded = Shared.with_mutex(state) { mut s => s.loaded_lockfiles.contains(path) }
     if loaded { return }
     let notes = load_lockfile(path, folder.data is .Recording(_))?
     Shared.with_mutex(state) { mut s =>
+        if s.loaded_lockfiles.contains(path) { return }
         for (file, note) in notes.values_view() { s.notes.insert(note_key(folder, file), (file.clone(), note.clone())) }
         let _ = s.loaded_lockfiles.insert(path.clone())
     }
@@ -195,13 +202,7 @@ priv fn store_note(dir: str, file: Source.Place, note: Note) -> Note needs { std
 priv fn own_notes(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
     make_private_dir(dir)?
     let fd = std.sys.Fs.open("$dir/notes.lock", .ReadWriteCreateNoFollow)?
-    std.sys.Fs.lock(fd, .Exclusive) catch {
-        e => {
-            std.sys.Fs.close_quiet(move fd)
-            fail e
-        }
-    }
-    move fd
+    hold(move fd, .Exclusive)?
 }
 
 /// Every note in the local folder. A damaged one counts as none, as in [[read_note]].

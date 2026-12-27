@@ -35,14 +35,9 @@ priv fn alone_in(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoE
     let fd = std.sys.Fs.open(in_use_path(dir), .ReadWriteNoFollow) catch {
         e => if e.kind is .NotFound { fail cannot_clean(dir, "shunt keeps nothing there") } else { fail e }
     }
-    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch {
-        e => {
-            std.sys.Fs.close_quiet(move fd)
-            if e.kind is .WouldBlock { fail cannot_clean(dir, "a program is using it") }
-            fail e
-        }
+    hold(move fd, .ExclusiveNonBlocking) catch {
+        e => if e.kind is .WouldBlock { fail cannot_clean(dir, "a program is using it") } else { fail e }
     }
-    move fd
 }
 
 priv fn remove_older(dir: str, given: Clean) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, LockfileError, Folder.Error } {
@@ -95,7 +90,7 @@ priv fn add_versions(mut needed: Set<str>, file: Source.Place, note: Note) {
 /// The names and sizes of all copies that are not of a version in `needed`, nor of the one that was saved
 /// last for their file.
 priv fn older_copies(dir: str, names: Vec<str>, needed: Set<str>) -> Vec<(str, u64)> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let copies: Vec<(str, str, std.sys.Stat)> = []
+    let copies: Vec<(str, str, str, u64)> = []
     let last: Map<str, i64> = Map.new()
     let saved: Map<str, i64> = Map.new()
     for name in names {
@@ -103,12 +98,11 @@ priv fn older_copies(dir: str, names: Vec<str>, needed: Set<str>) -> Vec<(str, u
         let stat = std.sys.Fs.stat("$dir/$name")?
         keep_latest(mut last, file, stat.modified.ns)
         keep_latest(mut saved, version, stat.modified.ns)
-        copies.push((name.clone(), version, stat))
+        copies.push((name.clone(), file, version, stat.len))
     }
     let out: Vec<(str, u64)> = []
-    for (name, version, stat) in copies {
-        let .Some((file, _)) = parts_of_copy(name) else { continue }
-        if !needed.contains(version) && saved.lookup(version) != last.lookup(file) { out.push((name.clone(), stat.len)) }
+    for (name, file, version, size) in copies {
+        if !needed.contains(version) && saved.lookup(version) != last.lookup(file) { out.push((name.clone(), size)) }
     }
     out
 }

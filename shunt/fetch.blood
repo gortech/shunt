@@ -21,9 +21,14 @@ priv fn fetch_path(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shar
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     if (try fetch_file(folders, log, state, "fetch_all", path)).is_ok() { return .None }
+    .Some(passed_on(all, log))
+}
+
+/// The cause of the failure in `log`, which is added to `all`, too.
+priv fn passed_on(all: Shared<Mutex<Log>>, log: Shared<Mutex<Log>>) -> Cause {
     let cause = last_in(log, 1)[0].clone()
     add(all, cause)
-    .Some(cause)
+    cause
 }
 
 priv fn fetch_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {

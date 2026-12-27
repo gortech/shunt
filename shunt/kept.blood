@@ -163,13 +163,18 @@ priv fn share(dir: str) -> Option<i32> needs { std.sys.Fs } fails { std.sys.IoEr
             std.sys.Fs.open(in_use_path(dir), .Read) catch { _ => return .None }
         }
     }
-    std.sys.Fs.lock(fd, .Shared) catch {
+    .Some(std.os.into_raw(hold(move fd, .Shared)?))
+}
+
+/// Locks an open file, and closes it when that fails.
+priv fn hold(move fd: std.os.Fd, how: std.os.FlockMode) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.lock(fd, how) catch {
         e => {
             std.sys.Fs.close_quiet(move fd)
             fail e
         }
     }
-    .Some(std.os.into_raw(move fd))
+    move fd
 }
 
 priv fn may_not_write(e: std.sys.IoError) -> bool {
