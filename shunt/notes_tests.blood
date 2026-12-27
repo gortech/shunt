@@ -196,7 +196,7 @@ priv fn offline(folder: Folder) -> str needs { std.sys.Fs } {
             (.Err(a), .Err(b)) if a.kind is .NotFound && b.kind is .NotFound => "not found",
             _ => "${last(log)}",
         }
-    }
+    } catch { BadFolder { why, .. } => why }
 }
 
 /// Just after the first download, the file changes and another thread reads it.

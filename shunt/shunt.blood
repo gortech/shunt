@@ -2,14 +2,17 @@ namespace shunt
 
 /// Serves the files of `folders` as a read-only file service, from the installed [[Source]]s.
 /// Every other path is refused, the local disk included. `log` holds the reason for the last
-/// refusal or failure, which the caller's own error cannot carry.
+/// refusal or failure, which the caller's own error cannot carry. Installing it fails when a folder has
+/// an option that its source cannot fulfil.
 ///
 /// Every operation is written out. Forwarding the rest with `..` would send any operation that
 /// is forgotten here, or added to Blood later, to the real disk.
-pub layer Remote(folders: Folders, log: Shared<Mutex<Log>>): std.sys.Fs, Fetcher needs { std.sys.Fs, Source } {
+pub layer Remote(folders: Folders, log: Shared<Mutex<Log>>): std.sys.Fs, Control needs { std.sys.Fs, Source } fails { BadFolder } {
+    let _checked: () = check_abilities(folders)?
     let state: Shared<Mutex<State>> = new_state()
 
     fn fetch_one(path: str) -> Option<Cause> { fetch_path(folders, state, path) }
+    fn abilities(path: str) -> Abilities fails { BadFolder } { abilities_at(folders, path)? }
 
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { read_file(folders, log, state, "read", path)? }
     fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, "read_into", path, mut into)? }

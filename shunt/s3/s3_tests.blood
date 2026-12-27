@@ -235,7 +235,7 @@ priv fn run(folder: shunt.Folder, service: Service, move next: http.StubReply) -
         let why = Shared.with_mutex(log) { mut l => "${l.last}" }
         let walked = match try std.fs_ops.walk_dir("/data") { .Ok(all) => "${all.len()}", .Err(e) => "${e.kind}" }
         (there, walked, why)
-    }
+    } catch { shunt.BadFolder { why, .. } => (why, "", "") }
 }
 
 test "a refused key is never remembered, and never shown" {

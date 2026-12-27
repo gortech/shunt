@@ -94,7 +94,7 @@ priv fn read(folder: shunt.Folder, access: Access, name: str) -> (str, str) need
             std.Malformed { .. } => "not text",
         }
         (got, Shared.with_mutex(log) { mut l => "${l.last}" })
-    }
+    } catch { shunt.BadFolder { why, .. } => (why, "") }
 }
 
 priv fn data() -> shunt.Folder {

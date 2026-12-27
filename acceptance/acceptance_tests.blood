@@ -171,10 +171,10 @@ priv fn ask(folder: shunt.Folder, server: Option<str>) -> Answers needs { std.sy
     let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [], folders: [] } }
     if server is .Some(address) {
         return provide { shunt.Source.End, shunt.https.Https("web"), shunt.s3.S3("s3", shunt.s3.Service { address: address.clone() }), Disk("disk") } {
-            provide { shunt.Remote(folders, log) } { answers_in("/data", folder.listing) }
+            provide { shunt.Remote(folders, log) } { answers_in("/data", folder.listing) } catch { shunt.BadFolder { why, .. } => Answers { contract: [why], queries: [], folders: [] } }
         }
     }
-    provide { shunt.Source.End, shunt.Remote(folders, log) } { answers_in("/data", folder.listing) }
+    provide { shunt.Source.End, shunt.Remote(folders, log) } { answers_in("/data", folder.listing) } catch { shunt.BadFolder { why, .. } => Answers { contract: [why], queries: [], folders: [] } }
 }
 
 @timeout(ms: 120_000)
@@ -406,7 +406,7 @@ priv fn reads_right(folder: shunt.Folder, from: u64, to: u64) -> bool needs { st
                 let text = std.sys.Fs.read_text("/data/$i") catch { _ => return false }
                 if text != "file $i" { return false }
             }
-        }
+        } catch { _ => return false }
     }
     true
 }

@@ -18,7 +18,7 @@ priv fn ask_hub(folder: shunt.Folder, access: shunt.hf.Access) -> Answers needs 
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [], folders: [] } }
-    provide { shunt.Source.End, shunt.hf.Hf("hub", access), shunt.Remote(folders, log) } { answers_in("/data", true) }
+    provide { shunt.Source.End, shunt.hf.Hf("hub", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.BadFolder { why, .. } => Answers { contract: [why], queries: [], folders: [] } }
 }
 
 priv fn report(token: str, data: shunt.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
@@ -30,7 +30,7 @@ priv fn report(token: str, data: shunt.Data) -> str needs { std.sys.Env, std.sys
     let access = shunt.hf.Access { token: if token.is_empty() { .None } else { .Some(std.Redacted.new(token.clone())) } }
     provide { shunt.Source.End, shunt.hf.Hf("hub", access), shunt.Remote(folders, log) } {
         std.sys.Fs.read_text("/data/report.csv") catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
-    }
+    } catch { shunt.BadFolder { why, .. } => why }
 }
 
 @tag("huggingface")

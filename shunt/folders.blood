@@ -53,7 +53,7 @@ pub struct Folders {
     priv list: Vec<Folder>
 }
 
-/// The first folder in a list that cannot be used, by its local path.
+/// A folder that cannot be used as it is set up, by its local path.
 @derive(Eq, Show)
 pub struct BadFolder {
     pub path: str
