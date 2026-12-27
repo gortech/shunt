@@ -211,6 +211,15 @@ test "each error status has its own cause" {
     assert moved.err() is .Some(.BadReply(redirect)) && redirect.contains("302") && redirect.contains("https://elsewhere.test/f")
 }
 
+test "a signed address is not shown" {
+    for address in ["https://elsewhere.test/f?sig=s3cret", "/f?sig=s3cret"] {
+        for next in [reply(302, [("Location", address.clone())], "")?, http.StubReply.Err { kind: .Connect { detail: "no route to $address" } }] {
+            let failed = try describe(next.clone(), place("f"))
+            assert failed is .Err(why) && !"$why".contains("s3cret") && "$why".contains("/f?...")
+        }
+    }
+}
+
 test "an error reply longer than the range keeps its cause" {
     let got = try fetch(reply(404, [], "x".repeat(400))?, .None, middle())
     assert got.err() == .Some(.Missing)

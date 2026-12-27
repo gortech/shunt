@@ -66,25 +66,17 @@ priv layer WithToken(token: str): http.Client needs { http.Client } {
     ..
 }
 
-/// Signed download addresses let anyone read the file, and errors of the HTTP client contain them.
+/// What Hugging Face says about an error can contain signed download addresses.
 priv fn cleaned(why: shunt.Source.Error) -> shunt.Source.Error {
     match why {
-        .Unreachable(text) => .Unreachable(without_url_queries(text)),
-        .Busy(text) => .Busy(without_url_queries(text)),
-        .BadReply(text) => .BadReply(without_url_queries(text)),
-        .BadAddress(text) => .BadAddress(without_url_queries(text)),
-        .CannotList(text) => .CannotList(without_url_queries(text)),
-        .Refused(text) => .Refused(without_url_queries(text)),
+        .Unreachable(text) => .Unreachable(shunt.https.without_url_queries(text)),
+        .Busy(text) => .Busy(shunt.https.without_url_queries(text)),
+        .BadReply(text) => .BadReply(shunt.https.without_url_queries(text)),
+        .BadAddress(text) => .BadAddress(shunt.https.without_url_queries(text)),
+        .CannotList(text) => .CannotList(shunt.https.without_url_queries(text)),
+        .Refused(text) => .Refused(shunt.https.without_url_queries(text)),
         .Missing | .Forbidden | .Changed | .NoSource => why.clone(),
     }
-}
-
-priv fn without_url_queries(text: str) -> str {
-    let words = text.split(" ").map { word =>
-        let cut = std.text.split_once(word, "?") catch { std.NotFound {} => return word.clone() }
-        if cut.before.contains("://") { "${cut.before}?..." } else { word.clone() }
-    }
-    std.text.join(words, " ")
 }
 
 priv struct Place {

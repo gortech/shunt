@@ -61,6 +61,9 @@ test "files that fail at the same time keep their own causes" {
             Control.why("/data/$i") is .Some(Cause { why: .Source(.Refused(text)), .. }) && text == "reason $i"
         }
         assert right.all { it => it }
+        let failed = fetch_all(["/data/$i" for i in 0..40])
+        assert failed.len() == 40
+        for i in 0..40 { assert failed[i].path == "/data/$i" && failed[i].why == .Source(.Refused("reason $i")) }
     }
 }
 

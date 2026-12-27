@@ -423,7 +423,8 @@ shunt.Folder {
 
 ## Your own source
 
-Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_source.blood) is a short example.
+Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_source.blood) is a short example, without
+settings. In a package, call the layer `Source` and give it a `name` and a `Config`, like the packages here.
 
 - `describe` gives a file's size and version. Give a version only if it changes whenever the bytes do. When only a folder
   has the name, answer `Missing`.
