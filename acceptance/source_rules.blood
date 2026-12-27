@@ -1,0 +1,196 @@
+namespace acceptance
+
+/// What can be the matter with a server. The folder has the file `f` with the text [[OLD]], and a
+/// folder `sub`.
+@derive(Copy, Eq, Show)
+pub enum Situation {
+    Fine
+    NoFile
+    /// The key is good, but may not read `f`, or not list the folder.
+    NotAllowed
+    /// The key is wrong, or the bucket or repository is unknown.
+    Refused
+    /// `f` is gone, and the server calls it forbidden.
+    GoneAndHidden
+    /// `f` was replaced, and its old version is gone.
+    Replaced
+    /// `f` was replaced, and its old version can still be fetched.
+    OldVersionKept
+    /// `f` was replaced, and the server gives the new bytes to whoever asks for the old version.
+    SameSize
+    Longer
+    Shorter
+    Busy(u16)
+    NoConnection
+    CutShort
+    /// The bytes have the right length, but one is wrong.
+    WrongByte
+    /// A listing is answered with a web page.
+    WebPage
+    /// A local folder could not hold what is in the listing.
+    OddName
+}
+
+pub const OLD: str = "older text"
+
+/// The rules for failures that this source breaks, one per line, and the situations that its server
+/// cannot be in. No line means that all is well.
+///
+/// `put` brings the server into a situation, at once or right after it has answered one more question,
+/// and returns false when it cannot. [[Lister]] must be installed below the source.
+pub fn broken_rules(source: str, address: str, bad_address: str, put: (Situation, bool) -> bool) -> str needs { shunt.Source, std.sys.Fs } {
+    let can = shunt.Source.abilities(source) catch { why => return "abilities: $why" }
+    let lines: Vec<str> = []
+    let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), listing: can.listing }
+
+    let place = shunt.Place { source: "lister", address: "any://", name: "" }
+    if (try shunt.Source.list(place, .None)) != .Ok(listed()) { lines.push("the listing of another source does not get through") }
+    if (try shunt.Source.abilities("lister")).is_err() { lines.push("the abilities of another source do not get through") }
+
+    let _ = put(.Fine, false)
+    let known = try shunt.Source.describe(shunt.Place { source: source.clone(), address: address.clone(), name: "f" })
+    if (known is .Ok(file) && file.version is .None && can.versions is .Always) || (known is .Ok(file) && file.version is .Some(_) && can.versions is .Never) { lines.push("versions: ${can.versions} is not true") }
+    if put(.OldVersionKept, true) == (can.old_versions is .Never) { lines.push("old versions: ${can.old_versions} is not true") }
+    if !can.listing && !((try shunt.Source.list(shunt.Place { source: source.clone(), address: address.clone(), name: "" }, .None)) is .Err(.CannotList(_))) { lines.push("a source without listings does not say so") }
+
+    let wrong = tried(shunt.Folder { address: bad_address.clone(), listing: false, ..folder.clone() }, "read", .Fine, false, put).0
+    if wrong != "BadAddress" { lines.push("a bad address gives $wrong") }
+
+    let not_produced: Set<str> = Set.new()
+    for fetch in [shunt.Fetch.Whole, .Pieces] {
+        for which in [shunt.Data.Newest, .Kept, .Recording("/data.lock"), .Locked("/data.lock")] {
+            for forbidden_is_missing in [false, true] {
+                let locked = which is .Locked(_)
+                let used = shunt.Folder { fetch, data: which.clone(), forbidden_is_missing, ..folder.clone() }
+                for (op, now, later, want) in expected(can, fetch == .Whole, locked, forbidden_is_missing) {
+                    let (got, after) = tried(used, op, now, later, put)
+                    if got == "not produced" {
+                        let _ = not_produced.insert("$now${if op == "list" { " in a listing" } else { "" }}")
+                        continue
+                    }
+                    let how = "$now${if later { " later" } else { "" }}, $op, ${if fetch == .Whole { "whole" } else { "in pieces" }}, ${data_name(which)}${if forbidden_is_missing { ", forbidden is missing" } else { "" }}"
+                    if got != want { lines.push("$how: $got, not $want") }
+                    // Trouble that passes must leave no trace.
+                    if now is .Refused | .Busy(_) | .NoConnection | .CutShort && after != "old bytes" { lines.push("$how, and then all is fine again: $after") }
+                }
+            }
+        }
+    }
+    if !can.listing { lines.push("not produced: listings") }
+    let names = not_produced.items()
+    names.sort()
+    for name in names { lines.push("not produced: $name") }
+    std.text.join(lines, "\n")
+}
+
+/// Each operation in each situation, whether the server is in it only after the first question, and
+/// what the program must get. A locked run asks no question first.
+priv fn expected(can: shunt.Abilities, whole: bool, locked: bool, forbidden_is_missing: bool) -> Vec<(str, Situation, bool, str)> {
+    let out: Vec<(str, Situation, bool, str)> = []
+    let hidden = if forbidden_is_missing { "not found" } else { "Forbidden" }
+    let gone = if forbidden_is_missing { "Changed" } else { "Forbidden" }
+    let passing: Vec<(Situation, str)> = [(.Refused, "Refused"), (.NoConnection, "Unreachable")]
+    for status in [408u16, 425, 429, 500, 502, 503, 504] { passing.push((.Busy(status), "Busy $status")) }
+    for (now, want) in passing {
+        out.push(("read", now, true, want.clone()))
+        if locked { continue }
+        out.push(("read", now, false, want.clone()))
+        out.push(("exists", now, false, want.clone()))
+        if can.listing { out.push(("list", now, false, want.clone())) }
+    }
+    let wrong = if can.checksums && whole { "BadReply" } else if locked && whole { "Changed" } else { "other bytes" }
+    let later: Vec<(Situation, str)> = [
+        (.NoFile, "Changed"), (.GoneAndHidden, gone), (.Replaced, "Changed"), (.OldVersionKept, "old bytes"),
+        (.SameSize, "Changed"), (.Longer, "Changed"), (.Shorter, "Changed"), (.CutShort, "BadReply"), (.WrongByte, wrong),
+    ]
+    for (now, want) in later { out.push(("read", now, true, want.clone())) }
+    if !locked {
+        for (op, now, want) in [("read", Situation.NoFile, "not found"), ("exists", .NoFile, "false"), ("read", .NotAllowed, hidden), ("exists", .NotAllowed, if forbidden_is_missing { "false" } else { "Forbidden" })] {
+            out.push((op.clone(), now, false, want.clone()))
+        }
+        if can.listing {
+            for (now, want) in [(Situation.Fine, "f sub/"), (.NotAllowed, "Forbidden"), (.WebPage, "BadReply"), (.OddName, "CannotList")] { out.push(("list", now, false, want.clone())) }
+        }
+    }
+    out
+}
+
+/// What the operation gives in this situation, in an empty local folder, and what reading gives when
+/// the server is fine again.
+priv fn tried(folder: shunt.Folder, op: str, now: Situation, later: bool, put: (Situation, bool) -> bool) -> (str, str) needs { shunt.Source, std.sys.Fs } {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    provide { std.sys.MemFs } {
+        let _ = put(.Fine, false)
+        if folder.data is .Locked(lockfile) {
+            let recording = shunt.Folders.new([shunt.Folder { data: .Recording(lockfile.clone()), ..folder.clone() }])?
+            let got = provide { shunt.Remote(recording, log) } { seen_by_program("read", log) }
+            if got != "old bytes" { return ("recording gives $got", "") }
+        }
+        let folders = shunt.Folders.new([folder.clone()])?
+        provide { shunt.Remote(folders, log) } {
+            if !put(now, later && !(folder.data is .Locked(_))) { return ("not produced", "") }
+            let got = seen_by_program(op, log)
+            let _ = put(.Fine, false)
+            (got, seen_by_program("read", log))
+        }
+    } catch { shunt.BadFolder { why, .. } => (why, "") }
+}
+
+priv fn seen_by_program(op: str, log: Shared<Mutex<shunt.Log>>) -> str needs { std.sys.Fs } {
+    let got = try {
+        match op {
+            "exists" => "${std.sys.Fs.exists("/data/f")?}",
+            "list" => {
+                let names = std.sys.Fs.list("/data")?.map { entry => if entry.kind is .Dir { "${entry.name}/" } else { entry.name.clone() } }
+                names.sort()
+                std.text.join(names, " ")
+            },
+            _ => if std.sys.Fs.read("/data/f")? == std.bytes.of_str(OLD) { "old bytes" } else { "other bytes" },
+        }
+    }
+    match got {
+        .Ok(text) => text.clone(),
+        .Err(e) if e.kind is .NotFound => "not found",
+        .Err(_) => {
+            let cause = Shared.with_mutex(log) { mut l => l.last.clone() }
+            if cause is .Some(shunt.Cause { why: .Source(failure), .. }) { name_of(failure) } else { "$cause" }
+        },
+    }
+}
+
+/// A new kind of failure does not build here, so that these rules are not forgotten.
+priv fn name_of(failure: shunt.Failure) -> str {
+    match failure {
+        .Missing => "Missing",
+        .Forbidden => "Forbidden",
+        .Changed => "Changed",
+        .Unreachable(_) => "Unreachable",
+        // With the status, as in "status 503, SlowDown".
+        .Busy(text) => "Busy ${std.text.strip_prefix(text.split(",")[0], "status ") ?? "without a status"}",
+        .BadReply(_) => "BadReply",
+        .BadAddress(_) => "BadAddress",
+        .CannotList(_) => "CannotList",
+        .Refused(_) => "Refused",
+        .NoSource => "NoSource",
+    }
+}
+
+priv fn data_name(which: shunt.Data) -> str {
+    match which { .Newest => "newest", .Kept => "kept", .Recording(_) => "recording", .Locked(_) => "locked" }
+}
+
+priv fn listed() -> Vec<shunt.Entry> { [shunt.Entry { name: "x", is_folder: false }] }
+
+/// A second source, called `lister`, that has one folder with a file.
+pub layer Lister: shunt.Source needs { shunt.Source } {
+    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+        if folder.source != "lister" { return shunt.Source.list(folder, enough)? }
+        listed()
+    }
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+        if source != "lister" { return shunt.Source.abilities(source)? }
+        shunt.Abilities { listing: true, versions: .Never, old_versions: .Never, checksums: false }
+    }
+    ..
+}
