@@ -1,0 +1,121 @@
+namespace shunt.s3
+
+const OTHER: str = "https://elsewhere.test/f?sig=theirs"
+
+priv fn temporary() -> Config {
+    with_keys(Keys { session_token: .Some(std.Redacted.new("temporary")), ..example() })
+}
+
+priv fn moved(more: Vec<(str, str)>) -> http.StubReply {
+    let pairs: Vec<(str, str)> = [("Location", OTHER.clone())]
+    pairs.append_cloned(more)
+    reply(302, pairs, "")
+}
+
+/// Everything that S3 redirects, and the answer of the server that it leads to.
+priv fn redirecting(next: http.StubReply) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: OTHER }, next.clone()))
+    answer(moved([]))
+}
+
+/// What the other server got.
+priv fn passed_on() -> Vec<http.ClientRequest> needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.requests().filter { request => request.url == OTHER }
+}
+
+priv fn secrets_in(request: http.ClientRequest) -> Vec<str> {
+    let found: Vec<str> = []
+    for header in request.headers.entries() {
+        if header.name.eq_ignore_ascii_case("Authorization") || header.name.starts_with("x-amz-") { found.push(header.name.clone()) }
+    }
+    found
+}
+
+test "another server gets the question, but nothing from the keys" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", Config { redirects: true, ..temporary() }) } {
+        let known = shunt.Source.Described { size: 9, version: .Some("\"v1\"") }
+        redirecting(first_byte())
+        assert shunt.Source.describe(place("s3://b", "f"))? == known
+        assert passed_on().len() == 1 && secrets_in(passed_on()[0]).is_empty()
+        assert secrets_in(http.ClientStubCtrl.requests()[0]).len() == 4
+
+        redirecting(reply(200, [("ETag", "\"v1\"")], "the bytes"))
+        assert shunt.Source.fetch(place("s3://b", "f"), known, .None)?.bytes == std.bytes.of_str("the bytes")
+        assert passed_on().len() == 1 && secrets_in(passed_on()[0]).is_empty()
+
+        redirecting(reply(206, [("Content-Range", "bytes 4-8/9"), ("ETag", "\"v1\"")], "bytes"))
+        assert shunt.Source.fetch(place("s3://b", "f"), known, .Some(shunt.Source.Range { from: 4, len: 5 }))?.bytes == std.bytes.of_str("bytes")
+        assert passed_on().len() == 1 && secrets_in(passed_on()[0]).is_empty()
+
+        redirecting(names("<Contents><Key>f</Key></Contents>"))
+        assert shunt.Source.list(place("s3://b", ""), .None)? == [shunt.Source.Entry { name: "f", is_folder: false }]
+        assert passed_on().len() == 1 && secrets_in(passed_on()[0]).is_empty()
+    }
+}
+
+test "below a source, Blood's own redirect layer passes only the session token on" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), http.Client.Redirects(http.RedirectConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", temporary()) } {
+        redirecting(first_byte())
+        assert shunt.Source.describe(place("s3://b", "f"))?.size == 9
+        // shunt cannot see this redirect. The token is of no use without the secret key.
+        assert secrets_in(passed_on()[0]) == ["x-amz-content-sha256", "x-amz-date", "x-amz-security-token"]
+    }
+}
+
+test "what another server refuses without the keys is not about the file" {
+    let folder = shunt.Folder { path: "/data", source: "s3", address: "s3://b", data: .Kept, keep: .Folder("/kept"), forbidden_is_missing: true }
+    for (config, sure) in [(at_service(), false), (Config { endpoint: .Some("https://s3.test") }, true)] {
+        for (status, reason) in [(403u16, "AccessDenied"), (404, "NoSuchKey")] {
+            provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
+                provide { shunt.Folders([folder.clone()]), Source("s3", Config { redirects: true, ..config.clone() }), shunt.Remote } {
+                    redirecting(refusal(status, reason))
+                    let there = try std.sys.Fs.exists("/data/f")
+                    if sure { assert there == .Ok(false) } else {
+                        assert there.is_err() && shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.BadReply(text)), .. }) && text.contains("https://elsewhere.test/f?...")
+                    }
+                    // Only a missing file is remembered.
+                    redirecting(first_byte())
+                    assert std.sys.Fs.exists("/data/f")? == !sure
+                }
+            }
+        }
+    }
+}
+
+test "a bucket in another region is an error that names it" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
+        for config in [at_service(), Config { endpoint: .Some("https://s3.test") }] {
+            for redirects in [true, false] {
+                let next = moved([("x-amz-bucket-region", "eu-west-3")])
+                for why in failures(Config { redirects, ..config.clone() }, next) { assert why is .Refused(text) && text.ends_with("the bucket is in the region eu-west-3") }
+            }
+        }
+    }
+}
+
+test "a redirect that names the right region is followed" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", Config { redirects: true, ..at_service() }) } {
+        redirecting(first_byte())
+        answer(moved([("x-amz-bucket-region", "us-east-1")]))
+        assert shunt.Source.describe(place("s3://b", "f"))?.size == 9
+    }
+}
+
+test "without that setting, a redirect is an error that says where it leads" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
+        for next in [moved([]), moved([("x-amz-bucket-region", "us-east-1")])] {
+            for why in failures(at_service(), next) { assert why is .BadReply(text) && text.contains("https://elsewhere.test/f?...") }
+        }
+    }
+}
+
+test "on the way through the own service, every address is signed" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", Config { redirects: true, ..at_service() }) } {
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "https://s3.test/b/other" }, first_byte()))
+        answer(reply(307, [("Location", "/b/other")], ""))
+        assert shunt.Source.describe(place("s3://b", "f"))?.size == 9
+        let proofs = http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" }
+        assert proofs.len() == 2 && proofs[0].contains("Signature=") && proofs[1].contains("Signature=") && proofs[0] != proofs[1]
+    }
+}

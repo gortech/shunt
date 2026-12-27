@@ -26,7 +26,7 @@ test "signatures are those of Amazon's published examples" {
 priv fn sent(keys: Keys, url: str) -> Result<http.ClientRequest, str> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
     http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200 }))
     http.ClientStubCtrl.clear_requests()
-    match try { provide { Signed(Config { keys: .Some(keys.clone()) }) } { http.Client.execute(http.ClientRequest.get(url))? } } {
+    match try { provide { Signed(Config { endpoint: .Some(url.clone()), keys: .Some(keys.clone()) }) } { http.Client.execute(http.ClientRequest.get(url))? } } {
         .Ok(_) => .Ok(http.ClientStubCtrl.requests()[0].clone()),
         .Err(e) => {
             assert http.ClientStubCtrl.request_count() == 0

@@ -191,26 +191,6 @@ test "a large file keeps the limits that its request asks for" {
     }
 }
 
-test "redirects for other folders can be kept away from S3" {
-    let moved = reply(302, [("Location", "https://elsewhere.test/moved")], "")
-    let folders: Vec<shunt.Folder> = [
-        shunt.Folder { path: "/s3", source: "s3", address: "s3://b" },
-        shunt.Folder { path: "/web", source: "web", address: "https://h.test" },
-    ]
-    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders(folders), Source("s3", at_service()) } {
-        provide { http.Client.Redirects(http.RedirectConfig {}), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
-            http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "https://h.test/f" }, moved.clone()))
-            answer(reply(200, [("Content-Length", "9"), ("ETag", "\"v1\"")], "the bytes"))
-            for path in ["/s3/f", "/web/f"] { assert std.sys.Fs.read_text(path)? == "the bytes" }
-            assert asked().contains("GET https://elsewhere.test/moved")
-            answer(moved)
-            assert (try std.sys.Fs.read("/s3/f")).is_err()
-            assert shunt.Control.why("/s3/f") is .Some(shunt.Cause { why: .Source(.Refused(_)), .. })
-            assert asked().len() == 1
-        }
-    }
-}
-
 test "a refusal names the right region when the service does" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
         for next in [
