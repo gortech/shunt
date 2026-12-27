@@ -1,0 +1,82 @@
+namespace acceptance
+
+// Run this with hugging_face.sh, which makes the repository and sets the variables.
+
+priv fn hugging_face(name: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var("SHUNT_HF_$name") ?? ""
+}
+
+/// Puts a file or a folder into the repository with Hugging Face's own tool, which reads `HF_TOKEN`.
+priv fn upload_to_hub(from: str, name: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.argv_command(["uvx", "--from", hugging_face("TOOL"), "hf", "upload", "--repo-type", "dataset", hugging_face("REPO"), from.clone(), name.clone()])
+    std.sys.timeout(mut command, 300_000_000_000)
+    command.stderr = .Inherit
+    let _ = std.sys.Process.run(command)?
+}
+
+priv fn ask_hub(folder: shunt.Folder, access: shunt.hf.Access) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [], folders: [] } }
+    provide { shunt.Source.End, shunt.hf.Hf("hub", access), shunt.Remote(folders, log) } { answers_in("/data", true) }
+}
+
+/// The text of `report.csv` in the repository, or why it cannot be read.
+priv fn report(token: str, data: shunt.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
+    let log = shunt.Log.new()
+    defer Shared.release_mutex<shunt.Log>(move log)
+    let folders = shunt.Folders.new([
+        shunt.Folder { path: "/data", source: "hub", address: "hf://datasets/${hugging_face("REPO")}", data: data.clone(), forbidden_is_missing: true },
+    ]) catch { shunt.BadFolder { why, .. } => return why }
+    let access = shunt.hf.Access { token: if token.is_empty() { .None } else { .Some(std.Redacted.new(token.clone())) } }
+    provide { shunt.Source.End, shunt.hf.Hf("hub", access), shunt.Remote(folders, log) } {
+        std.sys.Fs.read_text("/data/report.csv") catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
+    }
+}
+
+@tag("huggingface")
+@timeout(ms: 1_200_000)
+test "a private Hugging Face repository is like a local folder, for a token that may read it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.join("files")?
+        let site = Shared.new_mutex<Site>(Site {})
+        defer Shared.release_mutex<Site>(move site)
+        // Hugging Face stores files with names such as `large.bin` apart from the repository.
+        put_files(dir, site)?
+        put(dir, site, "sub/a#b %41+é@1.txt", std.bytes.of_str("odd in a repository"))?
+        let same = answers_in(dir, true)
+        assert same.folders.contains("walk /sub/a#b %41+é@1.txt false 2")
+        // Not into the top folder, where Hugging Face has a file of its own.
+        upload_to_hub(dir, "in")?
+        let token = hugging_face("TOKEN")
+        let access = shunt.hf.Access { token: .Some(std.Redacted.new(token.clone())) }
+        for fetch in [shunt.Fetch.Whole, .Pieces] {
+            let lockfile = tmp.join("${fetch == .Whole}.lock")?
+            let newest = shunt.Folder { path: "/data", source: "hub", address: "hf://datasets/${hugging_face("REPO")}/in", fetch, listing: true }
+            let recording = shunt.Folder { keep: .Folder(tmp.join("kept ${fetch == .Whole}")?), data: .Recording(lockfile.clone()), ..newest.clone() }
+            let locked = shunt.Folder { data: .Locked(lockfile), ..recording.clone() }
+            for (folder, used) in [(newest, access.clone()), (recording, access.clone()), (locked, shunt.hf.Access {})] {
+                let got = ask_hub(folder, used)
+                for i in 0..same.contract.len() { assert got.contract[i] == same.contract[i] }
+                for i in 0..same.folders.len() { assert got.folders[i] == same.folders[i] }
+                assert got.queries == same.queries
+            }
+        }
+
+        let (file, lockfile) = (tmp.join("report.csv")?, tmp.join("report.lock")?)
+        std.sys.Fs.write(file, std.bytes.of_str("first"))?
+        upload_to_hub(file, "report.csv")?
+        assert report(token, .Recording(lockfile.clone())) == "first"
+        std.sys.Fs.write(file, std.bytes.of_str("other"))?
+        upload_to_hub(file, "report.csv")?
+        assert report(token, .Newest) == "other"
+        assert report(token, .Locked(lockfile)) == "first"
+
+        // The last one is a good token that may not read this repository.
+        for wrong in ["", "hf_madeupmadeupmadeupmadeupmadeup", hugging_face("OTHER")] {
+            assert outcome(report(wrong, .Newest)) == "Refused"
+        }
+    }
+}

@@ -43,6 +43,7 @@ deps: [
     Dep { name: "shunt.https", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "shunt.s3", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/s3" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "shunt.gcs", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/gcs" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    Dep { name: "shunt.hf", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/hf" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
 ]
 grants: [
@@ -58,9 +59,10 @@ grants: [
 | `shunt.https` | Websites, with or without an access token |
 | `shunt.s3` | S3 buckets, with or without keys: see [S3 buckets](#s3-buckets) |
 | `shunt.gcs` | Google Cloud Storage buckets, with or without a login: see [Google buckets](#google-buckets) |
+| `shunt.hf` | Hugging Face models, datasets and Spaces, with or without a token: see [Hugging Face](#hugging-face) |
 
-Leave out the packages for buckets that you do not read. Both need `shunt.https`, so keep it if you use one of them. With
-your own source, you need only `shunt` and no grants.
+Leave out what you do not read from. `shunt.s3`, `shunt.gcs` and `shunt.hf` need `shunt.https`, so keep it if you use one
+of them. With your own source, you need only `shunt` and no grants.
 
 ## Folder options
 
@@ -90,14 +92,15 @@ for entry in std.fs_ops.walk_dir("/data/csv/by_year")? {
 }
 ```
 
-- `shunt.s3` and `shunt.gcs` can list buckets and the folders in them. Websites cannot be listed, so do not use the
-  option there.
+- `shunt.s3` and `shunt.gcs` can list buckets and the folders in them, and `shunt.hf` can list repositories. Websites
+  cannot be listed, so do not use the option there.
 - A missing file costs two requests instead of one, because it could be a folder.
 - A listing is complete or it fails. It also fails when a local folder could not hold a name, such as a file and a
   folder with the same name. `log.last` says which one.
-- Listings come in parts of 1,000 names, one after another, so 100,000 files take minutes. If the bucket changes
+- Listings come in parts of 1,000 names, one after another, so 100,000 files take minutes. If the files change
   meanwhile, a listing can mix old and new. With `.Newest`, every listing asks again.
 - Listing does not make reading faster: each file is still asked for when it is opened. The next section helps with that.
+  Only [a Hugging Face commit](#hugging-face) needs no question for each file.
 
 ## Reading many files, or large ones
 
@@ -225,6 +228,59 @@ To open a version yourself, add `old_versions: true` to `Access` and write its n
 - After turning this on or off, use another source name, or another local folder and lockfile. shunt remembers what it
   found under a name before.
 
+## Hugging Face
+
+`shunt.hf` reads models, datasets and Spaces. Public ones need no token:
+
+```blood
+// shunt.Folder { path: "/data", source: "glue", address: "hf://datasets/nyu-mll/glue/cola", listing: true }
+provide { shunt.Source.End, shunt.hf.Hf("glue", shunt.hf.Access {}), shunt.Remote(folders, log) } {
+    let files = std.sys.Fs.list("/data")?
+}
+```
+
+For a private repository, pass an access token:
+
+```blood
+// shunt.Folder { path: "/data", source: "private", address: "hf://datasets/my-name/reports", listing: true }
+let access = shunt.hf.Access { token: .Some(std.Redacted.new(std.sys.Env.var("HF_TOKEN") ?? "")) }
+provide { shunt.Source.End, shunt.hf.Hf("private", access), shunt.Remote(folders, log) } {
+    let line = first_line("/data/2026.csv")?
+}
+```
+
+| To read | Write this address |
+|---|---|
+| A model | `hf://owner/name` |
+| A dataset or a Space | `hf://datasets/owner/name` or `hf://spaces/owner/name` |
+| A folder in it | `hf://datasets/owner/name/folder` |
+| A branch or a tag | `hf://datasets/owner/name@v2/folder` |
+| A branch with a `/` in its name | `hf://owner/name@feature%2Fx`. Write `@refs/convert/parquet` and `@refs/pr/1` as they are. |
+| A commit | `hf://owner/name@` and all digits of the commit |
+
+- The owner is always needed: `hf://openai-community/gpt2`, not `hf://gpt2`. Storage buckets are not supported.
+- Without a commit, every open asks for the newest file. Files that are opened before and after a change can then come
+  from different commits.
+- Hugging Face limits the number of requests. A token raises the limit. A full commit in the address needs far fewer:
+  shunt asks once about a folder with up to 1,000 entries, or once about each file in a larger one that was not listed.
+- Make a token that can only read, at <https://huggingface.co/settings/tokens>. It is used only for the folders of its
+  own source. shunt does not look for a token, save it or show it in an error, and it never tries without one when a
+  token is refused.
+- The token goes only to `huggingface.co`, not to the servers that send the files. You do not need
+  `http.Client.Redirects` here. If you install it, do not set `strip_sensitive_cross_origin: false`: the token would go to
+  those servers too.
+- When Hugging Face refuses access, `log.last` gives its reason. This is never taken for a missing file, and neither is an
+  unknown repository or branch. Without a token, an unknown or private repository gives `Invalid username or password`.
+- Hugging Face ignores a wrong token for a public repository, so shunt cannot tell you about it there.
+- If you must accept terms first, everyone can list the names, but reading a file fails until your account has accepted
+  them.
+- Files that are downloaded whole are compared with the hash that Hugging Face publishes. Files in `.Pieces` are not.
+- A whole file needs as much memory as its size. For very large ones, use `.Pieces`.
+- A file that is replaced while you read it in pieces can still be read to its end, and `.Locked` gets the recorded
+  version back even without a local copy, as long as the repository's history has it.
+- Local copies are not encrypted, and reading them needs no token. After changing the account, use another source name or
+  another local folder.
+
 ## Access tokens, retries and redirects
 
 `shunt.https.HttpsWithToken` sends an access token with every request for the folders of its own source, and with no
@@ -239,7 +295,7 @@ provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } 
         provide {
             shunt.Source.End
             shunt.https.Https("web")
-            shunt.https.HttpsWithToken("models", std.Redacted.new(token))
+            shunt.https.HttpsWithToken("private", std.Redacted.new(token))
             shunt.Remote(folders, log)
         } {
             let line = first_line("/data/ghcnd-countries.txt")?
@@ -248,11 +304,13 @@ provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } 
 }
 ```
 
-- `Redirects` follows redirects, which some sites need, such as Hugging Face. They can lead outside the listed address.
-  The token does not go to another server.
-- `Retry` tries up to 3 times when a connection fails or the server is busy. It works for buckets too.
+- `Redirects` follows redirects, which some sites need, such as GitHub for the files of a release. They can lead outside
+  the listed address. The token does not go to another server.
+- `Retry` tries up to 3 times when a connection fails or the server is busy. It works for the other sources too.
 - A site that answers 401 refuses the token, and that is an error. Some sites answer 403 instead. With
   `forbidden_is_missing`, a wrong token then looks like a missing file.
+- Some sites, such as GitHub, answer "not found" for a private file when the token is wrong or not there. shunt then
+  reports a missing file.
 
 ## Working offline, and with the same data every time
 
@@ -279,8 +337,8 @@ shunt.Folder {
 - A folder that was looked for before `listing` was on is remembered as missing. Refresh it the same way.
 - To work offline, use `keep: .Folder`. Only what was read before is there.
 - The lockfile cannot bring old data back: if the file changed and there is no local copy, reading it fails. Only
-  [Google buckets that keep old versions](#old-versions) can. Give locked
-  data a local folder of its own, so that refreshing something else does not delete the only copy.
+  [Google buckets that keep old versions](#old-versions) and [Hugging Face](#hugging-face) can. Give locked data a local
+  folder of its own, so that refreshing something else does not delete the only copy.
 - The lockfile contains the addresses, so do not put a secret in one.
 - Downloads of whole files are checked by their SHA-256. Files in `.Pieces` rely on the version the source gives.
   Copies of whole files in the local folder are not checked again: if one may be damaged, delete the folder.
@@ -308,12 +366,13 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 - Without `listing: true`, listing a folder fails, and folders inside it are not recognized.
 - Paths with `..` are refused, every file has the same date, `lock` always succeeds, and memory mapping fetches
   the whole file.
-- Each file is checked separately, so files of one dataset can come from different releases.
+- Each file is checked separately, so files of one dataset can come from different releases. Only a full commit in a
+  Hugging Face address prevents that.
 - Websites and S3 rely on the server's strong `ETag`: a change the server does not report goes unnoticed. Compressed
   replies are refused.
-- Redirects are errors unless you install `http.Client.Redirects`.
-- Blood's TLS code is unaudited and supports only TLS 1.3. Website tokens, session tokens, gcloud logins and
-  Google tokens are sent over it. An S3 secret and the key in a key file are never sent.
+- Redirects are errors unless you install `http.Client.Redirects`. Only `shunt.hf` follows them by itself.
+- Blood's TLS code is unaudited and supports only TLS 1.3. Website tokens, session tokens, gcloud logins, Google tokens
+  and Hugging Face tokens are sent over it. An S3 secret and the key in a key file are never sent.
 - SQLite needs about 20 requests to open a database and 4 per query, so use a client that reuses connections,
   such as `http.Client.Live`. Reopen the database after it is replaced. WAL mode works unless there is a `-shm`
   file.
@@ -322,10 +381,11 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 
 ```
 blood pkg fetch                    # once, to download the packages
-blood test --skip-tag live --skip-tag minio --skip-tag google    # no internet needed
+blood test --skip-tag live --skip-tag minio --skip-tag google --skip-tag huggingface    # no internet needed
 blood test acceptance --tag live
 acceptance/minio.sh                # S3 with keys, needs Docker
 acceptance/google.sh MY-PROJECT    # Google with every login, needs gcloud and costs a few cents
+acceptance/hugging_face.sh         # a private Hugging Face dataset, needs uv and two tokens
 acceptance/outside.sh              # the last commit, as another project gets it
 ```
 

@@ -70,6 +70,46 @@ test "Google buckets that are open to everyone need no login" {
 
 @tag("live")
 @timeout(ms: 300_000)
+test "public Hugging Face repositories need no token" {
+    let gpt2 = "hf://openai-community/gpt2@607a30d783dfa663caf39e06633721c8d4cfcd7e"
+    for fetch in [shunt.Fetch.Whole, .Pieces] {
+        let log = shunt.Log.new()
+        defer Shared.release_mutex<shunt.Log>(move log)
+        let folders = shunt.Folders.new([
+            shunt.Folder { path: "/data", source: "hf", address: "hf://datasets/nyu-mll/glue", fetch, listing: true },
+            shunt.Folder { path: "/convert", source: "hf", address: "hf://datasets/nyu-mll/glue@refs/convert/parquet/ax", listing: true },
+            shunt.Folder { path: "/model", source: "hf", address: gpt2.clone(), fetch, listing: true },
+            shunt.Folder { path: "/space", source: "hf", address: "hf://spaces/gradio/hello_world", fetch },
+            shunt.Folder { path: "/unknown", source: "hf", address: "hf://datasets/no-such-owner-9/no-such-name", listing: true },
+            shunt.Folder { path: "/gated", source: "hf", address: "hf://meta-llama/Llama-2-7b", fetch, listing: true, forbidden_is_missing: true },
+            shunt.Folder { path: "/no-branch", source: "hf", address: "hf://datasets/nyu-mll/glue@no-such-branch", listing: true, forbidden_is_missing: true },
+            shunt.Folder { path: "/no-commit", source: "hf", address: "hf://datasets/nyu-mll/glue@1111111111111111111111111111111111111111", listing: true, forbidden_is_missing: true },
+        ])?
+        provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
+            provide { shunt.Source.End, shunt.hf.Hf("hf", shunt.hf.Access {}), shunt.Remote(folders, log) } {
+                // This file is stored apart from the repository. Hugging Face publishes its checksum.
+                assert std.sys.Fs.list("/data/wnli")?.contains(std.sys.DirEntry { name: "test-00000-of-00001.parquet", kind: .File })
+                assert std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/wnli/test-00000-of-00001.parquet")?)) == "766d3754c46a80f3275cb81a32ee6b7b49176fa8c1ef85ea92a4a3676510b902"
+                assert !std.sys.Fs.exists("/data/wnli/no-such-file")?
+                assert std.sys.Fs.list("/convert")? == [std.sys.DirEntry { name: "test", kind: .Dir }]
+                assert std.sys.Fs.list("/model")?.contains(std.sys.DirEntry { name: "onnx", kind: .Dir })
+                assert std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/model/config.json")?)) == "0daed7749b4f02b8f76240d5444551d7b08712dab4d0adb8239c56ba823bb7b4"
+                assert std.sys.Fs.stat("/model/model.safetensors")?.len == 548_105_171
+                assert !std.sys.Fs.exists("/model/no-such-file")?
+                assert std.sys.Fs.read_text("/space/README.md")?.contains("title: hello_world")
+                assert std.sys.Fs.list("/gated")?.contains(std.sys.DirEntry { name: "README.md", kind: .File })
+                for path in ["/gated/config.json", "/unknown/f", "/no-branch/README.md", "/no-commit/README.md"] {
+                    assert (try std.sys.Fs.read(path)).is_err()
+                    assert Shared.with_mutex(log) { mut l => "${l.last}" }.contains("Refused")
+                }
+                for path in ["/unknown", "/no-branch", "/no-commit"] { assert (try std.sys.Fs.list(path)).is_err() }
+            }
+        }
+    }
+}
+
+@tag("live")
+@timeout(ms: 300_000)
 test "a file of 10.8 MB is read whole, past the HTTP client's default size limit" {
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
         assert checksum("slpdb", "slp01a.dat", .Whole, .Memory)? == "80f04f98de84c6e342ffda59b597c70d956501f1a827cf2fea04d112c8cd7257"
