@@ -15,20 +15,21 @@ fn first_line(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, st
 List a remote folder and the local path it appears under, and the same function reads from the web:
 
 ```blood
-let log = shunt.Log.new()
-defer Shared.release_mutex<shunt.Log>(move log)
-let folders = shunt.Folders.new([
-    shunt.Folder { path: "/data", source: "web", address: "https://noaa-ghcn-pds.s3.amazonaws.com" },
-])?
 provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
-    provide { shunt.Source.End, shunt.https.Https("web"), shunt.Remote(folders, log) } {
+    provide {
+        shunt.Folders([
+            shunt.Folder { path: "/data", source: "web", address: "https://noaa-ghcn-pds.s3.amazonaws.com" },
+        ])
+        shunt.https.Source("web", shunt.https.Config {})
+        shunt.Remote
+    } {
         let line = first_line("/data/ghcnd-countries.txt")?
     }
 }
 ```
 
-[examples/read](examples/read/main.blood) is the complete program. When something fails, `log.last` says which
-operation, path and source, and why.
+[examples/read](examples/read/main.blood) is the complete program. For another kind of storage, only the source and the
+address change. When something fails, [ask shunt why](#when-something-fails).
 
 shunt is read-only. It is at an early stage, so its API can change at any time.
 
@@ -92,23 +93,40 @@ of them. With your own source, you need only `shunt` and no grants.
   deleted. You can delete the whole folder when no program uses it. If it cannot be written, reads fail.
 
 - shunt does not start when a source cannot do what an option asks for, such as `listing: true` for a website. The
-  `why` of the error `shunt.BadFolder` tells the reason. Blood shows only the error's name if the program does not catch it.
+  `why` of the error `shunt.Folder.Error` tells the reason. Blood shows only the error's name if the program does not catch it.
 - While the program runs, `shunt.Control.abilities("/data")?` tells what can be done in a folder.
 
 ## When something fails
 
-Code that reads files gets an ordinary file error. `log.last` has the reason. These reasons come from the source:
+Code that reads files gets an ordinary file error. shunt knows the reason:
+
+```blood
+let line = first_line("/data/ghcnd-countries.txt") catch {
+    std.sys.IoError { path, .. } => "failed: ${shunt.Control.why(path)}"
+    std.Malformed { .. } => "failed: not text"
+}
+```
+
+If a library does not pass the file error on, `shunt.Control.last_causes(5)` gives the last five causes, the newest
+first. Each one says which operation, path and source, and why.
+
+- Ask inside the `provide` block with `shunt.Remote`. The causes are gone when it ends.
+- A file that was looked for and is not there is among the causes, although nothing may be wrong.
+- `why` can give an older reason: shunt does not see every failure, such as a file that is not valid text.
+- shunt remembers the last 1,000 causes.
+
+These reasons come from the source:
 
 | Reason | What it means | What helps |
 |---|---|---|
 | `Missing` | The server says that there is no such file. The program sees "not found". | Check the name. |
 | `Forbidden` | The key is good, but may not read this file. | Ask for access. |
-| `Refused` | The server refuses the key, or does not know the bucket or repository. | Correct the settings. |
+| `Refused` | The server refuses the key, or does not know the bucket or repository. Or the key is empty, such as from an environment variable that is not set. | Correct the settings. |
 | `Changed` | The file was replaced or deleted after shunt saw it. | Open it again. With `.Kept`, `.Recording` or `.Locked`, [accept the new data](#working-offline-and-with-the-same-data-every-time) first. |
 | `Unreachable` | There was no answer. | Try again later. |
 | `Busy` | The server has too much to do, or a problem of its own. | Try again later, or [add retries](#access-tokens-retries-and-redirects). |
 | `BadReply` | The answer is damaged, incomplete or something else than a file. | Look at the text beside it. |
-| `BadAddress` | The folder's address has the wrong form. | Correct the address. |
+| `BadAddress` | The folder's address has the wrong form, or the source's `endpoint` or `region_name` is empty. | Correct the address or the setting. |
 | `CannotList` | A local folder could not hold a name in the listing. | Rename the file. |
 | `NoSource` | No installed source has the name that the folder gives. | Install the source, or correct the name. |
 
@@ -135,7 +153,7 @@ for entry in std.fs_ops.walk_dir("/data/csv/by_year")? {
   cannot be listed.
 - A missing file costs two requests instead of one, because it could be a folder.
 - A listing is complete or it fails. It also fails when a local folder could not hold a name, such as a file and a
-  folder with the same name. `log.last` says which one.
+  folder with the same name. [The cause](#when-something-fails) says which one.
 - Listings come in parts of 1,000 names, one after another, so 100,000 files take minutes. If the files change
   meanwhile, a listing can mix old and new. With `.Newest`, every listing asks again.
 - Listing does not make reading faster: each file is still asked for when it is opened. The next section helps with that.
@@ -153,8 +171,8 @@ for cause in failed { std.sys.Stdio.write_out("${cause.path}: ${cause.why}\n")? 
 ```
 
 - It fetches 32 files at once. `shunt.fetch_all(paths, 8)` fetches 8 at once. The most is 64.
-- It fetches everything it can and returns the files that failed. They do not show in `log.last`. To try again, call it
-  again: files that were fetched are not downloaded twice.
+- It fetches everything it can and returns the files that failed. To try again, call it again: files that
+  were fetched are not downloaded twice.
 - With `data: .Kept`, opening a fetched file sends no request. With `.Newest`, every open still asks whether the file
   changed.
 - Fetched files stay in memory unless you use `keep: .Folder`. With `.Recording`, all of them are added to the lockfile,
@@ -172,25 +190,31 @@ jumps around a file gets 64 KiB at a time.
 to everyone needs no keys:
 
 ```blood
-// shunt.Folder { path: "/data", source: "noaa", address: "s3://noaa-ghcn-pds", listing: true }
-provide { shunt.Source.End, shunt.s3.S3("noaa", shunt.s3.Service {}), shunt.Remote(folders, log) } {
+provide {
+    shunt.Folders([shunt.Folder { path: "/data", source: "noaa", address: "s3://noaa-ghcn-pds", listing: true }])
+    shunt.s3.Source("noaa", shunt.s3.Config {})
+    shunt.Remote
+} {
     let line = first_line("/data/ghcnd-countries.txt")?
 }
 ```
 
-For a private bucket, give the keys. For a service other than Amazon, also give its address:
+For a private bucket, give the keys. For a service other than Amazon, also give its endpoint:
 
 ```blood
-// shunt.Folder { path: "/data", source: "private", address: "s3://my-bucket/reports", listing: true }
-let scaleway = shunt.s3.Service {
-    address: "https://s3.fr-par.scw.cloud"
-    s3_region: "fr-par"
+let scaleway = shunt.s3.Config {
+    endpoint: .Some("https://s3.fr-par.scw.cloud")
+    region_name: "fr-par"
     keys: .Some(shunt.s3.Keys {
         id: std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
         secret: std.Redacted.new(std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? "")
     })
 }
-provide { shunt.Source.End, shunt.s3.S3("private", scaleway), shunt.Remote(folders, log) } {
+provide {
+    shunt.Folders([shunt.Folder { path: "/data", source: "private", address: "s3://my-bucket/reports", listing: true }])
+    shunt.s3.Source("private", scaleway)
+    shunt.Remote
+} {
     let line = first_line("/data/2026.csv")?
 }
 ```
@@ -198,14 +222,14 @@ provide { shunt.Source.End, shunt.s3.S3("private", scaleway), shunt.Remote(folde
 - The keys are used only for the folders of their own source. For two accounts, add two sources with different names.
 - shunt does not look for keys, save them or show them in an error. For temporary keys, also set `session_token`. shunt
   does not renew them.
-- When the service refuses a key, `log.last` gives its reason, such as `SignatureDoesNotMatch`. This is never taken for
+- When the service refuses a key, the cause has its reason, such as `SignatureDoesNotMatch`. This is never taken for
   a missing file. An unknown bucket is refused as well, because that can mean that the region is wrong.
 - If the bucket may not be listed, a missing file is "forbidden". Use `forbidden_is_missing` then.
 - Local copies are not encrypted, and reading them needs no key. After changing the account or the service, use another
   source name or another local folder. Otherwise the files that were saved before are used.
-- S3 needs no redirects. If other folders do, install `shunt.Source.End` and `shunt.s3.S3` in an outer `provide`, and
-  `http.Client.Redirects` with the rest inside it. Otherwise a redirected request loses its signature, so the file looks
-  "forbidden", and the session token goes to the other server.
+- S3 needs no redirects. If other folders do, install `shunt.Folders`, with all folders, and `shunt.s3.Source` in an
+  outer `provide`, and `http.Client.Redirects` with the rest inside it. Otherwise a redirected request loses its
+  signature, so the file looks "forbidden", and the session token goes to the other server.
 - For a service on your own computer, use this client instead of `http.Client.Live`:
   `http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })`.
 
@@ -214,8 +238,11 @@ provide { shunt.Source.End, shunt.s3.S3("private", scaleway), shunt.Remote(folde
 `shunt.gcs` reads buckets on Google Cloud Storage. A bucket that is open to everyone needs no login:
 
 ```blood
-// shunt.Folder { path: "/data", source: "landsat", address: "gs://gcp-public-data-landsat/LC08", listing: true }
-provide { shunt.Source.End, shunt.gcs.Gcs("landsat", shunt.gcs.Access {}), shunt.Remote(folders, log) } {
+provide {
+    shunt.Folders([shunt.Folder { path: "/data", source: "landsat", address: "gs://gcp-public-data-landsat/LC08", listing: true }])
+    shunt.gcs.Source("landsat", shunt.gcs.Config {})
+    shunt.Remote
+} {
     let there = std.sys.Fs.list("/data/01")?
 }
 ```
@@ -223,10 +250,13 @@ provide { shunt.Source.End, shunt.gcs.Gcs("landsat", shunt.gcs.Access {}), shunt
 For a private bucket, pass a login:
 
 ```blood
-// shunt.Folder { path: "/data", source: "private", address: "gs://my-bucket/reports", listing: true }
 let key = std.sys.Fs.read_text("key.json")?
-let access = shunt.gcs.Access { login: .Some(.File(std.Redacted.new(key))) }
-provide { shunt.Source.End, shunt.gcs.Gcs("private", access), shunt.Remote(folders, log) } {
+let config = shunt.gcs.Config { login: .Some(.File(std.Redacted.new(key))) }
+provide {
+    shunt.Folders([shunt.Folder { path: "/data", source: "private", address: "gs://my-bucket/reports", listing: true }])
+    shunt.gcs.Source("private", config)
+    shunt.Remote
+} {
     let line = first_line("/data/2026.csv")?
 }
 ```
@@ -240,12 +270,12 @@ provide { shunt.Source.End, shunt.gcs.Gcs("private", access), shunt.Remote(folde
 
 - The login is used only for the folders of its own source. shunt does not look for a login, save it or show it in an
   error, and it never tries without one when a login is refused. Except for `.Token`, it gets new tokens by itself.
-- When Google refuses access, `log.last` gives its message. This is never taken for a missing file, and neither is an
+- When Google refuses access, the cause has its message. This is never taken for a missing file, and neither is an
   unknown bucket or a closed billing account.
 - If the login may not list the bucket, a missing file is "forbidden". Use `forbidden_is_missing` then.
 - With a key file, shunt asks for a token that can only read. The token of a gcloud login can do everything you can.
 - A new key file can take a minute or more to work. Until then, Google may answer `Invalid JWT Signature`.
-- If the reader pays for a bucket, add the project to bill to `Access`, such as `bill_to: "my-project"`.
+- If the reader pays for a bucket, add the project to bill to `Config`, such as `bill_to: .Some("my-project")`.
 - Files that are downloaded whole are compared with Google's checksum. Files that Google stores compressed are refused.
 - Local copies are not encrypted, and reading them needs no login. After changing the account, use another source name or
   another local folder.
@@ -259,7 +289,7 @@ provide { shunt.Source.End, shunt.gcs.Gcs("private", access), shunt.Remote(folde
 If a bucket keeps old versions, a file that is replaced while you read it in pieces can still be read to its end, and
 `.Locked` gets the recorded version back even without a local copy.
 
-To open a version yourself, add `old_versions: true` to `Access` and write its number after the name:
+To open a version yourself, add `versions_in_names: true` to `Config` and write its number after the name:
 `/data/2026.csv#1642651542972116`. `gcloud storage ls --all-versions` shows the numbers.
 
 - A file whose own name ends in `#` and digits cannot be read then, and listing its folder fails.
@@ -272,8 +302,11 @@ To open a version yourself, add `old_versions: true` to `Access` and write its n
 `shunt.hf` reads models, datasets and Spaces. Public ones need no token:
 
 ```blood
-// shunt.Folder { path: "/data", source: "glue", address: "hf://datasets/nyu-mll/glue/cola", listing: true }
-provide { shunt.Source.End, shunt.hf.Hf("glue", shunt.hf.Access {}), shunt.Remote(folders, log) } {
+provide {
+    shunt.Folders([shunt.Folder { path: "/data", source: "glue", address: "hf://datasets/nyu-mll/glue/cola", listing: true }])
+    shunt.hf.Source("glue", shunt.hf.Config {})
+    shunt.Remote
+} {
     let files = std.sys.Fs.list("/data")?
 }
 ```
@@ -281,9 +314,12 @@ provide { shunt.Source.End, shunt.hf.Hf("glue", shunt.hf.Access {}), shunt.Remot
 For a private repository, pass an access token:
 
 ```blood
-// shunt.Folder { path: "/data", source: "private", address: "hf://datasets/my-name/reports", listing: true }
-let access = shunt.hf.Access { token: .Some(std.Redacted.new(std.sys.Env.var("HF_TOKEN") ?? "")) }
-provide { shunt.Source.End, shunt.hf.Hf("private", access), shunt.Remote(folders, log) } {
+let config = shunt.hf.Config { token: .Some(std.Redacted.new(std.sys.Env.var("HF_TOKEN") ?? "")) }
+provide {
+    shunt.Folders([shunt.Folder { path: "/data", source: "private", address: "hf://datasets/my-name/reports", listing: true }])
+    shunt.hf.Source("private", config)
+    shunt.Remote
+} {
     let line = first_line("/data/2026.csv")?
 }
 ```
@@ -308,7 +344,7 @@ provide { shunt.Source.End, shunt.hf.Hf("private", access), shunt.Remote(folders
 - The token goes only to `huggingface.co`, not to the servers that send the files. You do not need
   `http.Client.Redirects` here. If you install it, do not set `strip_sensitive_cross_origin: false`: the token would go to
   those servers too.
-- When Hugging Face refuses access, `log.last` gives its reason. This is never taken for a missing file, and neither is an
+- When Hugging Face refuses access, the cause has its reason. This is never taken for a missing file, and neither is an
   unknown repository or branch. Without a token, an unknown or private repository gives `Invalid username or password`.
 - Hugging Face ignores a wrong token for a public repository, so shunt cannot tell you about it there.
 - If you must accept terms first, everyone can list the names, but reading a file fails until your account has accepted
@@ -322,7 +358,7 @@ provide { shunt.Source.End, shunt.hf.Hf("private", access), shunt.Remote(folders
 
 ## Access tokens, retries and redirects
 
-`shunt.https.HttpsWithToken` sends an access token with every request for the folders of its own source, and with no
+A website can have an access `token`. It is sent with every request for the folders of its own source, and with no
 others. Retries and redirects come from Blood's `http` package. Put them between the HTTP client and the sources:
 
 ```blood
@@ -332,10 +368,13 @@ provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } 
         http.Client.Retry(http.RetryConfig.backoff(http.BackoffOptions {}))
     } {
         provide {
-            shunt.Source.End
-            shunt.https.Https("web")
-            shunt.https.HttpsWithToken("private", std.Redacted.new(token))
-            shunt.Remote(folders, log)
+            shunt.Folders([
+                shunt.Folder { path: "/data", source: "web", address: "https://noaa-ghcn-pds.s3.amazonaws.com" },
+                shunt.Folder { path: "/private", source: "private", address: "https://example.com/files" },
+            ])
+            shunt.https.Source("web", shunt.https.Config {})
+            shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new(token)) })
+            shunt.Remote
         } {
             let line = first_line("/data/ghcnd-countries.txt")?
         }
@@ -397,7 +436,10 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
   file, and never answer `Missing` for them.
 - If the source works over HTTP, use the functions in [shunt/https/requests.blood](shunt/https/requests.blood). They send
   the requests and check that a reply holds exactly the bytes that were asked for. All packages here use them.
-- If the source itself uses `std.sys.Fs`, install it in a `provide` outside the one with `shunt.Remote`.
+- If the source itself uses `std.sys.Fs`, install it in a `provide` outside the one with `shunt.Remote`, and
+  `shunt.Folders` with it. `shunt.Folders` ends the chain of sources, so a second one inside would hide the sources
+  outside.
+- To use a source without `shunt.Remote`, such as in a test, install `shunt.Folders([])` with it.
 - Name a package `shunt_sftp`, not `shunt.sftp`: Blood reserves `shunt.` for this project.
 
 ## Limits

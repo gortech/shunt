@@ -174,7 +174,7 @@ priv fn signed_claim(file: LoginFile, now: i64) -> str fails { shunt.Source.Erro
     "$text.${std.enc.base64_str(signature, .UrlNoPad)}"
 }
 
-/// A message of Google for `log.last`, without anything from the login.
+/// A message of Google for the cause of a failure, without anything from the login.
 priv fn shown(message: str, login: Option<Login>, token: str) -> str {
     let hidden: Vec<str> = [token.clone()]
     if login is .Some(.File(contents)) {
