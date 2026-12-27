@@ -4,7 +4,7 @@ priv fn stored_in(dir: str, fetch: Folder.Fetch = .Whole) -> Folder {
     Folder { fetch, keep: .Folder(dir.clone()), ..data() }
 }
 
-priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, str> needs { std.sys.Fs } {
+priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, str> needs { std.sys.Clock, std.sys.Fs } {
     provide { Folders([folder.clone()]), Source.Scripted(server), Remote } {
         match try std.sys.Fs.read("/data/f") {
             .Ok(bytes) => .Ok(std.text.from_utf8(bytes) catch { _ => return .Err("not text") }),
@@ -15,7 +15,7 @@ priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, 
 
 /// With `changed`, the source no longer has the bytes that an earlier run may have kept. Pieces of a
 /// kept file that were lost can then not be fetched any more, and reading them fails.
-priv fn saves_whole(data: Folder.Data, fetch: Folder.Fetch, changed: bool = false) -> bool needs { std.sys.Fs } {
+priv fn saves_whole(data: Folder.Data, fetch: Folder.Fetch, changed: bool = false) -> bool needs { std.sys.Clock, std.sys.Fs } {
     let text = pattern(3_000)
     let server = serving("f", text)
     defer Shared.release_mutex<Server>(move server)
@@ -26,7 +26,7 @@ priv fn saves_whole(data: Folder.Data, fetch: Folder.Fetch, changed: bool = fals
     got == .Ok(text.clone()) || (changed && (got == .Ok(newer.clone()) || lost))
 }
 
-priv layer Saving(data: Folder.Data, fetch: Folder.Fetch): std.sim.CutSweepTarget needs { std.sys.Fs } {
+priv layer Saving(data: Folder.Data, fetch: Folder.Fetch): std.sim.CutSweepTarget needs { std.sys.Clock, std.sys.Fs } {
     fn setup() fails { std.sys.IoError } {}
     fn run() fails { std.sys.IoError } {
         if !saves_whole(data, fetch) { fail std.sys.io(.TimedOut, "/kept") }
@@ -37,13 +37,13 @@ priv layer Saving(data: Folder.Data, fetch: Folder.Fetch): std.sim.CutSweepTarge
 test "a power loss while saving never leaves an entry that reads wrong" {
     for data in [Folder.Data.Newest, .Kept] {
         for fetch in [Folder.Fetch.Whole, .Pieces] {
-            let sweep = provide { std.sim.SimDisk, std.sys.SimFs, Saving(data, fetch) } { std.sim.sim_fs_cut_sweep()? }
+            let sweep = provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Saving(data, fetch) } { std.sim.sim_fs_cut_sweep()? }
             assert sweep.baseline()
             assert sweep.passed()
             assert sweep.edges() >= if fetch is .Whole { 4 } else { 1 }
             // The sweep tries few ways for a crash to scatter the parts of a file, so try more of them.
             for seed in 0..200 {
-                provide { std.sim.SimDisk, std.sys.SimFs } {
+                provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } {
                     assert saves_whole(data, fetch)
                     std.sim.Disk.crash(seed)
                     assert saves_whole(data, fetch, true)
@@ -58,7 +58,7 @@ test "a later run reads kept files without fetching" {
         let text = pattern(100_000)
         let server = serving("f", text)
         defer Shared.release_mutex<Server>(move server)
-        provide { std.sys.MemFs } {
+        provide { std.sys.Clock.Fixed, std.sys.MemFs } {
             assert read_once(stored_in("/a/b/kept", fetch), server) == .Ok(text.clone())
             let before = fetches(server).len()
             assert before > 0
@@ -71,7 +71,7 @@ test "a later run reads kept files without fetching" {
 test "a new version is fetched and the old entry stays" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(stored_in("/kept"), server) == .Ok("one")
         change(server, "f", "two!", "v2")
         assert read_once(stored_in("/kept"), server) == .Ok("two!")
@@ -85,7 +85,7 @@ test "a new version is fetched and the old entry stays" {
 test "entries of different addresses and sources are separate" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(stored_in("/kept"), server) == .Ok("one")
         change(server, "f", "two", "v1")
         assert read_once(Folder { address: "x://z", ..stored_in("/kept") }, server) == .Ok("two")
@@ -98,7 +98,7 @@ test "a file without a version is never written to the folder" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
     change(server, "f", "one", "")
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(stored_in("/kept"), server) == .Ok("one")
         change(server, "f", "two", "")
         assert read_once(stored_in("/kept"), server) == .Ok("two")
@@ -109,7 +109,7 @@ test "a file without a version is never written to the folder" {
 test "a damaged entry is fetched again" {
     let server = serving("f", "the whole file")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(stored_in("/kept"), server) == .Ok("the whole file")
         let path = "/kept/${std.sys.Fs.list("/kept")?[0].name}"
         let good = std.sys.Fs.read(path)?
@@ -128,7 +128,7 @@ test "damaged pieces are fetched again, all in one request" {
     let text = pattern(200_000)
     let server = serving("f", text)
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text.clone())
         // Nothing left, one wrong byte, and a wrong byte in a piece that also lost its end.
         for (wrong, lost) in [(false, 0u64), (true, 0u64), (true, CHECKSUM)] {
@@ -157,7 +157,7 @@ test "saving pieces does not wait for the disk, and saving a whole file does" {
         defer Shared.release_mutex<Server>(move server)
         let count = Shared.new_mutex<u64>(0)
         defer Shared.release_mutex<u64>(move count)
-        provide { std.sys.MemFs, Flushes(count) } { assert read_once(stored_in("/kept", fetch), server) is .Ok(_) }
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, Flushes(count) } { assert read_once(stored_in("/kept", fetch), server) is .Ok(_) }
         assert (Shared.with_mutex(count) { mut n => n } > 0) == (fetch is .Whole)
     }
 }
@@ -165,7 +165,7 @@ test "saving pieces does not wait for the disk, and saving a whole file does" {
 test "a folder that cannot be written fails the read by name, and kept files still read" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sim.SimDisk, std.sys.SimFs } {
+    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } {
         assert read_once(stored_in("/kept"), server) == .Ok("one")
         change(server, "f", "two", "v2")
         std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 })
@@ -173,13 +173,13 @@ test "a folder that cannot be written fails the read by name, and kept files sti
         change(server, "f", "one", "v1")
         assert read_once(stored_in("/kept"), server) == .Ok("one")
     }
-    provide { std.sys.MemFs } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         std.sys.Fs.write("/kept", [1])?
         assert read_once(stored_in("/kept"), server) is .Err(text) && text.contains("/kept") && !text.contains("not found")
     }
 }
 
-priv layer Source.Meanwhile(folder: Folder, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, Source } {
+priv layer Source.Meanwhile(folder: Folder, server: Shared<Mutex<Server>>): Source needs { std.sys.Clock, std.sys.Fs, Source } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
     fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
         if read_once(folder, server) != .Ok("same") { fail .BadReply("the second program failed") }
@@ -192,7 +192,7 @@ test "two programs that save the same file at the same time both succeed" {
     let server = serving("f", "same")
     defer Shared.release_mutex<Server>(move server)
     let folder = stored_in("/kept")
-    provide { std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server) } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server) } {
         provide { Source.Meanwhile(folder, server) } {
             provide { Remote } { assert std.sys.Fs.read_text("/data/f")? == "same" }
         }
@@ -230,7 +230,7 @@ test "the bytes of a file without a version are dropped when it is read or close
     let state = new_state()
     defer Shared.release_mutex<State>(move state)
     let folders = checked_folders([data()])?
-    provide { std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
         let fd = open_file(folders, log, state, "open", "/data/f", .Read)?
         assert Shared.with_mutex(state) { mut s => s.kept.len() } == 1
         close_file(log, state, fd)?
@@ -248,7 +248,7 @@ priv layer NoNewFolder: std.sys.Fs needs { std.sys.Fs } {
 test "a keep folder that is gone is not reported as a missing file" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, NoNewFolder } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, NoNewFolder } {
         assert read_once(stored_in("/kept"), server) is .Err(text) && text.contains("/kept")
     }
 }
@@ -257,7 +257,7 @@ test "files can be kept in a folder next to the program" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
     let dir = "shunt-kept-test"
-    provide { std.sys.SystemFs } {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs } {
         defer std.sys.Fs.remove_tree(dir) catch { _ => () }
         assert read_once(stored_in(dir), server) == .Ok("one")
         assert read_once(stored_in(dir), server) == .Ok("one")

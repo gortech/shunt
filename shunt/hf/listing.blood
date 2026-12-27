@@ -66,7 +66,7 @@ priv fn entries_of(items: Vec<Item>) -> Vec<shunt.Source.Entry> {
 /// answers for most folders everything that is asked later.
 ///
 /// No lock is held while Hugging Face answers, so tasks that start together may ask the same.
-priv fn look_up(token: str, held: std.sync.Mutex<Seen>, place: Place) -> Named needs { http.Client, std.sys.Clock } fails { shunt.Source.Error } {
+priv fn look_up(token: str, held: std.sync.Mutex<Seen>, place: Place) -> Named needs { http.Client } fails { shunt.Source.Error } {
     if recall(held, place) is .Some(named) { return named }
     let folder = folder_of(place)
     let folder_key = key_of(folder)

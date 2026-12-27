@@ -250,7 +250,7 @@ test "a client error says whether the server was reached and keeps the client's 
     assert slow.err() is .Some(.Unreachable(_))
 
     let cut = try fetch(.BodyErr { status: 200, kind: .BodyRead { detail: "cut here" } }, .None, .None)
-    assert cut.err() is .Some(.BadReply(text)) && text.contains("cut here")
+    assert cut.err() is .Some(.Unreachable(text)) && text.contains("cut here")
     let huge = try fetch(.Ok { status: 206, body: Vec.filled<u8>(70_000, 'x') }, .None, middle())
     assert huge.err() is .Some(.BadReply(text)) && text.contains("over 65536")
 

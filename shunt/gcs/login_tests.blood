@@ -122,12 +122,69 @@ test "a token is shared, and renewed shortly before its end" {
         // While renewing fails, the old token still works until its end.
         http.ClientStubCtrl.set_default_reply(.Some(reply(503, [], "")))
         std.sys.Clock.TestControl.advance(std.time.seconds(3599))
-        assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 3
+        for _ in 0..2 { assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 3 }
+        // Without it, the next question signs in again: the problem can be over.
         std.sys.Clock.TestControl.advance(std.time.seconds(1))
-        assert (try token(user, held)) is .Err(.Busy(_)) && http.ClientStubCtrl.request_count() == 3
+        assert (try token(user, held)) is .Err(.Busy(_)) && http.ClientStubCtrl.request_count() == 4
         http.ClientStubCtrl.set_default_reply(.Some(new_token("t3")))
-        std.sys.Clock.TestControl.advance(std.time.seconds(9))
         assert token(user, held)? == "t3"
+    }
+}
+
+test "a login that is refused is not sent again for 10 seconds" {
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(400, [], "")) }), std.sys.Clock.Test, ScriptedLogin(500, "", "") } {
+        let held = nobody_signed_in()
+        defer forget(move held)
+        let user = login(user_file())
+        assert (try token(user, held)) is .Err(.Refused(_))
+        http.ClientStubCtrl.set_default_reply(.Some(new_token("t1")))
+        std.sys.Clock.TestControl.advance(std.time.seconds(9))
+        assert (try token(user, held)) is .Err(.Refused(_)) && http.ClientStubCtrl.request_count() == 1
+        std.sys.Clock.TestControl.advance(std.time.seconds(1))
+        assert token(user, held)? == "t1"
+    }
+}
+
+/// Google's sign-in service cannot be reached, and it takes a moment to notice.
+priv layer LostLogin(asked: Shared<Mutex<u64>>): LoginConnection needs { std.sys.Clock } {
+    fn ask(_request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
+        Shared.with_mutex(asked) { mut n => n += 1 }
+        std.sys.Clock.sleep(std.time.millis(200))
+        fail .Unreachable("gone")
+    }
+}
+
+test "files that wait for the same sign-in share its failure" {
+    let asked = Shared.new_mutex<u64>(0)
+    defer Shared.release_mutex<u64>(move asked)
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, LostLogin(asked) } {
+        let held = nobody_signed_in()
+        defer forget(move held)
+        let user = login(user_file())
+        let failed = std.tasks.for_n_bounded(8, 8) { _ => (try token(user, held)).is_err() }
+        assert !failed.contains(false)
+        // How many wait together depends on the computer.
+        assert Shared.with_mutex(asked) { mut n => n } < 8
+    }
+}
+
+/// The sign-in service is busy the first time.
+priv layer BusyOnce: LoginConnection needs { http.Client, http.ClientStubCtrl } {
+    fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
+        let got = shunt.https.send(request.clone(), false)?
+        serve(details(5, "7"), whole("hello", "7"), "7")
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN }, new_token("t1")))
+        got
+    }
+}
+
+test "a file is read although the sign-in service is busy for a moment" {
+    for (tries, want) in [(2u32, "hello"), (1, "Input/output error")] {
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(503, [], "")) }), BusyOnce, shunt.Folders([shunt.Folder { retries: shunt.Folder.Retries { tries }, ..data() }]), SignedIn(login(user_file())), shunt.Remote } {
+            let got = std.sys.Fs.read_text("/data/f") catch { std.sys.IoError { kind, .. } => kind.message().clone(), std.Malformed { .. } => "" }
+            assert got == want
+            assert (shunt.Control.why("/data/f") is .None) == (want == "hello")
+        }
     }
 }
 
@@ -137,9 +194,7 @@ test "many files at once sign in once" {
             let held = nobody_signed_in()
             defer forget(move held)
             let user = login(user_file())
-            let files: Vec<u64> = []
-            for i in 0u64..64 { files.push(i) }
-            let got = std.tasks.par_map_dynamic(files, 64) { _ => (try token(user, held)) == .Ok("t1") }
+            let got = std.tasks.for_n_bounded(64, 64) { _ => (try token(user, held)) == .Ok("t1") }
             assert got.len() == 64
             for one in got { assert one == good }
             assert http.ClientStubCtrl.request_count() == 1
@@ -151,7 +206,7 @@ test "many files at once sign in once" {
 priv layer SlowMachine: LoginConnection needs { std.sys.Clock.TestControl } {
     fn ask(_request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
         std.sys.Clock.TestControl.advance(std.time.seconds(11))
-        fail .Unreachable("after ${std.sys.Clock.TestControl.reading()}")
+        fail .Refused("after ${std.sys.Clock.TestControl.reading()}")
     }
 }
 

@@ -35,6 +35,8 @@ priv struct Held {
     ends: i64 = 0
     failure: Option<shunt.Source.Error> = .None
     failed: i64 = 0
+    /// The same moment, on the clock that never jumps.
+    failed_at: u64 = 0
 }
 
 priv fn nobody_signed_in() -> std.sync.Mutex<Held> { std.sync.Mutex.new<Held>(Held {}) }
@@ -46,10 +48,14 @@ priv fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_0
 /// A token that is still good. While one task signs in, the others wait for its result.
 priv fn token(login: Login, held: std.sync.Mutex<Held>) -> str needs { std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
     if login is .Token(given) { return given.expose().to_owned() }
+    let arrived = std.sys.Clock.now()
     held.with { mut h =>
         let now = seconds()
         if now < h.ends - RENEW_BEFORE { return h.token.clone() }
-        let recent: Option<shunt.Source.Error> = if now < h.failed + REMEMBER_FAILURE { h.failure.clone() } else { .None }
+        // A short problem can be over already, so only those who waited for this sign-in share its failure.
+        // The old token bridges it as long as it works.
+        let shared = if h.failure is .Some(.Busy(_) | .Unreachable(_)) && now >= h.ends { arrived < h.failed_at } else { now < h.failed + REMEMBER_FAILURE }
+        let recent: Option<shunt.Source.Error> = if shared { h.failure.clone() } else { .None }
         let why = recent ?? match try sign_in(login, now) {
             .Ok(got) => {
                 h = Held { token: got.access_token.clone(), ends: now + got.expires_in.to_i64() }
@@ -59,6 +65,7 @@ priv fn token(login: Login, held: std.sync.Mutex<Held>) -> str needs { std.sys.C
                 h.failure = .Some(new.clone())
                 // Signing in can take longer than the failure is remembered.
                 h.failed = seconds()
+                h.failed_at = std.sys.Clock.now()
                 new.clone()
             },
         }
@@ -199,9 +206,7 @@ priv shareable service LoginConnection {
 priv layer LiveLogin: LoginConnection needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
         let is_machine = request.url == MACHINE
-        // Asking for a token twice does no harm.
-        let again = http.RetryConfig.backoff(http.BackoffOptions { retry_non_idempotent: true })
-        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: is_machine, allow_private_ips: is_machine }), http.Client.Retry(again) } {
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: is_machine, allow_private_ips: is_machine }) } {
             shunt.https.send(request.clone(), false)?
         }
     }

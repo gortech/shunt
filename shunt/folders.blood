@@ -31,6 +31,15 @@ pub enum Folder.Data {
     Locked(str)
 }
 
+/// How often a source is asked when it is busy or cannot be reached.
+@derive(Copy, Eq)
+pub struct Folder.Retries {
+    /// How often it is asked in all, 1 to 10. With 1, it is not asked again.
+    pub tries: u32 = 3
+    /// The wait before the second try. Each wait is twice as long as the one before.
+    pub first_wait_ms: u32 = 500
+}
+
 /// A remote folder and the local path it appears under.
 pub struct Folder {
     /// The absolute local path the files appear under.
@@ -46,6 +55,7 @@ pub struct Folder {
     /// List this folder and recognize the folders inside it. The source must be able to list, and
     /// a missing file then costs two requests.
     pub listing: bool = false
+    pub retries: Folder.Retries = Folder.Retries {}
 }
 
 priv struct CheckedFolders {
@@ -98,6 +108,7 @@ priv fn checked_folders(list: Vec<Folder>) -> CheckedFolders fails { Folder.Erro
         if folder.source.is_empty() { fail bad(folder, "no source name") }
         if folder.address.is_empty() { fail bad(folder, "no address") }
         if lockfile_of(folder) == .Some("") { fail bad(folder, "no lockfile path") }
+        if folder.retries.tries < 1 || folder.retries.tries > 10 { fail bad(folder, "`retries.tries` must be 1 to 10") }
         for other in checked {
             if clean == other.path || clean.starts_with("${other.path}/") || other.path.starts_with("$clean/") {
                 fail bad(folder, "overlaps ${shown(other.path)}")

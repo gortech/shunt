@@ -244,7 +244,7 @@ priv fn bring(server: Shared<Mutex<Server>>, now: Situation, later: bool) -> boo
 test "a website, with a token or without, follows the rules for every source" {
     let server = Shared.new_mutex<Server>(Server { kind: "web" })
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
         provide { Scripted(server), shunt.Folders([]), Lister, shunt.https.Source("web", shunt.https.Config {}), shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new("t")) }) } {
             for source in ["web", "private"] {
                 assert broken_rules(source, "https://h.test", "s3://b") { now, later => bring(server, now, later) } == "not produced: listings\nnot produced: Situation.OldVersionKept"

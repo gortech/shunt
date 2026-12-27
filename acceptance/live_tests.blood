@@ -1,6 +1,6 @@
 namespace acceptance
 
-priv fn checksum(database: str, name: str, fetch: shunt.Folder.Fetch, keep: shunt.Folder.Keep) -> str needs { std.sys.Fs, http.Client } fails { std.sys.IoError, shunt.Folder.Error } {
+priv fn checksum(database: str, name: str, fetch: shunt.Folder.Fetch, keep: shunt.Folder.Keep) -> str needs { std.sys.Clock, std.sys.Fs, http.Client } fails { std.sys.IoError, shunt.Folder.Error } {
     let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "https://physionet-open.s3.amazonaws.com/$database/1.0.0", fetch, keep: keep.clone() }]
     provide { std.sys.MemFs, shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
         std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/$name")?))

@@ -165,9 +165,11 @@ priv fn failure(error: http.ClientError) -> shunt.Source.Error {
     match error {
         .Request { kind, .. } => match kind {
             .InvalidUrl(_) | .Insecure => .BadAddress(text),
-            .Connect(_) | .Dns { .. } | .Tls { .. } | .Timeout(_) | .Transport(_) | .PrivateAddress { .. } | .Cancelled => .Unreachable(text),
+            .Connect(_) | .Dns { .. } | .Tls { .. } | .Timeout(_) | .Transport(_) | .BodyRead(_) | .PrivateAddress { .. } | .Cancelled => .Unreachable(text),
             _ => .BadReply(text),
         },
+        // Most clients say this when the connection breaks in the middle of a reply.
+        .Response { kind: .Malformed { .. }, .. } => .Unreachable(text),
         .Response { .. } => .BadReply(text),
     }
 }
