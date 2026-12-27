@@ -5,7 +5,7 @@ fn first_line(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, st
     std.sys.Fs.read_text(path)?.split("\n")[0].clone()
 }
 
-fn main() fails { std.sys.IoError, shunt.BadFolder } {
+fn main() fails { std.sys.IoError, shunt.Folder.Error } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([

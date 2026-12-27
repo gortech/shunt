@@ -3,29 +3,29 @@ namespace acceptance
 /// Files in a folder of the disk below, for folders whose source is `name`. It has no more access
 /// to the library than any other package has.
 pub layer Disk(name: str): shunt.Source needs { std.sys.Fs, shunt.Source } {
-    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+    fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
-        let (stat, _) = read_part("${file.address}/${file.name}", shunt.Range { from: 0, len: 0 }) catch { e => fail disk_failure(e) }
+        let (stat, _) = read_part("${file.address}/${file.name}", shunt.Source.Range { from: 0, len: 0 }) catch { e => fail disk_failure(e) }
         if stat.kind is .Dir { fail .Missing }
-        shunt.Described { size: stat.len, version: .Some(version_of(stat)) }
+        shunt.Source.Described { size: stat.len, version: .Some(version_of(stat)) }
     }
-    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
-        let (stat, bytes) = read_part("${file.address}/${file.name}", range ?? shunt.Range { from: 0, len: known.size }) catch { e => fail disk_failure(e) }
-        shunt.Fetched { bytes, version: .Some(version_of(stat)) }
+        let (stat, bytes) = read_part("${file.address}/${file.name}", range ?? shunt.Source.Range { from: 0, len: known.size }) catch { e => fail disk_failure(e) }
+        shunt.Source.Fetched { bytes, version: .Some(version_of(stat)) }
     }
-    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+    fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         let entries = std.sys.Fs.list("${folder.address}/${folder.name}") catch { e => fail disk_failure(e) }
-        entries.map { entry => shunt.Entry { name: entry.name.clone(), is_folder: entry.kind is .Dir } }
+        entries.map { entry => shunt.Source.Entry { name: entry.name.clone(), is_folder: entry.kind is .Dir } }
     }
-    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
         if source != name { return shunt.Source.abilities(source)? }
         shunt.Abilities { listing: true, versions: .Always, old_versions: .Never, checksums: false }
     }
 }
 
-priv fn disk_failure(e: std.sys.IoError) -> shunt.Failure {
+priv fn disk_failure(e: std.sys.IoError) -> shunt.Source.Error {
     if e.kind is .NotFound | .NotDir { .Missing } else { .Unreachable(e.kind.message()) }
 }
 
@@ -35,7 +35,7 @@ priv fn version_of(stat: std.sys.Stat) -> str {
 
 /// The bytes of `part`, and what the open file was right after they were read, so a change during
 /// the read shows in the version.
-priv fn read_part(path: str, part: shunt.Range) -> (std.sys.Stat, Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn read_part(path: str, part: shunt.Source.Range) -> (std.sys.Stat, Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     let into = std.bytes.Bytes.new()

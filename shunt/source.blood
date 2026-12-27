@@ -6,7 +6,7 @@ namespace shunt
 /// `name` is a literal name. It never contains a `..` segment and never starts or ends with `/`. It
 /// is empty for the listed folder itself, which only `list` is asked about.
 /// A source must not let characters such as `#`, `?` or `%` in it mean anything else.
-pub struct Place {
+pub struct Source.Place {
     pub source: str
     pub address: str
     pub name: str
@@ -15,37 +15,37 @@ pub struct Place {
 /// What a source knows about a file.
 ///
 /// `version` must change whenever the file's bytes change. A source that cannot promise that
-/// answers `.None`: the file is then never read in pieces, and [[Data.Newest]] fetches it again at
+/// answers `.None`: the file is then never read in pieces, and [[Folder.Data.Newest]] fetches it again at
 /// every open.
 @derive(Eq)
-pub struct Described {
+pub struct Source.Described {
     pub size: u64
     pub version: Option<str>
 }
 
 @derive(Copy, Eq)
-pub struct Range {
+pub struct Source.Range {
     pub from: u64
     pub len: u64
 }
 
 /// Bytes, and the version they came from. Take the version from the reply that carried the
 /// bytes; repeating the version that was asked for hides a change.
-pub struct Fetched {
+pub struct Source.Fetched {
     pub bytes: Vec<u8>
     pub version: Option<str>
 }
 
 /// Something that is directly in a folder.
 @derive(Eq, Show)
-pub struct Entry {
+pub struct Source.Entry {
     /// Its name in that folder, without any `/`.
     pub name: str
     pub is_folder: bool
 }
 
 @derive(Copy, Eq, Show)
-pub enum Often {
+pub enum Abilities.Often {
     Always
     /// The server or its settings decide.
     Depends
@@ -58,16 +58,16 @@ pub struct Abilities {
     /// It can list folders.
     pub listing: bool
     /// It gives a version for a file.
-    pub versions: Often
+    pub versions: Abilities.Often
     /// It can still give the bytes of a version after the file was replaced.
-    pub old_versions: Often
+    pub old_versions: Abilities.Often
     /// It compares whole files with a checksum that the service publishes.
     pub checksums: bool
 }
 
 /// Why a source could not answer.
 @derive(Eq, Show)
-pub enum Failure {
+pub enum Source.Error {
     /// The source says the file does not exist. Never use it for anything else.
     Missing
     /// The key is good, but may not read this file or list this folder.
@@ -99,27 +99,27 @@ pub enum Failure {
 /// to the `Source` below it. The chain ends in [[Source.End]].
 pub shareable service Source {
     /// The size and version of a file. A name that only a folder has is `Missing`.
-    fn describe(file: Place) -> Described fails { Failure };
+    fn describe(file: Source.Place) -> Source.Described fails { Source.Error };
 
     /// The bytes of `range`, or of the whole file without one, at the version in `known`.
-    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure };
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error };
 
     /// Everything directly in a folder, in any order, or `Missing` when there is no such folder.
     /// With `enough`, that many entries will do: shunt then only wants to know whether the folder
     /// is there. A source without listings answers `CannotList`.
-    fn list(folder: Place, enough: Option<u64>) -> Vec<Entry> fails { Failure };
+    fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error };
 
     /// What the source with this name can do. It asks no server and needs no key.
-    fn abilities(source: str) -> Abilities fails { Failure };
+    fn abilities(source: str) -> Abilities fails { Source.Error };
 }
 
 /// The end of every chain of sources: it has no files.
 pub layer Source.End: Source {
-    fn describe(_file: Place) -> Described fails { Failure } { fail .NoSource }
+    fn describe(_file: Source.Place) -> Source.Described fails { Source.Error } { fail .NoSource }
 
-    fn fetch(_file: Place, _known: Described, _range: Option<Range>) -> Fetched fails { Failure } { fail .NoSource }
+    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { fail .NoSource }
 
-    fn list(_folder: Place, _enough: Option<u64>) -> Vec<Entry> fails { Failure } { fail .NoSource }
+    fn list(_folder: Source.Place, _enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { fail .NoSource }
 
-    fn abilities(_source: str) -> Abilities fails { Failure } { fail .NoSource }
+    fn abilities(_source: str) -> Abilities fails { Source.Error } { fail .NoSource }
 }

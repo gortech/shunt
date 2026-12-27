@@ -20,7 +20,7 @@ priv fn account() -> shunt.gcs.Access needs { std.sys.Env, std.sys.Fs } fails { 
     if google("KEY").is_empty() { from_token(google("TOKEN")) } else { from_file("KEY")? }
 }
 
-priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse needs { std.sys.Env, http.Client } fails { http.ClientError, shunt.Failure } {
+priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse needs { std.sys.Env, http.Client } fails { http.ClientError, shunt.Source.Error } {
     let url = shunt.https.file_url("https://storage.googleapis.com/${google("FILES")}", name)?
     provide { http.Client.Bearer(token.clone()) } { http.Client.put(url, .Bytes { data: data.clone() })? }
 }
@@ -28,8 +28,8 @@ priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse need
 priv fn ask_google(folder: shunt.Folder, access: shunt.gcs.Access) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return not_started(why) }
-    provide { shunt.Source.End, shunt.gcs.Gcs("google", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.BadFolder { why, .. } => not_started(why) }
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.Folder.Error { why, .. } => return not_started(why) }
+    provide { shunt.Source.End, shunt.gcs.Gcs("google", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
 
 @tag("google")
@@ -49,7 +49,7 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
             if !entry.is_dir { assert upload("in${entry.path[dir.len()..]}", std.sys.Fs.read(entry.path)?, google("OWNER"))?.status == 200 }
         }
         let access = account()?
-        for fetch in [shunt.Fetch.Whole, .Pieces] {
+        for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
             let lockfile = tmp.join("${fetch == .Whole}.lock")?
             let newest = shunt.Folder { path: "/data", source: "google", address: "gs://${google("FILES")}/in", fetch, listing: true }
             let recording = shunt.Folder { keep: .Folder(tmp.join("kept ${fetch == .Whole}")?), data: .Recording(lockfile.clone()), ..newest.clone() }
@@ -65,7 +65,7 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
 }
 
 /// The text of the file at `path`, or why it cannot be read.
-priv fn read_google(path: str, access: shunt.gcs.Access, data: shunt.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+priv fn read_google(path: str, access: shunt.gcs.Access, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([
@@ -73,16 +73,16 @@ priv fn read_google(path: str, access: shunt.gcs.Access, data: shunt.Data) -> st
         shunt.Folder { path: "/closed", source: "google", address: "gs://${google("CLOSED")}" },
         shunt.Folder { path: "/none", source: "google", address: "gs://${google("CLOSED")}-none", forbidden_is_missing: true },
         shunt.Folder { path: "/lenient", source: "google", address: "gs://${google("FILES")}", forbidden_is_missing: true },
-    ]) catch { shunt.BadFolder { why, .. } => return why }
+    ]) catch { shunt.Folder.Error { why, .. } => return why }
     provide { shunt.Source.End, shunt.gcs.Gcs("google", access), shunt.Remote(folders, log) } {
         std.sys.Fs.read_text(path) catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
-    } catch { shunt.BadFolder { why, .. } => why }
+    } catch { shunt.Folder.Error { why, .. } => why }
 }
 
 /// The kind of failure in `got`, or all of it, so that a failed test shows what Google said.
 priv fn outcome(got: str) -> str {
     for kind in ["Missing", "Forbidden", "Refused"] {
-        if got.contains("Failure.$kind") { return kind.clone() }
+        if got.contains("Error.$kind") { return kind.clone() }
     }
     got.clone()
 }

@@ -6,35 +6,35 @@ pub layer Gcs(name: str, access: Access): shunt.Source needs { shunt.Source, htt
     let held: std.sync.Mutex<Held> = nobody_signed_in()
     defer forget(move held)
 
-    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+    fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
         let place = gcs_place(file)?
         let token = token_for(access, held)?
         provide { WithToken(token) } { gcs_describe(access, token, place)? }
     }
 
-    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         let place = gcs_place(file)?
         let token = token_for(access, held)?
         provide { WithToken(token) } { gcs_fetch(access, token, place, known, range)? }
     }
 
-    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+    fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         let place = gcs_place(folder)?
         let token = token_for(access, held)?
         provide { WithToken(token) } { gcs_list(access, token, place, enough)? }
     }
 
-    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
         if source != name { return shunt.Source.abilities(source)? }
         shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }
     }
 }
 
 /// Without a login, the token is empty and is not sent.
-priv fn token_for(access: Access, held: std.sync.Mutex<Held>) -> str needs { http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } fails { shunt.Failure } {
+priv fn token_for(access: Access, held: std.sync.Mutex<Held>) -> str needs { http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } fails { shunt.Source.Error } {
     let .Some(login) = access.login else { return "" }
     let got = provide { LiveMachine } { token(login, held)? }
     if got.is_empty() { fail .Refused("the access token is empty") }
@@ -57,7 +57,7 @@ priv struct Place {
     name: str
 }
 
-priv fn gcs_place(place: shunt.Place) -> Place fails { shunt.Failure } {
+priv fn gcs_place(place: shunt.Source.Place) -> Place fails { shunt.Source.Error } {
     let address: view str = place.address
     let path = std.text.strip_prefix(address, "gs://") catch { _ => fail .BadAddress("not a gs:// address: $address") }
     let folder = std.text.strip_suffix(path, "/") ?? path.clone()
@@ -93,7 +93,7 @@ priv fn versioned(access: Access, name: str) -> (str, Option<str>) {
 }
 
 /// Google's answer to a question about a bucket.
-priv fn ask(access: Access, token: str, url: str) -> str needs { http.Client } fails { shunt.Failure } {
+priv fn ask(access: Access, token: str, url: str) -> str needs { http.Client } fails { shunt.Source.Error } {
     let reply = shunt.https.send(http.ClientRequest.get(url))?
     google_refusal(reply, access, token)?
     shunt.https.check(reply, 200)?
@@ -108,7 +108,7 @@ priv struct Details {
     encoding: str = "identity"
 }
 
-priv fn gcs_describe(access: Access, token: str, place: Place) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
+priv fn gcs_describe(access: Access, token: str, place: Place) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
     let (name, version) = versioned(access, place.name)
     let question = "o/${encoded(name)}?fields=size,generation,contentEncoding"
     if version is .Some(asked) {
@@ -120,23 +120,23 @@ priv fn gcs_describe(access: Access, token: str, place: Place) -> shunt.Describe
     let details = std.json.decode<Details>(text) catch { _ => fail .BadReply("no size and version") }
     not_compressed(details.encoding)?
     let size = std.num.parse_u64(details.size) catch { _ => fail .BadReply("no stated size") }
-    shunt.Described { size, version: .Some(details.generation.clone()) }
+    shunt.Source.Described { size, version: .Some(details.generation.clone()) }
 }
 
 /// The bytes would not be the file's own, and their number would not be its size.
-priv fn not_compressed(encoding: str) fails { shunt.Failure } {
+priv fn not_compressed(encoding: str) fails { shunt.Source.Error } {
     if encoding != "identity" { fail .BadReply("Google stores this file compressed, as $encoding") }
 }
 
-priv fn gcs_fetch(access: Access, token: str, place: Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched needs { http.Client } fails { shunt.Failure } {
+priv fn gcs_fetch(access: Access, token: str, place: Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client } fails { shunt.Source.Error } {
     let (name, _) = versioned(access, place.name)
     let url = storage_url(access, place.bucket, "o/${encoded(name)}?alt=media&generation=${encoded(known.version ?? "")}")
     // The version is in the address. Google's numbers are no ETags, so `known` goes on without one.
-    let unversioned = shunt.Described { size: known.size, version: .None }
+    let unversioned = shunt.Source.Described { size: known.size, version: .None }
     let reply = shunt.https.ask_for_file(url, unversioned, range)?
     google_refusal(reply, access, token) catch {
         // The file was there with this version.
-        why => fail if why is .Missing { shunt.Failure.Changed } else { why.clone() }
+        why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
     }
     not_compressed(reply.headers.get("x-goog-stored-content-encoding") ?? "identity")?
     let version = reply.headers.get("x-goog-generation")
@@ -144,7 +144,7 @@ priv fn gcs_fetch(access: Access, token: str, place: Place, known: shunt.Describ
     let bytes = shunt.https.fetched(move reply, unversioned, range)?.bytes
     // Google sends the checksum of the whole file, so parts cannot be compared with it.
     if range is .None && !has_checksum(sums, bytes) { fail .BadReply("the bytes do not have the checksum that Google gives") }
-    shunt.Fetched { bytes, version }
+    shunt.Source.Fetched { bytes, version }
 }
 
 /// `sums` look like `crc32c=n03x6A==,md5=...`.
@@ -168,7 +168,7 @@ priv struct GoogleMessage {
 /// Fails when Google is busy or refuses a request. Only two of its answers are about the file. The others are
 /// about the login, the bucket or a bill, and must not look like a missing or forbidden file.
 /// Google words them the same everywhere, but gives a reason beside the text only in some replies.
-priv fn google_refusal(reply: http.ClientResponse, access: Access, token: str) fails { shunt.Failure } {
+priv fn google_refusal(reply: http.ClientResponse, access: Access, token: str) fails { shunt.Source.Error } {
     let busy = http.is_retryable_status(reply.status)
     if !busy && !(reply.status is 400 | 401 | 403 | 404) { return }
     let text = std.text.from_utf8_lossy(reply.body)

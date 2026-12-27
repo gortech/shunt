@@ -7,7 +7,7 @@ namespace shunt
 /// Returns the files that failed, in the order of `paths`: none means that every file was fetched.
 /// A failure does not stop the others, and it does not show in the [[Log]].
 pub fn fetch_all(paths: [str], at_once: u64 = 32) -> Vec<Cause> needs { Control, std.tasks.Tasks } requires at_once > 0 {
-    let answers = std.tasks.for_n_bounded(paths.len(), at_once) { i => Control.fetch_one(paths[i]) }
+    let answers = std.tasks.for_n_bounded(paths.len(), at_once) { i => Control.fetch(paths[i]) }
     let failed: Vec<Cause> = []
     for answer in answers { if answer is .Some(cause) { failed.push(cause.clone()) } }
     failed

@@ -1,6 +1,6 @@
 namespace shunt
 
-priv fn kept_first(fetch: Fetch) -> Folder {
+priv fn kept_first(fetch: Folder.Fetch) -> Folder {
     Folder { fetch, data: .Kept, ..data() }
 }
 
@@ -9,7 +9,7 @@ priv fn remove(server: Shared<Mutex<Server>>, name: str) {
 }
 
 test "a file that was read stays as it was, without asking again" {
-    for fetch in [Fetch.Whole, .Pieces] {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
         let server = serving("f", "old")
         defer Shared.release_mutex<Server>(move server)
         let log = Log.new()
@@ -82,7 +82,7 @@ test "a source that cannot be reached is asked again" {
 }
 
 test "asking for a file's size does not fix its version" {
-    for fetch in [Fetch.Whole, .Pieces] {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
         let server = serving("f", "one")
         defer Shared.release_mutex<Server>(move server)
         let log = Log.new()
@@ -141,7 +141,7 @@ test "the rest of a file that is no longer there has changed, and the kept part 
 }
 
 test "an empty file is remembered" {
-    for fetch in [Fetch.Whole, .Pieces] {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
         let server = serving("f", "")
         defer Shared.release_mutex<Server>(move server)
         let log = Log.new()
@@ -180,14 +180,14 @@ test "of two versions open at once, the one read first answers for the path" {
     }
 }
 
-priv fn kept_in(dir: str, fetch: Fetch) -> Folder {
+priv fn kept_in(dir: str, fetch: Folder.Fetch) -> Folder {
     Folder { keep: .Folder(dir.clone()), ..kept_first(fetch) }
 }
 
 priv fn offline(folder: Folder) -> str needs { std.sys.Fs } {
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([folder.clone()]) catch { BadFolder { why, .. } => return why }
+    let folders = Folders.new([folder.clone()]) catch { Folder.Error { why, .. } => return why }
     provide { Source.End, Remote(folders, log) } {
         let size = try std.sys.Fs.stat("/data/f")
         let text = try std.sys.Fs.read("/data/f")
@@ -196,13 +196,13 @@ priv fn offline(folder: Folder) -> str needs { std.sys.Fs } {
             (.Err(a), .Err(b)) if a.kind is .NotFound && b.kind is .NotFound => "not found",
             _ => "${last(log)}",
         }
-    } catch { BadFolder { why, .. } => why }
+    } catch { Folder.Error { why, .. } => why }
 }
 
 /// Just after the first download, the file changes and another thread reads it.
 priv layer Source.Behind(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, Source } {
-    fn describe(file: Place) -> Described fails { Failure } { Source.describe(file)? }
-    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } {
+    fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
         let fetched = Source.fetch(file, known, range)?
         change(server, "f", "newer", "v2")
         let _ = read_file(folders, log, state, "read", "/data/f") catch { _ => fail .BadReply("the other thread failed") }
@@ -256,7 +256,7 @@ test "of two programs that read a file first, the one that saves its note decide
 }
 
 test "a later run needs no source" {
-    for fetch in [Fetch.Whole, .Pieces] {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
         for version in ["v1", ""] {
             if version.is_empty() && fetch is .Pieces { continue }
             let text = pattern(100_000)
@@ -371,8 +371,8 @@ test "folders that keep their files apart have separate notes" {
 }
 
 /// The file changes in `how` after shunt asked about it, and its bytes then fail with `why`.
-priv layer Source.Between(server: Shared<Mutex<Server>>, how: str, why: Failure): Source needs { Source } {
-    fn fetch(_file: Place, _known: Described, _range: Option<Range>) -> Fetched fails { Failure } {
+priv layer Source.Between(server: Shared<Mutex<Server>>, how: str, why: Source.Error): Source needs { Source } {
+    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
         match how {
             "gone" => Shared.with_mutex(server) { mut s => { let _ = s.files.remove("f") } },
             "other version" => change(server, "f", "older", "v2"),
@@ -385,10 +385,10 @@ priv layer Source.Between(server: Shared<Mutex<Server>>, how: str, why: Failure)
     ..
 }
 
-priv fn read_twice(folder: Folder, server: Shared<Mutex<Server>>, how: str, failure: Failure) -> [str; 2] needs { std.sys.Fs } {
+priv fn read_twice(folder: Folder, server: Shared<Mutex<Server>>, how: str, failure: Source.Error) -> [str; 2] needs { std.sys.Fs } {
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([folder.clone()]) catch { BadFolder { why, .. } => return [why, ""] }
+    let folders = Folders.new([folder.clone()]) catch { Folder.Error { why, .. } => return [why, ""] }
     provide { Source.End, Source.Scripted(server), Source.Between(server, how, failure), Remote(folders, log) } {
         let got = ["", ""]
         for i in 0..2 {
@@ -399,17 +399,17 @@ priv fn read_twice(folder: Folder, server: Shared<Mutex<Server>>, how: str, fail
             }
         }
         got
-    } catch { BadFolder { why, .. } => [why, ""] }
+    } catch { Folder.Error { why, .. } => [why, ""] }
 }
 
 test "a file that goes away after shunt asked about it has changed" {
-    for fetch in [Fetch.Whole, .Pieces] {
-        for which in [Data.Newest, .Kept, .Recording("/data.lock"), .Locked("/data.lock")] {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
+        for which in [Folder.Data.Newest, .Kept, .Recording("/data.lock"), .Locked("/data.lock")] {
             for (why, forbidden_is_missing, want) in [
-                (Failure.Missing, false, "Changed"),
+                (Source.Error.Missing, false, "Changed"),
                 (.Missing, true, "Changed"),
                 (.Forbidden, true, "Changed"),
-                (.Forbidden, false, "Permission denied: Failure.Forbidden"),
+                (.Forbidden, false, "Permission denied: Error.Forbidden"),
             ] {
                 for version in ["v1", ""] {
                     // Without a version, only whole files can be read.
@@ -434,7 +434,7 @@ test "a file that goes away after shunt asked about it has changed" {
 
 test "after a bad reply, shunt asks once whether the file has changed" {
     for (how, old_versions, want, questions) in [
-        ("nothing", Often.Never, "BadReply", 2u64),
+        ("nothing", Abilities.Often.Never, "BadReply", 2u64),
         ("gone", .Never, "Changed", 2),
         ("other version", .Never, "Changed", 2),
         ("other size", .Never, "Changed", 2),

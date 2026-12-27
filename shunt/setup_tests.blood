@@ -1,13 +1,13 @@
 namespace shunt
 
 layer Source.Fixed(name: str, text: str): Source needs { Source } {
-    fn describe(file: Place) -> Described fails { Failure } {
+    fn describe(file: Source.Place) -> Source.Described fails { Source.Error } {
         if file.source != name { return Source.describe(file)? }
-        Described { size: text.len(), version: .Some("1") }
+        Source.Described { size: text.len(), version: .Some("1") }
     }
-    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } {
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
         if file.source != name { return Source.fetch(file, known, range)? }
-        Fetched { bytes: std.bytes.of_str(text), version: .Some("1") }
+        Source.Fetched { bytes: std.bytes.of_str(text), version: .Some("1") }
     }
     ..
 }
@@ -38,14 +38,14 @@ test "a folder whose source is not installed fails, and the program can read why
         assert kind_of(try std.sys.Fs.read("/a/f")) is .Some(kind) && !(kind is .NotFound)
     }
     let .Some(cause) = last(log) else { fail std.NotFound {} }
-    assert cause.why == Why.Source(.NoSource)
+    assert cause.why == Cause.Why.Source(.NoSource)
     assert cause.path == "/a/f"
     assert cause.source == "nobody"
 }
 
-priv fn can(change: Abilities) -> Result<Abilities, Failure> { .Ok(change) }
+priv fn can(change: Abilities) -> Result<Abilities, Source.Error> { .Ok(change) }
 
-priv fn refused_start(folder: Folder, abilities: Result<Abilities, Failure>) -> Option<BadFolder> needs { std.sys.Fs } fails { BadFolder } {
+priv fn refused_start(folder: Folder, abilities: Result<Abilities, Source.Error>) -> Option<Folder.Error> needs { std.sys.Fs } fails { Folder.Error } {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
     Shared.with_mutex(server) { mut s => s.abilities = abilities.clone() }
@@ -103,7 +103,7 @@ test "a program can ask what can be done in a folder, by any path in it" {
             assert Control.abilities("/all/a")? == most
             assert Control.abilities("/parts")? == Abilities { listing: false, checksums: false, ..most }
             for path in ["/datax", "data/a", "/data/../data", "/", ""] {
-                assert (try Control.abilities(path)) == .Err(BadFolder { path: path.clone(), why: "no listed folder has this path" })
+                assert (try Control.abilities(path)) == .Err(Folder.Error { path: path.clone(), why: "no listed folder has this path" })
             }
             assert requests(server) == 0
         }

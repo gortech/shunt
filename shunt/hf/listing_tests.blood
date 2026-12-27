@@ -15,9 +15,9 @@ priv fn numbered(from: u64, to: u64) -> Vec<str> {
     out
 }
 
-priv fn file(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_folder: false } }
+priv fn file(name: str) -> shunt.Source.Entry { shunt.Source.Entry { name: name.clone(), is_folder: false } }
 
-priv fn folder(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_folder: true } }
+priv fn folder(name: str) -> shunt.Source.Entry { shunt.Source.Entry { name: name.clone(), is_folder: true } }
 
 const FIXED: str = "hf://datasets/o/n@$OLD"
 

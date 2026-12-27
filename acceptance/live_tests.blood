@@ -1,6 +1,6 @@
 namespace acceptance
 
-priv fn checksum(database: str, name: str, fetch: shunt.Fetch, keep: shunt.Keep) -> str needs { std.sys.Fs, http.Client } fails { std.sys.IoError, shunt.BadFolder } {
+priv fn checksum(database: str, name: str, fetch: shunt.Folder.Fetch, keep: shunt.Folder.Keep) -> str needs { std.sys.Fs, http.Client } fails { std.sys.IoError, shunt.Folder.Error } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: "web", address: "https://physionet-open.s3.amazonaws.com/$database/1.0.0", fetch, keep: keep.clone() }])?
@@ -13,8 +13,8 @@ priv fn checksum(database: str, name: str, fetch: shunt.Fetch, keep: shunt.Keep)
 @timeout(ms: 300_000)
 test "a recording and its header match their published checksums in every combination" {
     provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
-        for fetch in [shunt.Fetch.Whole, .Pieces] {
-            for keep in [shunt.Keep.Memory, .Folder("/kept")] {
+        for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+            for keep in [shunt.Folder.Keep.Memory, .Folder("/kept")] {
                 assert checksum("mitdb", "100.dat", fetch, keep)? == "b2ea3c250e56e48f4b7b90697832b8ecd1afa1e0bb31f2dcfea4ed6e1075a639"
                 assert checksum("mitdb", "100.hea", fetch, keep)? == "60ebc904c7bf3e04d142638d3fd5c903e8dc9f10f1ea3264e07926aa089ee75e"
             }
@@ -46,7 +46,7 @@ test "buckets that are open to everyone need no keys" {
 @timeout(ms: 300_000)
 test "Google buckets that are open to everyone need no login" {
     let scene = "LC08_L1GT_001003_20130323_20170505_01_T2"
-    for fetch in [shunt.Fetch.Whole, .Pieces] {
+    for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
         let log = shunt.Log.new()
         defer Shared.release_mutex<shunt.Log>(move log)
         let folders = shunt.Folders.new([
@@ -72,7 +72,7 @@ test "Google buckets that are open to everyone need no login" {
 @timeout(ms: 300_000)
 test "public Hugging Face repositories need no token" {
     let gpt2 = "hf://openai-community/gpt2@607a30d783dfa663caf39e06633721c8d4cfcd7e"
-    for fetch in [shunt.Fetch.Whole, .Pieces] {
+    for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
         let log = shunt.Log.new()
         defer Shared.release_mutex<shunt.Log>(move log)
         let folders = shunt.Folders.new([

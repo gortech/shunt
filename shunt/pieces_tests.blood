@@ -53,7 +53,7 @@ test "one read asks once for every stretch that is missing" {
     let server = serving("f", text)
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs } {
-        for keep in [Keep.Memory, .Folder("/kept")] {
+        for keep in [Folder.Keep.Memory, .Folder("/kept")] {
             Shared.with_mutex(server) { mut s => s.fetches = [] }
             let log = Log.new()
             defer Shared.release_mutex<Log>(move log)
@@ -322,7 +322,7 @@ test "a file changed while open fails, and a new open reads the new one" {
 }
 
 test "reading in pieces needs a version" {
-    for data in [Data.Newest, .Kept] {
+    for data in [Folder.Data.Newest, .Kept] {
         let server = serving("f", "abc")
         defer Shared.release_mutex<Server>(move server)
         change(server, "f", "abc", "")

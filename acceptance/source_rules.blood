@@ -43,22 +43,22 @@ pub fn broken_rules(source: str, address: str, bad_address: str, put: (Situation
     let lines: Vec<str> = []
     let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), listing: can.listing }
 
-    let place = shunt.Place { source: "lister", address: "any://", name: "" }
+    let place = shunt.Source.Place { source: "lister", address: "any://", name: "" }
     if (try shunt.Source.list(place, .None)) != .Ok(listed()) { lines.push("the listing of another source does not get through") }
     if (try shunt.Source.abilities("lister")).is_err() { lines.push("the abilities of another source do not get through") }
 
     let _ = put(.Fine, false)
-    let known = try shunt.Source.describe(shunt.Place { source: source.clone(), address: address.clone(), name: "f" })
+    let known = try shunt.Source.describe(shunt.Source.Place { source: source.clone(), address: address.clone(), name: "f" })
     if known is .Ok(file) && ((file.version is .None && can.versions is .Always) || (file.version is .Some(_) && can.versions is .Never)) { lines.push("versions: ${can.versions} is not true") }
     if put(.OldVersionKept, true) == (can.old_versions is .Never) { lines.push("old versions: ${can.old_versions} is not true") }
-    if !can.listing && !((try shunt.Source.list(shunt.Place { source: source.clone(), address: address.clone(), name: "" }, .None)) is .Err(.CannotList(_))) { lines.push("a source without listings does not say so") }
+    if !can.listing && !((try shunt.Source.list(shunt.Source.Place { source: source.clone(), address: address.clone(), name: "" }, .None)) is .Err(.CannotList(_))) { lines.push("a source without listings does not say so") }
 
     let wrong = tried(shunt.Folder { address: bad_address.clone(), listing: false, ..folder.clone() }, "read", .Fine, false, put).0
     if wrong != "BadAddress" { lines.push("a bad address gives $wrong") }
 
     let not_produced: Set<str> = Set.new()
-    for fetch in [shunt.Fetch.Whole, .Pieces] {
-        for which in [shunt.Data.Newest, .Kept, .Recording("/data.lock"), .Locked("/data.lock")] {
+    for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+        for which in [shunt.Folder.Data.Newest, .Kept, .Recording("/data.lock"), .Locked("/data.lock")] {
             for forbidden_is_missing in [false, true] {
                 let locked = which is .Locked(_)
                 let used = shunt.Folder { fetch, data: which.clone(), forbidden_is_missing, ..folder.clone() }
@@ -133,7 +133,7 @@ priv fn tried(folder: shunt.Folder, op: str, now: Situation, later: bool, put: (
             let _ = put(.Fine, false)
             (got, seen_by_program("read", log))
         }
-    } catch { shunt.BadFolder { why, .. } => (why, "") }
+    } catch { shunt.Folder.Error { why, .. } => (why, "") }
 }
 
 priv fn seen_by_program(op: str, log: Shared<Mutex<shunt.Log>>) -> str needs { std.sys.Fs } {
@@ -159,7 +159,7 @@ priv fn seen_by_program(op: str, log: Shared<Mutex<shunt.Log>>) -> str needs { s
 }
 
 /// A new kind of failure does not build here, so that these rules are not forgotten.
-priv fn name_of(failure: shunt.Failure) -> str {
+priv fn name_of(failure: shunt.Source.Error) -> str {
     match failure {
         .Missing => "Missing",
         .Forbidden => "Forbidden",
@@ -175,19 +175,19 @@ priv fn name_of(failure: shunt.Failure) -> str {
     }
 }
 
-priv fn data_name(which: shunt.Data) -> str {
+priv fn data_name(which: shunt.Folder.Data) -> str {
     match which { .Newest => "newest", .Kept => "kept", .Recording(_) => "recording", .Locked(_) => "locked" }
 }
 
-priv fn listed() -> Vec<shunt.Entry> { [shunt.Entry { name: "x", is_folder: false }] }
+priv fn listed() -> Vec<shunt.Source.Entry> { [shunt.Source.Entry { name: "x", is_folder: false }] }
 
 /// A second source, called `lister`, that has one folder with a file.
 pub layer Lister: shunt.Source needs { shunt.Source } {
-    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+    fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != "lister" { return shunt.Source.list(folder, enough)? }
         listed()
     }
-    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
         if source != "lister" { return shunt.Source.abilities(source)? }
         shunt.Abilities { listing: true, versions: .Never, old_versions: .Never, checksums: false }
     }

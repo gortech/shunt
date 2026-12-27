@@ -1,13 +1,13 @@
 namespace shunt.https
 
 layer Other(text: str): shunt.Source needs { shunt.Source } {
-    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+    fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != "other" { return shunt.Source.describe(file)? }
-        shunt.Described { size: text.len(), version: .None }
+        shunt.Source.Described { size: text.len(), version: .None }
     }
-    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != "other" { return shunt.Source.fetch(file, known, range)? }
-        shunt.Fetched { bytes: std.bytes.of_str(text), version: .None }
+        shunt.Source.Fetched { bytes: std.bytes.of_str(text), version: .None }
     }
     ..
 }

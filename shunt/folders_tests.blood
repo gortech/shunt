@@ -1,7 +1,7 @@
 namespace shunt
 
 test "a lockfile needs a path" {
-    for data in [Data.Recording(""), .Locked("")] {
+    for data in [Folder.Data.Recording(""), .Locked("")] {
         assert refusal([Folder { data: data.clone(), ..at("/data") }]) == "/data: no lockfile path"
     }
 }
@@ -11,7 +11,7 @@ priv fn at(path: str) -> Folder {
 }
 
 priv fn refusal(move list: Vec<Folder>) -> str {
-    try { let _ = Folders.new(move list)?; "" } catch { BadFolder { path, why } => "$path: $why" }
+    try { let _ = Folders.new(move list)?; "" } catch { Folder.Error { path, why } => "$path: $why" }
 }
 
 priv fn named(path: str) -> str {

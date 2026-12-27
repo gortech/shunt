@@ -7,12 +7,12 @@ namespace shunt
 ///
 /// Every operation is written out. Forwarding the rest with `..` would send any operation that
 /// is forgotten here, or added to Blood later, to the real disk.
-pub layer Remote(folders: Folders, log: Shared<Mutex<Log>>): std.sys.Fs, Control needs { std.sys.Fs, Source } fails { BadFolder } {
+pub layer Remote(folders: Folders, log: Shared<Mutex<Log>>): std.sys.Fs, Control needs { std.sys.Fs, Source } fails { Folder.Error } {
     let _checked: () = check_abilities(folders)?
     let state: Shared<Mutex<State>> = new_state()
 
-    fn fetch_one(path: str) -> Option<Cause> { fetch_path(folders, state, path) }
-    fn abilities(path: str) -> Abilities fails { BadFolder } { abilities_at(folders, path)? }
+    fn fetch(path: str) -> Option<Cause> { fetch_path(folders, state, path) }
+    fn abilities(path: str) -> Abilities fails { Folder.Error } { abilities_at(folders, path)? }
 
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { read_file(folders, log, state, "read", path)? }
     fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, "read_into", path, mut into)? }
@@ -82,15 +82,15 @@ priv fn text(log: Shared<Mutex<Log>>, op: str, path: std.path.OsPath) -> str fai
 
 priv struct Found {
     folder: u64
-    file: Place
-    known: Described
+    file: Source.Place
+    known: Source.Described
     sha256: Option<str> = .None
     noted: bool = false
 }
 
 priv enum Looked {
     File(Found)
-    Folder(Place)
+    Folder(Source.Place)
 }
 
 /// A name that is both a file and a folder at the source counts as the file.
@@ -98,11 +98,11 @@ priv fn look(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<Stat
     let (i, name, inner) = match find(folders, path) {
         .File { folder, name } => (folder, name.clone(), false),
         .Inner { folder, name } if folders.list[folder].listing => (folder, name.clone(), true),
-        .Root(folder) => return .Folder(Place { source: folders.list[folder].source.clone(), address: folders.list[folder].address.clone(), name: "" }),
+        .Root(folder) => return .Folder(Source.Place { source: folders.list[folder].source.clone(), address: folders.list[folder].address.clone(), name: "" }),
         _ => fail refuse_path(folders, log, op, path, .NotSupported, std.os.ENOTDIR),
     }
     let folder: view Folder = folders.list[i]
-    let file = Place { source: folder.source.clone(), address: folder.address.clone(), name }
+    let file = Source.Place { source: folder.source.clone(), address: folder.address.clone(), name }
     let found = match note_of(folder, log, state, op, path, file)? {
         .Some(.Missing) => fail source_failed(log, op, path, folder, .Missing),
         .Some(.File { known, sha256 }) => Found { folder: i, file, known, sha256, noted: true },
@@ -165,14 +165,14 @@ priv fn read_opened(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mut
 }
 
 /// A source gives no date, so every file has the same one.
-priv fn stat_of(file: Place, known: Described) -> std.sys.Stat {
+priv fn stat_of(file: Source.Place, known: Source.Described) -> std.sys.Stat {
     std.sys.Stat { kind: .File, len: known.size, modified: std.time.Timestamp { ns: 0 }, inode: identity(file, known), nlink: 1 }
 }
 
 priv fn stat_path(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> std.sys.Stat needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let found = match look(folders, log, state, op, path)? {
         .File(found) => found,
-        .Folder(place) => return std.sys.Stat { kind: .Dir, ..stat_of(place, Described { size: 0, version: .None }) },
+        .Folder(place) => return std.sys.Stat { kind: .Dir, ..stat_of(place, Source.Described { size: 0, version: .None }) },
     }
     record_seen(folders.list[found.folder], log, state, op, path, found)?
     stat_of(found.file, found.known)
@@ -199,7 +199,7 @@ priv fn not_a_link(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mute
     fail refuse_path(folders, log, "read_link", path, .NotSupported, std.os.EINVAL)
 }
 
-priv fn refuse_path(folders: Folders, log: Shared<Mutex<Log>>, op: str, path: str, move why: Why, code: i32) -> std.sys.IoError {
+priv fn refuse_path(folders: Folders, log: Shared<Mutex<Log>>, op: str, path: str, move why: Cause.Why, code: i32) -> std.sys.IoError {
     let source = match find(folders, path) {
         .Outside => return refuse(log, op, path, "", .NotListed, std.os.EACCES),
         .Root(i) | .File { folder: i, .. } | .Inner { folder: i, .. } => folders.list[i].source.clone(),

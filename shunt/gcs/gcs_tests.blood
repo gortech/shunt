@@ -6,8 +6,8 @@ const SIGN_IN_URL: str = "https://oauth2.googleapis.com/token"
 /// What the source needs to ask a Google machine, which these tests never do.
 priv layer NoNetwork = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty }
 
-priv fn place(address: str, name: str) -> shunt.Place {
-    shunt.Place { source: "gcs", address: address.clone(), name: name.clone() }
+priv fn place(address: str, name: str) -> shunt.Source.Place {
+    shunt.Source.Place { source: "gcs", address: address.clone(), name: name.clone() }
 }
 
 priv fn reply(status: u16, pairs: Vec<(str, str)>, body: str) -> http.StubReply {
@@ -66,7 +66,7 @@ test "an address names a bucket, and a folder in it" {
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Gcs("gcs", Access {}) } {
         for (address, start) in [("gs://b", ""), ("gs://b/", ""), ("gs://b/csv", "csv%2F"), ("gs://b/csv/", "csv%2F"), ("gs://b/my folder/100%", "my%20folder%2F100%25%2F")] {
             answer(details(9, "7"))
-            assert shunt.Source.describe(place(address, "x/a#b %41+?\u{e9}"))? == shunt.Described { size: 9, version: .Some("7") }
+            assert shunt.Source.describe(place(address, "x/a#b %41+?\u{e9}"))? == shunt.Source.Described { size: 9, version: .Some("7") }
             assert asked() == ["GET ${STORAGE}b/o/${start}x%2Fa%23b%20%2541%2B%3F%C3%A9?fields=size,generation,contentEncoding"]
             assert http.ClientStubCtrl.requests()[0].headers.get("Authorization") == .None
         }
@@ -87,14 +87,14 @@ test "an address names a bucket, and a folder in it" {
 priv fn read(folder: shunt.Folder, access: Access, name: str) -> (str, str) needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return (why, "") }
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.Folder.Error { why, .. } => return (why, "") }
     provide { shunt.Source.End, Gcs("gcs", access), shunt.Remote(folders, log) } {
         let got = std.sys.Fs.read_text("/data/$name") catch {
             std.sys.IoError { kind, .. } => "$kind",
             std.Malformed { .. } => "not text",
         }
         (got, Shared.with_mutex(log) { mut l => "${l.last}" })
-    } catch { shunt.BadFolder { why, .. } => (why, "") }
+    } catch { shunt.Folder.Error { why, .. } => (why, "") }
 }
 
 priv fn data() -> shunt.Folder {
@@ -164,12 +164,12 @@ test "a file replaced while it is read in pieces is read to its end, or not at a
 }
 
 /// What the three questions to a source give when Google answers like this.
-priv fn failures(access: Access, next: http.StubReply) -> Vec<shunt.Failure> needs { http.Client, http.ClientStubCtrl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
-    let out: Vec<shunt.Failure> = []
+priv fn failures(access: Access, next: http.StubReply) -> Vec<shunt.Source.Error> needs { http.Client, http.ClientStubCtrl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+    let out: Vec<shunt.Source.Error> = []
     provide { shunt.Source.End, Gcs("gcs", access) } {
         answer(next.clone())
         if (try shunt.Source.describe(place("gs://b", "f"))) is .Err(why) { out.push(why.clone()) }
-        if (try shunt.Source.fetch(place("gs://b", "f"), shunt.Described { size: 9, version: .Some("7") }, .None)) is .Err(why) { out.push(why.clone()) }
+        if (try shunt.Source.fetch(place("gs://b", "f"), shunt.Source.Described { size: 9, version: .Some("7") }, .None)) is .Err(why) { out.push(why.clone()) }
         if (try shunt.Source.list(place("gs://b", ""), .None)) is .Err(why) { out.push(why.clone()) }
     }
     assert out.len() == 3
@@ -178,8 +178,8 @@ priv fn failures(access: Access, next: http.StubReply) -> Vec<shunt.Failure> nee
 
 test "only two answers of Google are about the file" {
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
-        for next in said(404, GONE) { assert failures(Access {}, next)[..2] == [shunt.Failure.Missing, .Changed] }
-        for next in said(403, NOT_ALLOWED) { assert failures(Access {}, next) == [shunt.Failure.Forbidden, .Forbidden, .Forbidden] }
+        for next in said(404, GONE) { assert failures(Access {}, next)[..2] == [shunt.Source.Error.Missing, .Changed] }
+        for next in said(403, NOT_ALLOWED) { assert failures(Access {}, next) == [shunt.Source.Error.Forbidden, .Forbidden, .Forbidden] }
         for (status, message) in [
             (404u16, NO_BUCKET),
             (404, "Not Found"),
@@ -293,7 +293,7 @@ test "each source sends only its own token, and no other server gets it" {
 }
 
 test "a refusal is never remembered" {
-    for keeping in [shunt.Data.Kept, .Recording("/data.lock")] {
+    for keeping in [shunt.Folder.Data.Kept, .Recording("/data.lock")] {
         for (status, message) in [(403u16, NO_BILLING), (404, NO_BUCKET), (401, "Invalid Credentials")] {
             provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
                 let folder = shunt.Folder { keep: .Folder("/kept"), data: keeping.clone(), forbidden_is_missing: true, listing: true, ..data() }
@@ -339,7 +339,7 @@ test "a locked run gets the recorded version back while the bucket has it" {
 test "an old version is opened by its number, if the source allows it" {
     let on = Access { old_versions: true }
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
-        for keeping in [shunt.Data.Newest, .Recording("/data.lock")] {
+        for keeping in [shunt.Folder.Data.Newest, .Recording("/data.lock")] {
             provide { std.sys.MemFs } {
                 serve(details(5, "7"), whole("older", "7"), "7")
                 assert read(shunt.Folder { data: keeping.clone(), ..data() }, on, "f#7").0 == "older"

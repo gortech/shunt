@@ -7,13 +7,13 @@ const PAGE: u64 = 1_000
 priv struct Seen {
     names: Map<str, Named> = Map.new()
     /// Folders of which every entry is known.
-    listed: Map<str, Vec<shunt.Entry>> = Map.new()
+    listed: Map<str, Vec<shunt.Source.Entry>> = Map.new()
     /// Folders that go on after their first page, whose entries are known one by one.
     long: Set<str> = Set.new()
 }
 
 priv enum Named {
-    File(shunt.Described)
+    File(shunt.Source.Described)
     Folder
     Nothing
 }
@@ -44,7 +44,7 @@ priv fn recall(held: std.sync.Mutex<Seen>, place: Place) -> Option<Named> {
 
 /// `whole` says that `items` are all that is in the folder. A page that was cut short must not say so:
 /// the files after it would be reported as missing.
-priv fn remember(held: std.sync.Mutex<Seen>, folder: Place, items: Vec<Item>, whole: bool) fails { shunt.Failure } {
+priv fn remember(held: std.sync.Mutex<Seen>, folder: Place, items: Vec<Item>, whole: bool) fails { shunt.Source.Error } {
     let named: Vec<(str, Named)> = []
     for item in items {
         named.push((key_of(Place { path: item.path.clone(), ..folder.clone() }), named_of(item, folder.branch)?))
@@ -55,10 +55,10 @@ priv fn remember(held: std.sync.Mutex<Seen>, folder: Place, items: Vec<Item>, wh
     }
 }
 
-priv fn entries_of(items: Vec<Item>) -> Vec<shunt.Entry> {
+priv fn entries_of(items: Vec<Item>) -> Vec<shunt.Source.Entry> {
     items.map { item =>
         let parts = item.path.split("/")
-        shunt.Entry { name: parts[parts.len() - 1].clone(), is_folder: item.kind == "directory" }
+        shunt.Source.Entry { name: parts[parts.len() - 1].clone(), is_folder: item.kind == "directory" }
     }
 }
 
@@ -66,7 +66,7 @@ priv fn entries_of(items: Vec<Item>) -> Vec<shunt.Entry> {
 /// answers for most folders everything that is asked later.
 ///
 /// No lock is held while Hugging Face answers, so tasks that start together may ask the same.
-priv fn look_up(token: str, held: std.sync.Mutex<Seen>, place: Place) -> Named needs { http.Client, std.sys.Clock } fails { shunt.Failure } {
+priv fn look_up(token: str, held: std.sync.Mutex<Seen>, place: Place) -> Named needs { http.Client, std.sys.Clock } fails { shunt.Source.Error } {
     if recall(held, place) is .Some(named) { return named }
     let folder = folder_of(place)
     let folder_key = key_of(folder)
@@ -90,7 +90,7 @@ priv fn look_up(token: str, held: std.sync.Mutex<Seen>, place: Place) -> Named n
     named
 }
 
-priv fn hf_list(token: str, held: std.sync.Mutex<Seen>, place: Place, enough: Option<u64>) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
+priv fn hf_list(token: str, held: std.sync.Mutex<Seen>, place: Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> needs { http.Client } fails { shunt.Source.Error } {
     if is_fixed(place) {
         let folder_key = key_of(place)
         let known = held.with { mut seen => seen.listed.lookup(folder_key) }
@@ -109,7 +109,7 @@ priv fn hf_list(token: str, held: std.sync.Mutex<Seen>, place: Place, enough: Op
 
 /// The entries directly in a folder, and whether these are all. With `want`, it stops when it has
 /// that many.
-priv fn read_folder(token: str, folder: Place, want: Option<u64>) -> (Vec<Item>, bool) needs { http.Client } fails { shunt.Failure } {
+priv fn read_folder(token: str, folder: Place, want: Option<u64>) -> (Vec<Item>, bool) needs { http.Client } fails { shunt.Source.Error } {
     let start = if folder.path.is_empty() { "" } else { "${folder.path}/" }
     let url = api_url(folder, "tree")?
     // With a `/` at its end, the address of the top folder is redirected.
@@ -135,7 +135,7 @@ priv fn read_folder(token: str, folder: Place, want: Option<u64>) -> (Vec<Item>,
 }
 
 /// The address in a header such as `<https://huggingface.co/...>; rel="next"`.
-priv fn next_page(reply: http.ClientResponse) -> Option<str> fails { shunt.Failure } {
+priv fn next_page(reply: http.ClientResponse) -> Option<str> fails { shunt.Source.Error } {
     let link = reply.headers.get("Link") ?? ""
     if !link.contains("next") { return .None }
     let before = std.text.split_once(link, ">; rel=\"next\"") catch { _ => fail .BadReply("the next page of the listing has no address") }

@@ -31,7 +31,7 @@ const REMEMBER_FAILURE: i64 = 10
 priv struct Held {
     token: str = ""
     ends: i64 = 0
-    failure: Option<shunt.Failure> = .None
+    failure: Option<shunt.Source.Error> = .None
     failed: i64 = 0
 }
 
@@ -42,12 +42,12 @@ priv fn forget(move held: std.sync.Mutex<Held>) { let _ = std.sync.Mutex.into_in
 priv fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
 /// A token that is still good. While one task signs in, the others wait for its result.
-priv fn token(login: Login, held: std.sync.Mutex<Held>) -> str needs { http.Client, std.sys.Clock, Machine } fails { shunt.Failure } {
+priv fn token(login: Login, held: std.sync.Mutex<Held>) -> str needs { http.Client, std.sys.Clock, Machine } fails { shunt.Source.Error } {
     if login is .Token(given) { return given.expose().to_owned() }
     held.with { mut h =>
         let now = seconds()
         if now < h.ends - RENEW_BEFORE { return h.token.clone() }
-        let recent: Option<shunt.Failure> = if now < h.failed + REMEMBER_FAILURE { h.failure.clone() } else { .None }
+        let recent: Option<shunt.Source.Error> = if now < h.failed + REMEMBER_FAILURE { h.failure.clone() } else { .None }
         let why = recent ?? match try sign_in(login, now) {
             .Ok(got) => {
                 h = Held { token: got.access_token.clone(), ends: now + got.expires_in.to_i64() }
@@ -71,7 +71,7 @@ priv struct Token {
     expires_in: u32
 }
 
-priv fn sign_in(login: Login, now: i64) -> Token needs { http.Client, std.sys.Clock, Machine } fails { shunt.Failure } {
+priv fn sign_in(login: Login, now: i64) -> Token needs { http.Client, std.sys.Clock, Machine } fails { shunt.Source.Error } {
     let (reply, who) = match login {
         .File(contents) => {
             let request = sign_in_request(read_login(contents.expose())?, now)?
@@ -116,7 +116,7 @@ priv struct LoginFile {
     refresh_token: str = ""
 }
 
-priv fn read_login(contents: str) -> LoginFile fails { shunt.Failure } {
+priv fn read_login(contents: str) -> LoginFile fails { shunt.Source.Error } {
     let file = std.json.decode<LoginFile>(contents) catch {
         std.json.Bad { field, .. } => fail .Refused("the login file cannot be understood${if field is .Some(name) { ", at $name" } else { "" }}")
     }
@@ -137,7 +137,7 @@ priv fn read_login(contents: str) -> LoginFile fails { shunt.Failure } {
 /// The login goes to this address only, whatever the login file says.
 const SIGN_IN: str = "https://oauth2.googleapis.com/token"
 
-priv fn sign_in_request(file: LoginFile, now: i64) -> http.ClientRequest fails { shunt.Failure } {
+priv fn sign_in_request(file: LoginFile, now: i64) -> http.ClientRequest fails { shunt.Source.Error } {
     let fields: Vec<(str, str)> = if file.kind == "service_account" {
         [("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"), ("assertion", signed_claim(file, now)?)]
     } else {
@@ -166,7 +166,7 @@ priv struct Claim {
 }
 
 /// What a key file proves: that its account asks for a token that can only read, now.
-priv fn signed_claim(file: LoginFile, now: i64) -> str fails { shunt.Failure } {
+priv fn signed_claim(file: LoginFile, now: i64) -> str fails { shunt.Source.Error } {
     let header = std.json.encode(Header { kid: file.private_key_id.clone() })
     let claim = std.json.encode(Claim { iss: file.client_email.clone(), iat: now, exp: now + 3600 })
     let text = "${std.enc.base64_str(header, .UrlNoPad)}.${std.enc.base64_str(claim, .UrlNoPad)}"
@@ -191,24 +191,24 @@ priv fn shown(message: str, login: Option<Login>, token: str) -> str {
 }
 
 priv shareable service Machine {
-    fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Failure };
+    fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error };
 }
 
 /// The program's own HTTP client refuses such an address, and that stays so: this connection is used
 /// for nothing else.
 priv layer LiveMachine: Machine needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
-    fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Failure } {
+    fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
         provide { http.LiteralLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), http.Client.Retry(http.RetryConfig.backoff(http.BackoffOptions {})) } {
             shunt.https.send(request.clone())?
         }
     }
 }
 
-priv fn ask_machine() -> http.ClientResponse needs { Machine } fails { shunt.Failure } {
+priv fn ask_machine() -> http.ClientResponse needs { Machine } fails { shunt.Source.Error } {
     let request = http.ClientRequest.get("http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token").with_timeout(http.ClientTimeout { connect_ms: 2_000, total_ms: 5_000 })
     request.headers.set("Metadata-Flavor", "Google") catch { _ => fail .BadReply("cannot send Metadata-Flavor") }
     let reply = Machine.ask(request) catch {
-        why => fail if why is .Unreachable(text) { shunt.Failure.Unreachable("no Google machine answered: $text") } else { why.clone() }
+        why => fail if why is .Unreachable(text) { shunt.Source.Error.Unreachable("no Google machine answered: $text") } else { why.clone() }
     }
     // Machines of other clouds have something at this address too.
     if reply.headers.get("Metadata-Flavor") != .Some("Google") && !http.is_retryable_status(reply.status) { fail .Refused("no Google machine answered") }

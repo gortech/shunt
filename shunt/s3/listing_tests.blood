@@ -30,7 +30,7 @@ priv layer InTurn(replies: Vec<http.StubReply>): http.Client needs { http.Client
 }
 
 /// The names in a folder as the replies give them, or the failure, and the requests that were sent.
-priv fn listed(replies: Vec<http.StubReply>, folder: shunt.Place, enough: Option<u64>) -> (str, Vec<str>) needs { std.sys.Clock } {
+priv fn listed(replies: Vec<http.StubReply>, folder: shunt.Source.Place, enough: Option<u64>) -> (str, Vec<str>) needs { std.sys.Clock } {
     provide { http.Client.Stub(http.ClientStubConfig {}), InTurn(replies), shunt.Source.End, S3("s3", Service { address: "https://s3.test" }) } {
         let got = try shunt.Source.list(folder, enough)
         let sent = http.ClientStubCtrl.requests().map { request => request.url.clone() }
@@ -122,7 +122,7 @@ test "when one name is enough, one name is asked for" {
 test "a compressed listing is refused, and a folder of another source is asked for below" {
     provide { std.sys.Clock.Fixed } {
         assert listed([reply(200, [("Content-Encoding", "gzip")], "")], place("s3://b", ""), .None).0.contains("BadReply")
-        let (got, sent) = listed([page(["a"], "")], shunt.Place { source: "other", ..place("s3://b", "") }, .None)
+        let (got, sent) = listed([page(["a"], "")], shunt.Source.Place { source: "other", ..place("s3://b", "") }, .None)
         assert got.contains("NoSource")
         assert sent.is_empty()
     }

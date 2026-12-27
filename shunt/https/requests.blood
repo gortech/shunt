@@ -4,7 +4,7 @@ namespace shunt.https
 
 /// The web address of the file `name` in the folder at `address`. Each part of the name is encoded, so
 /// that none of it reads as URL syntax.
-pub fn file_url(address: str, name: str) -> str fails { shunt.Failure } {
+pub fn file_url(address: str, name: str) -> str fails { shunt.Source.Error } {
     let web = address.starts_with("http://") || address.starts_with("https://")
     // With nothing after "://", the file's name would become the host.
     if !web || address.ends_with("://") || address.contains("?") || address.contains("#") {
@@ -19,13 +19,13 @@ pub fn file_url(address: str, name: str) -> str fails { shunt.Failure } {
 }
 
 /// Sends a request and gives the reply, whatever its status is.
-pub fn send(move request: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { shunt.Failure } {
+pub fn send(move request: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
     set_header(mut request, "Accept-Encoding", "identity")?
     http.Client.execute(request) catch { e => fail failure(e) }
 }
 
 /// Asks for the bytes of `range`, or of the whole file without one. [[fetched]] reads the reply.
-pub fn ask_for_file(url: str, known: shunt.Described, range: Option<shunt.Range>) -> http.ClientResponse needs { http.Client } fails { shunt.Failure } {
+pub fn ask_for_file(url: str, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
     // The default total limit would stop a large download that is still moving.
     let request = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 0 })
     if known.version is .Some(version) { set_header(mut request, "If-Match", version)? }
@@ -37,7 +37,7 @@ pub fn ask_for_file(url: str, known: shunt.Described, range: Option<shunt.Range>
 }
 
 /// The file in a reply to [[ask_for_file]]. It fails unless these are exactly the bytes that were asked for.
-pub fn fetched(move reply: http.ClientResponse, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+pub fn fetched(move reply: http.ClientResponse, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
     check(reply, if range is .Some(_) { 206 } else { 200 })?
     let len = known.size
     if range is .Some(part) {
@@ -46,19 +46,19 @@ pub fn fetched(move reply: http.ClientResponse, known: shunt.Described, range: O
         if reply.headers.get("Content-Range") != .Some(want.clone()) { fail .BadReply("Content-Range is not $want") }
     }
     if reply.body.len() != len { fail .BadReply("${reply.body.len()} bytes, not $len") }
-    shunt.Fetched { version: version(reply), bytes: std.mem.take(mut reply.body) }
+    shunt.Source.Fetched { version: version(reply), bytes: std.mem.take(mut reply.body) }
 }
 
 /// The file that a reply to a HEAD request describes.
-pub fn described(reply: http.ClientResponse) -> shunt.Described fails { shunt.Failure } {
+pub fn described(reply: http.ClientResponse) -> shunt.Source.Described fails { shunt.Source.Error } {
     check(reply, 200)?
     let size = std.num.parse_u64(reply.headers.get("Content-Length") ?? "") catch { _ => fail .BadReply("no stated size") }
-    shunt.Described { size, version: version(reply) }
+    shunt.Source.Described { size, version: version(reply) }
 }
 
 /// Fails unless the reply has this status and plain bytes. A service that says more about its errors
 /// than HTTP does has to look at them first.
-pub fn check(reply: http.ClientResponse, status: u16) fails { shunt.Failure } {
+pub fn check(reply: http.ClientResponse, status: u16) fails { shunt.Source.Error } {
     if http.is_retryable_status(reply.status) { fail .Busy("status ${reply.status}") }
     if reply.status == 401 { fail .Refused("status 401, no valid token") }
     if reply.status == 404 { fail .Missing }
@@ -81,11 +81,11 @@ pub fn version(reply: http.ClientResponse) -> Option<str> {
     if tag.len() > 2 && tag.starts_with("\"") && tag.ends_with("\"") { .Some(tag) } else { .None }
 }
 
-priv fn set_header(mut request: http.ClientRequest, name: str, value: str) fails { shunt.Failure } {
+priv fn set_header(mut request: http.ClientRequest, name: str, value: str) fails { shunt.Source.Error } {
     request.headers.set(name, value) catch { _ => fail .BadReply("cannot send $name: $value") }
 }
 
-priv fn failure(error: http.ClientError) -> shunt.Failure {
+priv fn failure(error: http.ClientError) -> shunt.Source.Error {
     let text = error.describe()
     match error {
         .Request { kind, .. } => match kind {

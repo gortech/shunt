@@ -14,9 +14,9 @@ priv fn on_page(more: str, move next: http.StubReply) needs { http.ClientStubCtr
     http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: page_url("my%20folder%2F", more) }, move next))
 }
 
-priv fn file(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_folder: false } }
+priv fn file(name: str) -> shunt.Source.Entry { shunt.Source.Entry { name: name.clone(), is_folder: false } }
 
-priv fn folder(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_folder: true } }
+priv fn folder(name: str) -> shunt.Source.Entry { shunt.Source.Entry { name: name.clone(), is_folder: true } }
 
 test "names in a listing are those in the folder, from all pages" {
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Gcs("gcs", Access {}) } {

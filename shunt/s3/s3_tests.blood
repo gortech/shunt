@@ -8,8 +8,8 @@ priv fn with_keys(keys: Keys) -> Service {
     Service { address: "https://s3.test", keys: .Some(keys.clone()) }
 }
 
-priv fn place(address: str, name: str) -> shunt.Place {
-    shunt.Place { source: "s3", address: address.clone(), name: name.clone() }
+priv fn place(address: str, name: str) -> shunt.Source.Place {
+    shunt.Source.Place { source: "s3", address: address.clone(), name: name.clone() }
 }
 
 priv fn reply(status: u16, pairs: Vec<(str, str)>, body: str) -> http.StubReply {
@@ -40,14 +40,14 @@ priv fn asked() -> Vec<str> needs { http.ClientStubCtrl } {
 }
 
 /// What the three questions to a source give when it answers like this, for the file or folder at `s3://b`.
-priv fn failures(service: Service, next: http.StubReply) -> Vec<shunt.Failure> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
-    let out: Vec<shunt.Failure> = []
+priv fn failures(service: Service, next: http.StubReply) -> Vec<shunt.Source.Error> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
+    let out: Vec<shunt.Source.Error> = []
     provide { shunt.Source.End, S3("s3", service) } {
         answer(next.clone())
         if (try shunt.Source.describe(place("s3://b", "f"))) is .Err(why) { out.push(why.clone()) }
         assert http.ClientStubCtrl.request_count() == 1
         answer(next.clone())
-        if (try shunt.Source.fetch(place("s3://b", "f"), shunt.Described { size: 9, version: .None }, .None)) is .Err(why) { out.push(why.clone()) }
+        if (try shunt.Source.fetch(place("s3://b", "f"), shunt.Source.Described { size: 9, version: .None }, .None)) is .Err(why) { out.push(why.clone()) }
         assert http.ClientStubCtrl.request_count() == 1
         answer(next.clone())
         if (try shunt.Source.list(place("s3://b", ""), .None)) is .Err(why) { out.push(why.clone()) }
@@ -70,7 +70,7 @@ test "an address names a bucket at the service, and a folder in it" {
             provide { shunt.Source.End, S3("s3", Service { address: service.clone(), s3_region: "eu-west-3", ..at_service() }) } {
                 answer(first_byte())
                 let known = shunt.Source.describe(place(address, "x/a#b %41+é"))?
-                assert known == shunt.Described { size: 9, version: .Some("\"v1\"") }
+                assert known == shunt.Source.Described { size: 9, version: .Some("\"v1\"") }
                 assert asked() == ["GET ${url}x/a%23b%20%2541%2B%C3%A9"]
                 assert http.ClientStubCtrl.requests()[0].headers.get("Range") == .Some("bytes=0-0")
                 assert (http.ClientStubCtrl.requests()[0].headers.get("Authorization") ?? "").contains("/eu-west-3/s3/aws4_request")
@@ -92,7 +92,7 @@ test "names in a listing are those in the folder" {
         provide { shunt.Source.End, S3("s3", at_service()) } {
             for (address, inner) in [("s3://b/my folder", "x"), ("s3://b/my folder/", "x"), ("s3://b", "my folder/x")] {
                 answer(names("<Contents><Key>my+folder/x/a%2Bb</Key></Contents><CommonPrefixes><Prefix>my+folder/x/c/</Prefix></CommonPrefixes>"))
-                assert shunt.Source.list(place(address, inner), .None)? == [shunt.Entry { name: "a+b", is_folder: false }, shunt.Entry { name: "c", is_folder: true }]
+                assert shunt.Source.list(place(address, inner), .None)? == [shunt.Source.Entry { name: "a+b", is_folder: false }, shunt.Source.Entry { name: "c", is_folder: true }]
                 assert asked() == ["GET https://s3.test/b/?list-type=2&delimiter=%2F&encoding-type=url&prefix=my%20folder%2Fx%2F"]
                 assert (http.ClientStubCtrl.requests()[0].headers.get("Authorization") ?? "").contains("Signature=")
             }
@@ -120,7 +120,7 @@ test "an empty file and a file without a version are described" {
                 http.ClientStubCtrl.clear_routes()
                 http.ClientStubCtrl.on_bytes(.Get, .Any, first, [])
                 answer(reply(200, [("Content-Length", "0"), ("ETag", "\"e\"")], ""))
-                assert shunt.Source.describe(place("s3://b", "f"))? == shunt.Described { size: 0, version: .Some("\"e\"") }
+                assert shunt.Source.describe(place("s3://b", "f"))? == shunt.Source.Described { size: 0, version: .Some("\"e\"") }
                 assert asked() == ["GET https://s3.test/b/f", "HEAD https://s3.test/b/f"]
             }
             http.ClientStubCtrl.clear_routes()
@@ -135,7 +135,7 @@ test "an empty file and a file without a version are described" {
 }
 
 test "an empty file that is deleted while shunt asks about it is missing, unless its bucket is" {
-    for (reason, why) in [("NoSuchKey", shunt.Failure.Missing), ("NoSuchBucket", .Refused("NoSuchBucket"))] {
+    for (reason, why) in [("NoSuchKey", shunt.Source.Error.Missing), ("NoSuchBucket", .Refused("NoSuchBucket"))] {
         let replies: Vec<http.StubReply> = [reply(416, [], ""), reply(404, [], ""), refusal(404, reason)]
         provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies), shunt.Source.End, S3("s3", at_service()) } {
             assert (try shunt.Source.describe(place("s3://b", "f"))) == .Err(why.clone())
@@ -147,7 +147,7 @@ test "only a service that denies access to a file calls it forbidden" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
         for status in [400u16, 401, 403, 301, 307] {
             for (body, want) in [
-                ("AccessDenied", shunt.Failure.Forbidden),
+                ("AccessDenied", shunt.Source.Error.Forbidden),
                 ("SignatureDoesNotMatch", .Refused("SignatureDoesNotMatch")),
                 ("ExpiredToken", .Refused("ExpiredToken")),
                 ("RequestTimeTooSkewed", .Refused("RequestTimeTooSkewed")),
@@ -155,7 +155,7 @@ test "only a service that denies access to a file calls it forbidden" {
             ] {
                 assert failures(at_service(), refusal(status, body)) == [want.clone(), want.clone(), want.clone()]
             }
-            let unknown = shunt.Failure.Refused("no reason given")
+            let unknown = shunt.Source.Error.Refused("no reason given")
             assert failures(at_service(), reply(status, [], "")) == [unknown.clone(), unknown.clone(), unknown]
         }
         for (next, reason) in [(refusal(404, "NoSuchBucket"), "NoSuchBucket"), (refusal(404, "InvalidAccessKeyId"), "InvalidAccessKeyId"), (reply(404, [], "<h1>Not here</h1>"), "no reason given")] {
@@ -174,7 +174,7 @@ test "a file about a busy service is read as it is" {
     let text = "<Error><Code>SlowDown</Code></Error>"
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Source.End, S3("s3", at_service()) } {
         answer(reply(200, [], text))
-        let got = shunt.Source.fetch(place("s3://b", "f"), shunt.Described { size: text.len(), version: .None }, .None)?
+        let got = shunt.Source.fetch(place("s3://b", "f"), shunt.Source.Described { size: text.len(), version: .None }, .None)?
         assert got.bytes == std.bytes.of_str(text)
     }
 }
@@ -182,7 +182,7 @@ test "a file about a busy service is read as it is" {
 test "a large file keeps the limits that its request asks for" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Source.End, S3("s3", at_service()) } {
         answer(refusal(503, "SlowDown"))
-        let _ = try shunt.Source.fetch(place("s3://b", "f"), shunt.Described { size: 50_000_000_000, version: .None }, .None)
+        let _ = try shunt.Source.fetch(place("s3://b", "f"), shunt.Source.Described { size: 50_000_000_000, version: .None }, .None)
         let sent = http.ClientStubCtrl.requests()[0].clone()
         assert sent.max_response_bytes == 50_000_000_000 && sent.timeout == http.ClientTimeout { total_ms: 0 }
     }
@@ -196,7 +196,7 @@ test "redirects for other folders can be kept away from S3" {
             assert (try shunt.Source.describe(place("s3://b", "f"))) is .Err(.Refused(_))
             assert asked().len() == 1
             answer(moved)
-            let _ = try shunt.Source.describe(shunt.Place { source: "web", ..place("https://h.test", "f") })
+            let _ = try shunt.Source.describe(shunt.Source.Place { source: "web", ..place("https://h.test", "f") })
             assert asked().len() > 1
         }
     }
@@ -246,20 +246,20 @@ test "each source sends only its own keys" {
 priv fn run(folder: shunt.Folder, service: Service, move next: http.StubReply) -> (str, str, str) needs { std.sys.Fs, http.Client, http.ClientStubCtrl, std.sys.Clock } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return (why, "", "") }
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.Folder.Error { why, .. } => return (why, "", "") }
     answer(move next)
     provide { shunt.Source.End, S3("s3", service), shunt.Remote(folders, log) } {
         let there = match try std.sys.Fs.exists("/data/f") { .Ok(yes) => "$yes", .Err(e) => "${e.kind}" }
         let why = Shared.with_mutex(log) { mut l => "${l.last}" }
         let walked = match try std.fs_ops.walk_dir("/data") { .Ok(all) => "${all.len()}", .Err(e) => "${e.kind}" }
         (there, walked, why)
-    } catch { shunt.BadFolder { why, .. } => (why, "", "") }
+    } catch { shunt.Folder.Error { why, .. } => (why, "", "") }
 }
 
 test "a refused key is never remembered, and never shown" {
     let wrong = with_keys(Keys { secret: std.Redacted.new("wrong-secret"), session_token: .Some(std.Redacted.new("old-token")), ..example() })
     let base = shunt.Folder { path: "/data", source: "s3", address: "s3://b", forbidden_is_missing: true, listing: true }
-    for data in [shunt.Data.Kept, .Recording("/data.lock")] {
+    for data in [shunt.Folder.Data.Kept, .Recording("/data.lock")] {
         for (next, reason) in [(refusal(403, "SignatureDoesNotMatch"), "SignatureDoesNotMatch"), (refusal(404, "NoSuchBucket"), "NoSuchBucket"), (reply(403, [], ""), "no reason given")] {
             provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
                 let folder = shunt.Folder { keep: .Folder("/kept"), data: data.clone(), ..base.clone() }

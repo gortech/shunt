@@ -2,22 +2,22 @@ namespace shunt.https
 
 /// Files on websites, for folders whose source is `name`. Websites cannot be listed.
 pub layer Https(name: str): shunt.Source needs { shunt.Source, http.Client } {
-    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+    fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
         https_describe(file)?
     }
 
-    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         https_fetch(file, known, range)?
     }
 
-    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+    fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         fail .CannotList(NO_LISTINGS)
     }
 
-    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
         if source != name { return shunt.Source.abilities(source)? }
         https_abilities()
     }
@@ -26,22 +26,22 @@ pub layer Https(name: str): shunt.Source needs { shunt.Source, http.Client } {
 /// The same as [[Https]], and it sends this access token with every request. Other sources do not
 /// get the token.
 pub layer HttpsWithToken(name: str, token: std.Redacted<str>): shunt.Source needs { shunt.Source, http.Client } {
-    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+    fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
         provide { http.Client.Bearer(token.expose().to_owned()) } { https_describe(file)? }
     }
 
-    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         provide { http.Client.Bearer(token.expose().to_owned()) } { https_fetch(file, known, range)? }
     }
 
-    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+    fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         fail .CannotList(NO_LISTINGS)
     }
 
-    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
         if source != name { return shunt.Source.abilities(source)? }
         https_abilities()
     }
@@ -53,12 +53,12 @@ priv fn https_abilities() -> shunt.Abilities {
     shunt.Abilities { listing: false, versions: .Depends, old_versions: .Never, checksums: false }
 }
 
-priv fn https_describe(file: shunt.Place) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
+priv fn https_describe(file: shunt.Source.Place) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
     let url = file_url(file.address, file.name)?
     described(send(http.ClientRequest.head(url))?)?
 }
 
-priv fn https_fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched needs { http.Client } fails { shunt.Failure } {
+priv fn https_fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client } fails { shunt.Source.Error } {
     let url = file_url(file.address, file.name)?
     fetched(ask_for_file(url, known, range)?, known, range)?
 }

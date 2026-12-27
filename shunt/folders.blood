@@ -2,7 +2,7 @@ namespace shunt
 
 /// How a folder's files are fetched.
 @derive(Copy, Eq)
-pub enum Fetch {
+pub enum Folder.Fetch {
     /// The whole file when it is opened.
     Whole
     /// Only the parts that are read, when they are read, and more at a time while a file is read in
@@ -12,7 +12,7 @@ pub enum Fetch {
 
 /// Where a folder's fetched bytes are kept.
 @derive(Eq)
-pub enum Keep {
+pub enum Folder.Keep {
     Memory
     /// In this local folder, for later runs too. Only shunt should change what is in it.
     Folder(str)
@@ -20,7 +20,7 @@ pub enum Keep {
 
 /// Which version of a folder's files is read.
 @derive(Eq)
-pub enum Data {
+pub enum Folder.Data {
     /// The newest one. The source is asked at every open.
     Newest
     /// The one that was read first, for as long as its copy is kept.
@@ -38,9 +38,9 @@ pub struct Folder {
     /// The name of the source that serves the folder.
     pub source: str
     pub address: str
-    pub fetch: Fetch = .Whole
-    pub keep: Keep = .Memory
-    pub data: Data = .Newest
+    pub fetch: Folder.Fetch = .Whole
+    pub keep: Folder.Keep = .Memory
+    pub data: Folder.Data = .Newest
     /// Report a "forbidden" answer as "not found". Some servers answer that for missing files.
     pub forbidden_is_missing: bool = false
     /// List this folder and recognize the folders inside it. The source must be able to list, and
@@ -55,7 +55,7 @@ pub struct Folders {
 
 /// A folder that cannot be used as it is set up, or a path that is in no folder.
 @derive(Eq, Show)
-pub struct BadFolder {
+pub struct Folder.Error {
     pub path: str
     pub why: str
 }
@@ -69,7 +69,7 @@ priv enum Spot {
 }
 
 /// Checks `list`. Folders may not overlap, so that every path belongs to one folder.
-pub fn Folders.new(move list: Vec<Folder>) -> Folders fails { BadFolder } {
+pub fn Folders.new(move list: Vec<Folder>) -> Folders fails { Folder.Error } {
     let checked: Vec<Folder> = Vec.with_capacity(list.len())
     for folder in move list {
         let .Some(clean) = clean_path(folder.path) else { fail bad(folder, "the local path must be absolute and without `..`") }
@@ -93,8 +93,8 @@ priv fn lockfile_of(folder: Folder) -> Option<str> {
     }
 }
 
-priv fn bad(folder: Folder, why: str) -> BadFolder {
-    BadFolder { path: folder.path.clone(), why: why.clone() }
+priv fn bad(folder: Folder, why: str) -> Folder.Error {
+    Folder.Error { path: folder.path.clone(), why: why.clone() }
 }
 
 priv fn clean_path(path: str) -> Option<str> {

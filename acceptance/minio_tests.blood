@@ -14,8 +14,8 @@ priv fn reader() -> shunt.s3.Keys needs { std.sys.Env } {
 priv fn ask_private(folder: shunt.Folder, service: shunt.s3.Service) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return not_started(why) }
-    provide { shunt.Source.End, shunt.s3.S3("private", service), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.BadFolder { why, .. } => not_started(why) }
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.Folder.Error { why, .. } => return not_started(why) }
+    provide { shunt.Source.End, shunt.s3.S3("private", service), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
 
 @tag("minio")
@@ -38,7 +38,7 @@ test "unchanged code finds the same files in a private bucket as in a local fold
             for path in files.keys() {
                 assert http.Client.put("${service.address}/files/in$path", .Bytes { data: files.get(path) ?? [] })?.status == 200
             }
-            for fetch in [shunt.Fetch.Whole, .Pieces] {
+            for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
                 let lockfile = tmp.join("${fetch == .Whole}.lock")?
                 let newest = shunt.Folder { path: "/data", source: "private", address: "s3://files/in", fetch, listing: true }
                 let recording = shunt.Folder { keep: .Folder(tmp.join("kept ${fetch == .Whole}")?), data: .Recording(lockfile.clone()), ..newest.clone() }
@@ -62,10 +62,10 @@ priv fn read_private(path: str, keys: Option<shunt.s3.Keys>) -> str needs { std.
     let folders = shunt.Folders.new([
         shunt.Folder { path: "/guarded", source: "private", address: "s3://guarded", forbidden_is_missing: true },
         shunt.Folder { path: "/none", source: "private", address: "s3://no-such-bucket", forbidden_is_missing: true },
-    ]) catch { shunt.BadFolder { why, .. } => return why }
+    ]) catch { shunt.Folder.Error { why, .. } => return why }
     provide { shunt.Source.End, shunt.s3.S3("private", shunt.s3.Service { address: setting("SERVICE"), keys: keys.clone() }), shunt.Remote(folders, log) } {
         std.sys.Fs.read_text(path) catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
-    } catch { shunt.BadFolder { why, .. } => why }
+    } catch { shunt.Folder.Error { why, .. } => why }
 }
 
 @tag("minio")

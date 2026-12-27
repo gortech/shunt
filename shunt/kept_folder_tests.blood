@@ -1,24 +1,24 @@
 namespace shunt
 
-priv fn stored_in(dir: str, fetch: Fetch = .Whole) -> Folder {
+priv fn stored_in(dir: str, fetch: Folder.Fetch = .Whole) -> Folder {
     Folder { fetch, keep: .Folder(dir.clone()), ..data() }
 }
 
 priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, str> needs { std.sys.Fs } {
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([folder.clone()]) catch { BadFolder { why, .. } => return .Err(why) }
+    let folders = Folders.new([folder.clone()]) catch { Folder.Error { why, .. } => return .Err(why) }
     provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
         match try std.sys.Fs.read("/data/f") {
             .Ok(bytes) => .Ok(std.text.from_utf8(bytes) catch { _ => return .Err("not text") }),
             .Err(e) => .Err(if e.kind is .NotFound { "not found" } else { "${last(log)}" }),
         }
-    } catch { BadFolder { why, .. } => .Err(why) }
+    } catch { Folder.Error { why, .. } => .Err(why) }
 }
 
 /// With `changed`, the source no longer has the bytes that an earlier run may have kept. Pieces of a
 /// kept file that were lost can then not be fetched any more, and reading them fails.
-priv fn saves_whole(data: Data, fetch: Fetch, changed: bool = false) -> bool needs { std.sys.Fs } {
+priv fn saves_whole(data: Folder.Data, fetch: Folder.Fetch, changed: bool = false) -> bool needs { std.sys.Fs } {
     let text = pattern(3_000)
     let server = serving("f", text)
     defer Shared.release_mutex<Server>(move server)
@@ -29,7 +29,7 @@ priv fn saves_whole(data: Data, fetch: Fetch, changed: bool = false) -> bool nee
     got == .Ok(text.clone()) || (changed && (got == .Ok(newer.clone()) || lost))
 }
 
-priv layer Saving(data: Data, fetch: Fetch): std.sim.CutSweepTarget needs { std.sys.Fs } {
+priv layer Saving(data: Folder.Data, fetch: Folder.Fetch): std.sim.CutSweepTarget needs { std.sys.Fs } {
     fn setup() fails { std.sys.IoError } {}
     fn run() fails { std.sys.IoError } {
         if !saves_whole(data, fetch) { fail std.sys.io(.TimedOut, "/kept") }
@@ -38,8 +38,8 @@ priv layer Saving(data: Data, fetch: Fetch): std.sim.CutSweepTarget needs { std.
 }
 
 test "a power loss while saving never leaves an entry that reads wrong" {
-    for data in [Data.Newest, .Kept] {
-        for fetch in [Fetch.Whole, .Pieces] {
+    for data in [Folder.Data.Newest, .Kept] {
+        for fetch in [Folder.Fetch.Whole, .Pieces] {
             let sweep = provide { std.sim.SimDisk, std.sys.SimFs, Saving(data, fetch) } { std.sim.sim_fs_cut_sweep()? }
             assert sweep.baseline()
             assert sweep.passed()
@@ -57,7 +57,7 @@ test "a power loss while saving never leaves an entry that reads wrong" {
 }
 
 test "a later run reads kept files without fetching" {
-    for fetch in [Fetch.Whole, .Pieces] {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
         let text = pattern(100_000)
         let server = serving("f", text)
         defer Shared.release_mutex<Server>(move server)
@@ -167,7 +167,7 @@ priv layer Flushes(count: Shared<Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
 }
 
 test "saving pieces does not wait for the disk, and saving a whole file does" {
-    for fetch in [Fetch.Whole, .Pieces] {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
         let server = serving("f", pattern(200_000))
         defer Shared.release_mutex<Server>(move server)
         let count = Shared.new_mutex<u64>(0)
@@ -195,8 +195,8 @@ test "a folder that cannot be written fails the read by name, and kept files sti
 }
 
 priv layer Source.Meanwhile(folder: Folder, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, Source } {
-    fn describe(file: Place) -> Described fails { Failure } { Source.describe(file)? }
-    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } {
+    fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
         if read_once(folder, server) != .Ok("same") { fail .BadReply("the second program failed") }
         Source.fetch(file, known, range)?
     }
@@ -230,12 +230,12 @@ test "a folder that another program just made is used as it is" {
 }
 
 test "keys keep different files and piece sizes apart" {
-    let file = Place { source: "a", address: "b c", name: "n" }
-    let known = Described { size: 1, version: .Some("v") }
-    for other in [Place { source: "a b", address: "c", name: "n" }, Place { source: "ab", address: " c", name: "n" }] {
+    let file = Source.Place { source: "a", address: "b c", name: "n" }
+    let known = Source.Described { size: 1, version: .Some("v") }
+    for other in [Source.Place { source: "a b", address: "c", name: "n" }, Source.Place { source: "ab", address: " c", name: "n" }] {
         assert file_key(file, known) != file_key(other, known)
     }
-    let opened = Opened { folder: 0, path: "/data/f", file, known: Described { size: 1, version: .None }, key: "k" }
+    let opened = Opened { folder: 0, path: "/data/f", file, known: Source.Described { size: 1, version: .None }, key: "k" }
     assert piece_key(opened, 65_536, 0) != piece_key(opened, 100_000, 0)
 }
 

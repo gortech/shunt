@@ -1,11 +1,11 @@
 namespace shunt.https
 
-priv fn place(name: str) -> shunt.Place {
-    shunt.Place { source: "https", address: "https://h.test/data", name: name.clone() }
+priv fn place(name: str) -> shunt.Source.Place {
+    shunt.Source.Place { source: "https", address: "https://h.test/data", name: name.clone() }
 }
 
-priv fn at(address: str) -> shunt.Place {
-    shunt.Place { source: "https", address: address.clone(), name: "f" }
+priv fn at(address: str) -> shunt.Source.Place {
+    shunt.Source.Place { source: "https", address: address.clone(), name: "f" }
 }
 
 priv fn headers(pairs: Vec<(str, str)>) -> http.ClientHeaders fails { http.InvalidHeader } {
@@ -28,22 +28,22 @@ priv fn part(move pairs: Vec<(str, str)>) -> http.StubReply fails { http.Invalid
     reply(206, pairs, "cde")?
 }
 
-priv fn describe(move answer: http.StubReply, file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+priv fn describe(move answer: http.StubReply, file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
     let config = http.ClientStubConfig { default_reply: .Some(move answer) }
     provide { http.Client.Stub(move config), shunt.Source.End, Https("https") } {
         shunt.Source.describe(file)?
     }
 }
 
-priv fn fetch(move answer: http.StubReply, version: Option<str>, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+priv fn fetch(move answer: http.StubReply, version: Option<str>, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
     let config = http.ClientStubConfig { default_reply: .Some(move answer) }
     provide { http.Client.Stub(move config), shunt.Source.End, Https("https") } {
-        shunt.Source.fetch(place("f"), shunt.Described { size: 9, version: version.clone() }, range)?
+        shunt.Source.fetch(place("f"), shunt.Source.Described { size: 9, version: version.clone() }, range)?
     }
 }
 
-priv fn middle() -> Option<shunt.Range> {
-    .Some(shunt.Range { from: 2, len: 3 })
+priv fn middle() -> Option<shunt.Source.Range> {
+    .Some(shunt.Source.Range { from: 2, len: 3 })
 }
 
 test "describe takes the stated size, and only a strong ETag as the version" {
@@ -117,7 +117,7 @@ test "requests carry the range, the version condition, no content encoding and n
         let _ = shunt.Source.fetch(place("f"), known, middle())?
         http.ClientStubCtrl.set_default_reply(.Some(reply(200, [], "abcdefghi")?))
         let _ = shunt.Source.fetch(place("f"), known, .None)?
-        let _ = shunt.Source.fetch(place("f"), shunt.Described { size: 9, version: .None }, .None)?
+        let _ = shunt.Source.fetch(place("f"), shunt.Source.Described { size: 9, version: .None }, .None)?
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 4
         for request in sent {
@@ -167,7 +167,7 @@ test "an address this source cannot use sends nothing" {
         for address in ["sftp://h.test/data", "h.test/data", "https://", "https://h.test/data?x=1", "https://h.test/data#x"] {
             let described = try shunt.Source.describe(at(address))
             assert described.err() is .Some(.BadAddress(_))
-            let fetched = try shunt.Source.fetch(at(address), shunt.Described { size: 9, version: .None }, .None)
+            let fetched = try shunt.Source.fetch(at(address), shunt.Source.Described { size: 9, version: .None }, .None)
             assert fetched.err() is .Some(.BadAddress(_))
         }
         assert http.ClientStubCtrl.request_count() == 0
@@ -176,10 +176,10 @@ test "an address this source cannot use sends nothing" {
 
 test "a place that names another source goes to the source below" {
     provide { http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Https("https") } {
-        let other = shunt.Place { source: "other", address: "https://h.test/data", name: "f" }
+        let other = shunt.Source.Place { source: "other", address: "https://h.test/data", name: "f" }
         let described = try shunt.Source.describe(other)
         assert described.err() == .Some(.NoSource)
-        let fetched = try shunt.Source.fetch(other, shunt.Described { size: 9, version: .None }, .None)
+        let fetched = try shunt.Source.fetch(other, shunt.Source.Described { size: 9, version: .None }, .None)
         assert fetched.err() == .Some(.NoSource)
         assert http.ClientStubCtrl.request_count() == 0
     }
@@ -188,15 +188,15 @@ test "a place that names another source goes to the source below" {
 test "a website cannot be listed" {
     provide { http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Https("web"), HttpsWithToken("site", std.Redacted.new("secret")) } {
         for source in ["web", "site"] {
-            assert (try shunt.Source.list(shunt.Place { source: source.clone(), address: "https://h.test", name: "" }, .None)) is .Err(.CannotList(_))
+            assert (try shunt.Source.list(shunt.Source.Place { source: source.clone(), address: "https://h.test", name: "" }, .None)) is .Err(.CannotList(_))
         }
-        assert (try shunt.Source.list(shunt.Place { source: "other", address: "https://h.test", name: "" }, .None)) == .Err(.NoSource)
+        assert (try shunt.Source.list(shunt.Source.Place { source: "other", address: "https://h.test", name: "" }, .None)) == .Err(.NoSource)
         assert http.ClientStubCtrl.request_count() == 0
     }
 }
 
 test "each error status has its own cause" {
-    for (status, cause) in [(403u16, shunt.Failure.Forbidden), (404u16, .Missing), (412u16, .Changed)] {
+    for (status, cause) in [(403u16, shunt.Source.Error.Forbidden), (404u16, .Missing), (412u16, .Changed)] {
         let described = try describe(reply(status, [], "")?, place("f"))
         assert described.err() == .Some(cause.clone())
         let fetched = try fetch(reply(status, [], "")?, .None, middle())
@@ -220,7 +220,7 @@ test "a file longer than the smallest reply limit is read whole" {
     let big = http.StubReply.Ok { status: 200, body: Vec.filled<u8>(100_000, 'x') }
     let config = http.ClientStubConfig { default_reply: .Some(move big) }
     provide { http.Client.Stub(move config), shunt.Source.End, Https("https") } {
-        let got = shunt.Source.fetch(place("f"), shunt.Described { size: 100_000, version: .None }, .None)?
+        let got = shunt.Source.fetch(place("f"), shunt.Source.Described { size: 100_000, version: .None }, .None)?
         assert got.bytes.len() == 100_000
     }
 }
@@ -275,7 +275,7 @@ test "the redirect layer lets a redirect to a good reply succeed" {
         default_reply: .Some(.Ok { status: 302, headers: moved }),
     }
     provide { http.Client.Stub(move config), http.Client.Redirects(http.RedirectConfig {}), shunt.Source.End, Https("https") } {
-        let got = shunt.Source.fetch(place("f"), shunt.Described { size: 9, version: .Some("\"v2\"") }, middle())?
+        let got = shunt.Source.fetch(place("f"), shunt.Source.Described { size: 9, version: .Some("\"v2\"") }, middle())?
         assert got.bytes == std.bytes.of_str("cde")
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 2
