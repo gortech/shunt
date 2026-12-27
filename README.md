@@ -61,6 +61,15 @@ grants: [
 | `shunt.gcs` | Google Cloud Storage buckets, with or without a login: see [Google buckets](#google-buckets) |
 | `shunt.hf` | Hugging Face models, datasets and Spaces, with or without a token: see [Hugging Face](#hugging-face) |
 
+What each of them can do:
+
+| | List folders | Notice changes | Get an old version back | Compare whole files with a checksum |
+|---|---|---|---|---|
+| Websites | no | if the site sends a strong `ETag` | no | no |
+| S3 | yes | if the service sends a strong `ETag`, as Amazon does | no | no |
+| Google | yes | yes | if the bucket [keeps old versions](#old-versions) | yes |
+| Hugging Face | yes | yes | as long as the repository's history has it | yes |
+
 Leave out what you do not read from. `shunt.s3`, `shunt.gcs` and `shunt.hf` need `shunt.https`, so keep it if you use one
 of them. With your own source, you need only `shunt` and no grants.
 
@@ -81,6 +90,34 @@ of them. With your own source, you need only `shunt` and no grants.
 - Only shunt and the user running the program should be able to write to a `.Folder`. Old versions are never
   deleted. You can delete the whole folder when no program uses it. If it cannot be written, reads fail.
 
+- shunt does not start when a source cannot do what an option asks for, such as `listing: true` for a website. The error
+  names the folder.
+- While the program runs, `shunt.Control.abilities("/data")?` tells what can be done in a folder.
+
+## When something fails
+
+Code that reads files gets an ordinary file error. `log.last` has the reason. These reasons come from the source:
+
+| Reason | What it means | What helps |
+|---|---|---|
+| `Missing` | The server says that there is no such file. Only this is reported as "not found". | Check the name. |
+| `Forbidden` | The key is good, but may not read this file. | Ask for access. |
+| `Refused` | The server refuses the key, or does not know the bucket or repository. | Correct the settings. |
+| `Changed` | The file was replaced or deleted after shunt saw it. | Open it again. With `.Kept`, `.Recording` or `.Locked`, [accept the new data](#working-offline-and-with-the-same-data-every-time) first. |
+| `Unreachable` | There was no answer. | Try again later. |
+| `Busy` | The server has too much to do, or a problem of its own. | Try again later, or [add retries](#access-tokens-retries-and-redirects). |
+| `BadReply` | The answer is damaged, incomplete or something else than a file. | Look at the text beside it. |
+| `BadAddress` | The folder's address has the wrong form. | Correct the address. |
+| `CannotList` | A local folder could not hold a name in the listing. | Rename the file. |
+
+Some servers do not say everything:
+
+- A website answers "not found" for every file when the address of the folder is wrong, and some do so for
+  [a wrong token](#access-tokens-retries-and-redirects).
+- An S3 bucket that may not be listed calls a deleted file "forbidden". With `forbidden_is_missing: true`, shunt reports
+  a missing file, or a changed one if it saw the file before.
+- Hugging Face refuses whole repositories and never single files, so `forbidden_is_missing` does nothing there.
+
 ## Finding files
 
 With `listing: true`, code that lists or walks folders works on remote ones, unchanged:
@@ -93,7 +130,7 @@ for entry in std.fs_ops.walk_dir("/data/csv/by_year")? {
 ```
 
 - `shunt.s3` and `shunt.gcs` can list buckets and the folders in them, and `shunt.hf` can list repositories. Websites
-  cannot be listed, so do not use the option there.
+  cannot be listed.
 - A missing file costs two requests instead of one, because it could be a folder.
 - A listing is complete or it fails. It also fails when a local folder could not hold a name, such as a file and a
   folder with the same name. `log.last` says which one.
@@ -350,10 +387,12 @@ Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_
 - `describe` gives a file's size and version. Give a version only if it changes whenever the bytes do. When only a folder
   has the name, answer `Missing`.
 - `fetch` gives the bytes of the file or of a range, and the version they came from. A range can be as long as the file.
-- `list` gives what is directly in a folder. You can leave it out: the source then has no listings.
-- Pass requests for other source names on to `shunt.Source`, in `list` too. Otherwise the sources below yours cannot
-  list.
-- Answer `Refused` when a key is wrong, and `Forbidden` only when a good key may not read the file.
+- `list` gives what is directly in a folder. Without listings, answer `CannotList`.
+- `abilities` says what your source can do. shunt checks the folder options against it.
+- Pass requests for other source names on to `shunt.Source`, in all four. Write them all out: with `..`, shunt does not
+  notice that one is missing.
+- [When something fails](#when-something-fails) tells which failure to answer. `Busy` and `Refused` say nothing about the
+  file, and never answer `Missing` for them.
 - If the source works over HTTP, use the functions in [shunt/https/requests.blood](shunt/https/requests.blood). They send
   the requests and check that a reply holds exactly the bytes that were asked for. All packages here use them.
 - If the source itself uses `std.sys.Fs`, install it in a `provide` outside the one with `shunt.Remote`.
