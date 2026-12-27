@@ -22,6 +22,20 @@ test "a recording and its header match their published checksums in every combin
 
 @tag("live")
 @timeout(ms: 300_000)
+test "a file of a GitHub release, which GitHub redirects, matches its published checksum" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
+        for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+            let folder = shunt.Folder { path: "/data", source: "github", address: "https://github.com/jqlang/jq/releases/download/jq-1.8.1", fetch }
+            provide { shunt.Folders([folder]), shunt.https.Source("github", shunt.https.Config { redirects: true }), shunt.Remote } {
+                assert std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/jq-macos-arm64")?)) == "a9fe3ea2f86dfc72f6728417521ec9067b343277152b114f4e98d8cb0e263603"
+                assert !std.sys.Fs.exists("/data/no-such-file")?
+            }
+        }
+    }
+}
+
+@tag("live")
+@timeout(ms: 300_000)
 test "buckets that are open to everyone need no keys" {
     let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/s3", source: "amazon", address: "s3://noaa-ghcn-pds", listing: true },

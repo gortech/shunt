@@ -1,6 +1,7 @@
 namespace acceptance
 
-// Run this with hugging_face.sh, which makes the repository and sets the variables.
+// Run these with hugging_face.sh and hugging_face_s3.sh, which make the repository and the bucket and set
+// the variables.
 
 priv fn hugging_face(name: str) -> str needs { std.sys.Env } {
     std.sys.Env.var("SHUNT_HF_$name") ?? ""
@@ -71,6 +72,31 @@ test "a private Hugging Face repository is like a local folder, for a token that
         // The last one is a good token that may not read this repository.
         for wrong in ["", "hf_madeupmadeupmadeupmadeupmadeup", hugging_face("OTHER")] {
             assert outcome(report(wrong, .Newest)) == "Refused"
+        }
+    }
+}
+
+@tag("huggingface")
+@timeout(ms: 300_000)
+test "a bucket at Hugging Face's S3 service is read through its redirects" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        let keys = shunt.s3.Keys { id: hugging_face("S3_ID"), secret: std.Redacted.new(hugging_face("S3_SECRET")) }
+        let config = shunt.s3.Config { endpoint: .Some(hugging_face("S3_SERVICE")), keys: .Some(keys.clone()), redirects: true }
+        let want = std.sys.Fs.read(hugging_face("S3_FILE"))?
+        for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+            let folder = shunt.Folder { path: "/data", source: "s3", address: "s3://${hugging_face("S3_BUCKET")}/in", fetch, listing: true }
+            provide { shunt.Folders([folder.clone()]), shunt.s3.Source("s3", config), shunt.Remote } {
+                assert std.sys.Fs.list("/data")? == [std.sys.DirEntry { name: "numbers.txt", kind: .File }]
+                assert std.sys.Fs.read("/data/numbers.txt")? == want
+                assert !std.sys.Fs.exists("/data/no-such-file")?
+            }
+            // Otherwise this service redirects nothing, and the test shows nothing.
+            provide { shunt.Folders([folder.clone()]), shunt.s3.Source("s3", shunt.s3.Config { redirects: false, ..config.clone() }), shunt.Remote } {
+                assert (try std.sys.Fs.read("/data/numbers.txt")).is_err() && "${shunt.Control.last_causes(1)}".contains("a redirect to")
+            }
+            provide { shunt.Folders([folder]), shunt.s3.Source("s3", shunt.s3.Config { keys: .Some(shunt.s3.Keys { secret: std.Redacted.new("wrong"), ..keys.clone() }), ..config.clone() }), shunt.Remote } {
+                assert (try std.sys.Fs.read("/data/numbers.txt")).is_err() && "${shunt.Control.last_causes(1)}".contains("Refused")
+            }
         }
     }
 }
