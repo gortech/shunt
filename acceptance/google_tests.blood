@@ -28,8 +28,8 @@ priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse need
 priv fn ask_google(folder: shunt.Folder, access: shunt.gcs.Access) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [], folders: [] } }
-    provide { shunt.Source.End, shunt.gcs.Gcs("google", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.BadFolder { why, .. } => Answers { contract: [why], queries: [], folders: [] } }
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return not_started(why) }
+    provide { shunt.Source.End, shunt.gcs.Gcs("google", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.BadFolder { why, .. } => not_started(why) }
 }
 
 @tag("google")

@@ -21,8 +21,7 @@ priv fn abilities_at(folders: Folders, path: str) -> Abilities needs { Source } 
     Abilities { listing: can.listing && folder.listing, checksums: can.checksums && folder.fetch is .Whole, ..can }
 }
 
-/// Fails for the first folder with an option that its source cannot fulfil. A folder without a source
-/// passes, because a locked one with all its files needs none.
+/// A folder whose source is not installed passes, because a locked one with all its files needs none.
 priv fn check_abilities(folders: Folders) needs { Source } fails { BadFolder } {
     for folder in folders.list {
         let .Some(can) = abilities_of(folder)? else { continue }
@@ -31,7 +30,6 @@ priv fn check_abilities(folders: Folders) needs { Source } fails { BadFolder } {
     }
 }
 
-/// None when the folder's source is not installed.
 priv fn abilities_of(folder: Folder) -> Option<Abilities> needs { Source } fails { BadFolder } {
     match try Source.abilities(folder.source) {
         .Ok(can) => .Some(can),

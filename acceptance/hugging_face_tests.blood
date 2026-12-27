@@ -17,8 +17,8 @@ priv fn upload_to_hub(from: str, name: str) needs { std.sys.Env, std.sys.Process
 priv fn ask_hub(folder: shunt.Folder, access: shunt.hf.Access) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [], folders: [] } }
-    provide { shunt.Source.End, shunt.hf.Hf("hub", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.BadFolder { why, .. } => Answers { contract: [why], queries: [], folders: [] } }
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return not_started(why) }
+    provide { shunt.Source.End, shunt.hf.Hf("hub", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.BadFolder { why, .. } => not_started(why) }
 }
 
 priv fn report(token: str, data: shunt.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {

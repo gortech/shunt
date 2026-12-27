@@ -386,11 +386,11 @@ priv layer Source.Between(server: Shared<Mutex<Server>>, how: str, why: Failure)
 }
 
 /// What opening and reading `/data/f` gives, twice, with the causes.
-priv fn read_twice(folder: Folder, server: Shared<Mutex<Server>>, how: str, why: Failure) -> [str; 2] needs { std.sys.Fs } {
+priv fn read_twice(folder: Folder, server: Shared<Mutex<Server>>, how: str, failure: Failure) -> [str; 2] needs { std.sys.Fs } {
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
     let folders = Folders.new([folder.clone()]) catch { BadFolder { why, .. } => return [why, ""] }
-    provide { Source.End, Source.Scripted(server), Source.Between(server, how, why), Remote(folders, log) } {
+    provide { Source.End, Source.Scripted(server), Source.Between(server, how, failure), Remote(folders, log) } {
         let got = ["", ""]
         for i in 0..2 {
             got[i] = match kind_of(try std.sys.Fs.read("/data/f")) {

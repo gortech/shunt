@@ -3,7 +3,7 @@ namespace shunt
 /// Serves the files of `folders` as a read-only file service, from the installed [[Source]]s.
 /// Every other path is refused, the local disk included. `log` holds the reason for the last
 /// refusal or failure, which the caller's own error cannot carry. Installing it fails when a folder has
-/// an option that its source cannot fulfil.
+/// an option that its source cannot fulfil, or when a source does not say what it can do.
 ///
 /// Every operation is written out. Forwarding the rest with `..` would send any operation that
 /// is forgotten here, or added to Blood later, to the real disk.

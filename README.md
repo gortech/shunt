@@ -90,8 +90,8 @@ of them. With your own source, you need only `shunt` and no grants.
 - Only shunt and the user running the program should be able to write to a `.Folder`. Old versions are never
   deleted. You can delete the whole folder when no program uses it. If it cannot be written, reads fail.
 
-- shunt does not start when a source cannot do what an option asks for, such as `listing: true` for a website. The error
-  names the folder.
+- shunt does not start when a source cannot do what an option asks for, such as `listing: true` for a website. The
+  `why` of the error `shunt.BadFolder` tells the reason. Blood shows only the error's name if the program does not catch it.
 - While the program runs, `shunt.Control.abilities("/data")?` tells what can be done in a folder.
 
 ## When something fails
