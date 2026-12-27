@@ -121,3 +121,37 @@ test "a file of 10.8 MB is read whole, past the HTTP client's default size limit
         assert checksum("slpdb", "slp01a.dat", .Whole, .Memory)? == "80f04f98de84c6e342ffda59b597c70d956501f1a827cf2fea04d112c8cd7257"
     }
 }
+
+@tag("live")
+@timeout(ms: 300_000)
+test "files have the dates that their servers give" {
+    let glue = "bcdcba79d07bc864c1c254ccfcedcce55bcc9a8c"
+    let folders: Vec<shunt.Folder> = [
+        shunt.Folder { path: "/web", source: "web", address: "https://noaa-ghcn-pds.s3.amazonaws.com" },
+        shunt.Folder { path: "/s3", source: "amazon", address: "s3://noaa-ghcn-pds" },
+        shunt.Folder { path: "/google", source: "google", address: "gs://gcp-public-data-landsat" },
+        shunt.Folder { path: "/hf", source: "hf", address: "hf://datasets/nyu-mll/glue@$glue", listing: true },
+        shunt.Folder { path: "/again", source: "hf", address: "hf://datasets/nyu-mll/glue@$glue" },
+        shunt.Folder { path: "/github", source: "web", address: "https://github.com/jqlang/jq/releases/download/jq-1.8.1" },
+        shunt.Folder { path: "/raw", source: "web", address: "https://raw.githubusercontent.com/jqlang/jq/jq-1.8.1" },
+    ]
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
+        provide {
+            shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config { redirects: true }), shunt.s3.Source("amazon", shunt.s3.Config {})
+            shunt.gcs.Source("google", shunt.gcs.Config {}), shunt.hf.Source("hf", shunt.hf.Config {}), shunt.Remote
+        } {
+            assert !std.sys.Fs.list("/hf")?.is_empty()
+            for (path, date) in [
+                ("/web/ghcnd-countries.txt", "2023-02-03T22:32:30Z"), ("/s3/ghcnd-countries.txt", "2023-02-03T22:32:30Z"),
+                ("/google/index.csv.gz", "2022-01-20T04:05:43.15Z"),
+                // A folder that was listed knows them without another question.
+                ("/hf/README.md", "2024-01-30T07:41:18Z"), ("/again/README.md", "2024-01-30T07:41:18Z"), ("/again/.gitattributes", "2022-01-25T15:34:03Z"),
+                ("/github/sha256sum.txt", "2025-07-01T11:49:37Z"),
+                // This server gives none.
+                ("/raw/README.md", "1970-01-01T00:00:00Z"),
+            ] {
+                assert "$path ${std.time.format_rfc3339(std.sys.Fs.stat(path)?.modified)}" == "$path $date"
+            }
+        }
+    }
+}
