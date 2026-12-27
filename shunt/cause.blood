@@ -37,7 +37,6 @@ pub struct Cause {
 /// must not fill the memory.
 const REMEMBERED: u64 = 1_000
 
-/// The newest cause is at the back.
 priv struct Log {
     causes: std.VecDeque<Cause>
 }

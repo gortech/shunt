@@ -364,7 +364,7 @@ test "neither the token nor a signed address is shown" {
             serve(about(5, HELLO_SHA, OLD), reply(302, [("Location", signed.clone())], ""), OLD)
             on(signed, next.clone())
             let (got, told) = read(data(), with_token("hf_mine"), "f")
-            assert got == "Input/output error" && !told.is_empty()
+            assert got == "Input/output error" && told.contains("Why.Source")
             assert !told.contains("secret") && !told.contains("hf_mine")
         }
         for why in failures(with_token("hf_mine"), said(401, "", "Token hf_mine is wrong.")) { assert why == .Refused("status 401, Token ... is wrong.") }

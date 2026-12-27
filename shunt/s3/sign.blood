@@ -18,7 +18,6 @@ pub struct Keys {
     pub session_token: Option<std.Redacted<str>> = .None
 }
 
-/// Such as when the environment variable that a program reads is not set.
 priv fn nothing_empty(config: Config) fails { shunt.Source.Error } {
     if config.endpoint == .Some("") { fail .BadAddress("the setting `endpoint` is empty") }
     if config.region_name.is_empty() { fail .BadAddress("the setting `region_name` is empty") }

@@ -18,27 +18,21 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
         if file.source != name { return shunt.Source.describe(file)? }
         let place = hf_place(file)?
         let token = token_of(config)?
-        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
-            hf_describe(token, held, place) catch { why => fail cleaned(why) }
-        }
+        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } { hf_describe(token, held, place)? }
     }
 
     fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         let place = hf_place(file)?
         let token = token_of(config)?
-        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
-            hf_fetch(token, place, known, range) catch { why => fail cleaned(why) }
-        }
+        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } { hf_fetch(token, place, known, range)? }
     }
 
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         let place = hf_place(folder)?
         let token = token_of(config)?
-        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
-            hf_list(token, held, place, enough) catch { why => fail cleaned(why) }
-        }
+        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } { hf_list(token, held, place, enough)? }
     }
 
     fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
@@ -64,19 +58,6 @@ priv layer WithToken(token: str): http.Client needs { http.Client } {
         http.Client.open(request)?
     }
     ..
-}
-
-/// What Hugging Face says about an error can contain signed download addresses.
-priv fn cleaned(why: shunt.Source.Error) -> shunt.Source.Error {
-    match why {
-        .Unreachable(text) => .Unreachable(shunt.https.without_url_queries(text)),
-        .Busy(text) => .Busy(shunt.https.without_url_queries(text)),
-        .BadReply(text) => .BadReply(shunt.https.without_url_queries(text)),
-        .BadAddress(text) => .BadAddress(shunt.https.without_url_queries(text)),
-        .CannotList(text) => .CannotList(shunt.https.without_url_queries(text)),
-        .Refused(text) => .Refused(shunt.https.without_url_queries(text)),
-        .Missing | .Forbidden | .Changed | .NoSource => why.clone(),
-    }
 }
 
 priv struct Place {
@@ -276,7 +257,8 @@ priv fn hf_refusal(reply: http.ClientResponse, token: str, gone: [str], meaning:
     if !token.is_empty() { message = std.text.replace(message, token, "...") }
     message = message[..std.text.floor_char_boundary(message, 300)].clone()
     let told = if code.is_empty() || message.is_empty() { "$code$message" } else { "$code: $message" }
-    let why = "status ${reply.status}, ${if told.is_empty() { "no reason given" } else { told }}"
+    // The message can contain a signed download address.
+    let why = shunt.https.without_url_queries("status ${reply.status}, ${if told.is_empty() { "no reason given" } else { told }}")
     if busy { fail .Busy(why) }
     fail .Refused(why)
 }
