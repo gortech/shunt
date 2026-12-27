@@ -1,6 +1,7 @@
 namespace shunt
 
 /// What [[refresh]] brings up to date.
+@derive(Copy)
 pub struct Refresh {
     /// Every file and folder below the path too, as far as shunt remembers something about it.
     pub deep: bool = false
