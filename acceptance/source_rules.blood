@@ -49,7 +49,7 @@ pub fn broken_rules(source: str, address: str, bad_address: str, put: (Situation
 
     let _ = put(.Fine, false)
     let known = try shunt.Source.describe(shunt.Place { source: source.clone(), address: address.clone(), name: "f" })
-    if (known is .Ok(file) && file.version is .None && can.versions is .Always) || (known is .Ok(file) && file.version is .Some(_) && can.versions is .Never) { lines.push("versions: ${can.versions} is not true") }
+    if known is .Ok(file) && ((file.version is .None && can.versions is .Always) || (file.version is .Some(_) && can.versions is .Never)) { lines.push("versions: ${can.versions} is not true") }
     if put(.OldVersionKept, true) == (can.old_versions is .Never) { lines.push("old versions: ${can.old_versions} is not true") }
     if !can.listing && !((try shunt.Source.list(shunt.Place { source: source.clone(), address: address.clone(), name: "" }, .None)) is .Err(.CannotList(_))) { lines.push("a source without listings does not say so") }
 
@@ -70,7 +70,6 @@ pub fn broken_rules(source: str, address: str, bad_address: str, put: (Situation
                     }
                     let how = "$now${if later { " later" } else { "" }}, $op, ${if fetch == .Whole { "whole" } else { "in pieces" }}, ${data_name(which)}${if forbidden_is_missing { ", forbidden is missing" } else { "" }}"
                     if got != want { lines.push("$how: $got, not $want") }
-                    // Trouble that passes must leave no trace.
                     if now is .Refused | .Busy(_) | .NoConnection | .CutShort && after != "old bytes" { lines.push("$how, and then all is fine again: $after") }
                 }
             }

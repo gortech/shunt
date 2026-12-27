@@ -385,7 +385,6 @@ priv layer Source.Between(server: Shared<Mutex<Server>>, how: str, why: Failure)
     ..
 }
 
-/// What opening and reading `/data/f` gives, twice, with the causes.
 priv fn read_twice(folder: Folder, server: Shared<Mutex<Server>>, how: str, failure: Failure) -> [str; 2] needs { std.sys.Fs } {
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)

@@ -45,7 +45,6 @@ test "a folder whose source is not installed fails, and the program can read why
 
 priv fn can(change: Abilities) -> Result<Abilities, Failure> { .Ok(change) }
 
-/// Why shunt does not start with this folder and a source that answers this, by the folder's path.
 priv fn refused_start(folder: Folder, abilities: Result<Abilities, Failure>) -> Option<BadFolder> needs { std.sys.Fs } fails { BadFolder } {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
