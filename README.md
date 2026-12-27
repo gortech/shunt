@@ -84,7 +84,8 @@ of them. With your own source, you need only `shunt` and no grants.
 | `listing` | `false` | `true`: the folder and the folders inside it can be listed: see below |
 
 - With `.Newest`, every open asks the source for the file's version. Kept bytes are used only if it is unchanged.
-- An open file never mixes versions. If it changes while you read it in pieces, the read fails.
+- An open file never mixes versions. If it changes while you read it in pieces, the read fails, unless the source can
+  still give the old version.
 - A file without a version is refused with `.Pieces`. With `.Newest` it is fetched at every open and never saved to a
   folder.
 - Only shunt and the user running the program should be able to write to a `.Folder`. Old versions are never
@@ -100,7 +101,7 @@ Code that reads files gets an ordinary file error. `log.last` has the reason. Th
 
 | Reason | What it means | What helps |
 |---|---|---|
-| `Missing` | The server says that there is no such file. Only this is reported as "not found". | Check the name. |
+| `Missing` | The server says that there is no such file. The program sees "not found". | Check the name. |
 | `Forbidden` | The key is good, but may not read this file. | Ask for access. |
 | `Refused` | The server refuses the key, or does not know the bucket or repository. | Correct the settings. |
 | `Changed` | The file was replaced or deleted after shunt saw it. | Open it again. With `.Kept`, `.Recording` or `.Locked`, [accept the new data](#working-offline-and-with-the-same-data-every-time) first. |
@@ -109,13 +110,14 @@ Code that reads files gets an ordinary file error. `log.last` has the reason. Th
 | `BadReply` | The answer is damaged, incomplete or something else than a file. | Look at the text beside it. |
 | `BadAddress` | The folder's address has the wrong form. | Correct the address. |
 | `CannotList` | A local folder could not hold a name in the listing. | Rename the file. |
+| `NoSource` | No installed source has the name that the folder gives. | Install the source, or correct the name. |
 
 Some servers do not say everything:
 
 - A website answers "not found" for every file when the address of the folder is wrong, and some do so for
   [a wrong token](#access-tokens-retries-and-redirects).
 - An S3 bucket that may not be listed calls a deleted file "forbidden". With `forbidden_is_missing: true`, shunt reports
-  a missing file, or a changed one if it saw the file before.
+  a missing file, or a changed one if the file went away while shunt was reading it.
 - Hugging Face refuses whole repositories and never single files, so `forbidden_is_missing` does nothing there.
 
 ## Finding files

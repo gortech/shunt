@@ -412,16 +412,21 @@ test "a file that goes away after shunt asked about it has changed" {
                 (.Forbidden, true, "Changed"),
                 (.Forbidden, false, "Permission denied: Failure.Forbidden"),
             ] {
-                let server = serving("f", "older")
-                defer Shared.release_mutex<Server>(move server)
-                provide { std.sys.MemFs } {
+                for version in ["v1", ""] {
+                    // Without a version, only whole files can be read.
+                    if version.is_empty() && fetch is .Pieces { continue }
+                    let server = serving("f", "older")
+                    defer Shared.release_mutex<Server>(move server)
+                    change(server, "f", "older", version)
                     let folder = Folder { fetch, data: which.clone(), forbidden_is_missing, ..data() }
-                    if which is .Locked(_) { assert read_once(Folder { data: .Recording("/data.lock"), ..folder.clone() }, server) == .Ok("older") }
-                    // A file with a note is not asked about again.
-                    let noted = which is .Locked(_) || (which is .Recording(_) && fetch is .Pieces)
-                    let got = read_twice(folder, server, "gone", why)
-                    assert got[0].contains(want)
-                    assert if noted { got[1] == got[0] } else { got[1] == "not found" }
+                    provide { std.sys.MemFs } {
+                        if which is .Locked(_) { assert read_once(Folder { data: .Recording("/data.lock"), ..folder.clone() }, server) == .Ok("older") }
+                        let noted = which is .Locked(_) || (which is .Recording(_) && fetch is .Pieces)
+                        let got = read_twice(folder, server, "gone", why)
+                        assert got[0].contains(want)
+                        // Only a file without a note, or without a version, is asked about again.
+                        assert got[1].contains(if !noted { "not found" } else if version.is_empty() { "Changed" } else { want })
+                    }
                 }
             }
         }

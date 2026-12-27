@@ -17,8 +17,8 @@ priv fn abilities_at(folders: Folders, path: str) -> Abilities needs { Source } 
     }
     let folder: view Folder = folders.list[i]
     let .Some(can) = abilities_of(folder)? else { fail unusable(folder, "no source named `${folder.source}` is installed") }
-    // Parts of a file cannot be compared with the checksum of the whole.
-    Abilities { listing: can.listing && folder.listing, checksums: can.checksums && folder.fetch is .Whole, ..can }
+    // The start has refused `listing: true` on a source without listings. Parts of a file cannot be compared with the checksum of the whole.
+    Abilities { listing: folder.listing, checksums: can.checksums && folder.fetch is .Whole, ..can }
 }
 
 /// A folder whose source is not installed passes, because a locked one with all its files needs none.

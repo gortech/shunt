@@ -342,7 +342,7 @@ test "only an answer about the file makes it missing or changed" {
             for why in failures(Access {}, said(status, "EntryNotFound", "m")) { assert why is .BadReply(_) }
         }
         for status in [429u16, 500, 503] {
-            for why in failures(with_token("s3cret"), said(status, "", "wait, s3cret")) { assert why == .Busy("status $status, wait, ...") }
+            for why in failures(with_token("s3cret"), said(status, "", "wait, s3cret, see https://cdn.test/f?sig=s")) { assert why == .Busy("status $status, wait, ..., see https://cdn.test/f?...") }
         }
         for why in failures(Access {}, .Err { kind: .Transport { detail: "cut" } }) { assert why is .Unreachable(_) }
     }
