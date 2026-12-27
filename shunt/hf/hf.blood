@@ -1,0 +1,281 @@
+namespace shunt.hf
+
+/// How to reach Hugging Face. Without a token, only public repositories can be read.
+pub struct Access {
+    /// shunt never looks for a token by itself, and never leaves it out when it is refused.
+    pub token: Option<std.Redacted<str>> = .None
+}
+
+/// Files in Hugging Face repositories, for folders whose source is `name`. Their addresses look like
+/// `hf://owner/name/folder` for a model, and `hf://datasets/owner/name/folder` or
+/// `hf://spaces/owner/name/folder` for the others. `@` after the name chooses a branch, a tag or a
+/// commit. Other sources do not get the token in `access`.
+pub layer Hf(name: str, access: Access): shunt.Source needs { shunt.Source, http.Client, std.sys.Clock } {
+    let held: std.sync.Mutex<Seen> = nothing_seen()
+    defer forget(move held)
+
+    fn describe(file: shunt.Place) -> shunt.Described fails { shunt.Failure } {
+        if file.source != name { return shunt.Source.describe(file)? }
+        let place = hf_place(file)?
+        let token = token_of(access)?
+        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
+            hf_describe(token, held, place) catch { why => fail cleaned(why) }
+        }
+    }
+
+    fn fetch(file: shunt.Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched fails { shunt.Failure } {
+        if file.source != name { return shunt.Source.fetch(file, known, range)? }
+        let place = hf_place(file)?
+        let token = token_of(access)?
+        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
+            hf_fetch(token, place, known, range) catch { why => fail cleaned(why) }
+        }
+    }
+
+    fn list(folder: shunt.Place, enough: Option<u64>) -> Vec<shunt.Entry> fails { shunt.Failure } {
+        if folder.source != name { return shunt.Source.list(folder, enough)? }
+        let place = hf_place(folder)?
+        let token = token_of(access)?
+        provide { http.Client.Redirects(http.RedirectConfig {}), WithToken(token) } {
+            hf_list(token, held, place, enough) catch { why => fail cleaned(why) }
+        }
+    }
+}
+
+priv fn token_of(access: Access) -> str fails { shunt.Failure } {
+    let .Some(token) = access.token else { return "" }
+    if token.expose().is_empty() { fail .Refused("the access token is empty") }
+    token.expose().to_owned()
+}
+
+const SITE: str = "https://huggingface.co"
+
+/// `http.Client.Redirects` below it drops the header on the way to another server.
+priv layer WithToken(token: str): http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if token.is_empty() || !req.url.starts_with("$SITE/") { return http.Client.open(req)? }
+        let request = req.clone()
+        request.headers.set("Authorization", "Bearer $token") catch { err => fail .Request { method: req.method, url: req.url.clone(), kind: .InvalidHeader { err } } }
+        http.Client.open(request)?
+    }
+    ..
+}
+
+/// Signed download addresses let anyone read the file, and errors of the HTTP client contain them.
+priv fn cleaned(why: shunt.Failure) -> shunt.Failure {
+    match why {
+        .Unreachable(text) => .Unreachable(without_url_queries(text)),
+        .BadReply(text) => .BadReply(without_url_queries(text)),
+        .BadAddress(text) => .BadAddress(without_url_queries(text)),
+        .CannotList(text) => .CannotList(without_url_queries(text)),
+        .Refused(text) => .Refused(without_url_queries(text)),
+        .Missing | .Forbidden | .Changed | .NoSource => why.clone(),
+    }
+}
+
+priv fn without_url_queries(text: str) -> str {
+    let words = text.split(" ").map { word =>
+        let cut = std.text.split_once(word, "?") catch { std.NotFound {} => return word.clone() }
+        if cut.before.contains("://") { "${cut.before}?..." } else { word.clone() }
+    }
+    std.text.join(words, " ")
+}
+
+priv struct Place {
+    /// `models`, `datasets` or `spaces`.
+    kind: str
+    /// `owner/name`.
+    repo: str
+    /// A branch, a tag or a commit.
+    branch: str
+    path: str
+}
+
+priv fn hf_place(place: shunt.Place) -> Place fails { shunt.Failure } {
+    let address: view str = place.address
+    let rest = std.text.strip_prefix(address, "hf://") catch { _ => fail .BadAddress("not an hf:// address: $address") }
+    if rest == "buckets" || rest.starts_with("buckets/") { fail .BadAddress("storage buckets are not supported: $address") }
+    let kind = "models"
+    for other in ["datasets", "spaces"] {
+        if (try std.text.strip_prefix(rest, "$other/")) is .Ok(inner) {
+            kind = other.clone()
+            rest = inner.clone()
+            break
+        }
+    }
+    let (owner, tail) = cut_at(rest, "/")
+    if !rest.contains("/") || owner.is_empty() { fail .BadAddress("no owner before the repository's name in $address") }
+    let (named, folder) = cut_at(tail, "/")
+    let (repo, branch) = cut_at(named, "@")
+    if repo.is_empty() { fail .BadAddress("no repository name after the owner in $address") }
+    if named.contains("@") {
+        // These two kinds of branch have a `/` in their names, and are written as they are.
+        for start in ["refs/convert/", "refs/pr/"] {
+            if (try std.text.strip_prefix("$branch/$folder", start)) is .Ok(inner) {
+                let (last, after) = cut_at(inner, "/")
+                if last.is_empty() { fail .BadAddress("no branch after the @ in $address") }
+                branch = "$start$last"
+                folder = after
+                break
+            }
+        }
+        branch = decoded(branch) catch { _ => fail .BadAddress("the branch cannot be read in $address") }
+        if branch.is_empty() { fail .BadAddress("no branch after the @ in $address") }
+    } else {
+        branch = "main"
+    }
+    folder = std.text.strip_suffix(folder, "/") ?? folder.clone()
+    let path = if folder.is_empty() { place.name.clone() } else if place.name.is_empty() { folder } else { "$folder/${place.name}" }
+    Place { kind, repo: "$owner/$repo", branch, path }
+}
+
+priv fn cut_at(text: str, mark: str) -> (str, str) {
+    match try std.text.split_once(text, mark) {
+        .Ok(cut) => (cut.before.clone(), cut.after.clone()),
+        .Err(_) => (text.clone(), ""),
+    }
+}
+
+priv fn decoded(text: str) -> str fails { std.Malformed } {
+    let out = ""
+    std.url.decode_component(text, mut out)?
+    out
+}
+
+/// Whether `text` is a whole commit or hash: 40 digits in a repository that uses SHA-1, and 64 in one
+/// that uses SHA-256.
+priv fn is_whole(text: str) -> bool {
+    (text.len() == 40 || text.len() == 64) && std.enc.is_lower_hex(text)
+}
+
+priv fn api_url(place: Place, question: str) -> str fails { shunt.Failure } {
+    let url = shunt.https.file_url(SITE, "api/${place.kind}/${place.repo}/$question")?
+    url.push("/")
+    std.url.encode_component(mut url, place.branch)
+    url
+}
+
+@derive(std.Json)
+priv struct Question {
+    paths: Vec<str>
+    /// Asks for the commit that last changed each file.
+    expand: bool
+}
+
+@derive(std.Json)
+priv struct Item {
+    @std.Json(rename: "type")
+    kind: str
+    path: str
+    size: Option<u64> = .None
+    oid: str = ""
+    /// Only for a file that is stored apart. The rest is then about the text that stands in for it.
+    lfs: Option<Lfs> = .None
+    @std.Json(rename: "lastCommit")
+    last: Option<Commit> = .None
+}
+
+@derive(std.Json)
+priv struct Lfs {
+    oid: str
+    size: u64
+}
+
+@derive(std.Json)
+priv struct Commit {
+    id: str
+}
+
+priv fn hf_describe(token: str, held: std.sync.Mutex<Seen>, place: Place) -> shunt.Described needs { http.Client, std.sys.Clock } fails { shunt.Failure } {
+    let named = if is_fixed(place) { look_up(token, held, place)? } else { ask_about(token, place)? }
+    let .File(known) = named else { fail .Missing }
+    known
+}
+
+priv fn ask_about(token: str, place: Place) -> Named needs { http.Client, std.sys.Clock } fails { shunt.Failure } {
+    let request = http.ClientRequest.post(api_url(place, "paths-info")?).with_json(Question { paths: [place.path.clone()], expand: !is_fixed(place) })
+    // The program's own `Retry` never repeats a POST, and this one only asks.
+    let reply = provide { http.Client.Retry(http.RetryConfig.backoff(http.BackoffOptions { retry_non_idempotent: true, respect_retry_after: false })) } {
+        shunt.https.send(request)?
+    }
+    hf_refusal(reply, token, [], .Missing)?
+    shunt.https.check(reply, 200)?
+    let items = std.json.decode<Vec<Item>>(std.text.from_utf8_lossy(reply.body)) catch { _ => fail .BadReply("the reply does not describe a file") }
+    // A name that is not in the repository is left out.
+    if items.is_empty() { return .Nothing }
+    if items.len() != 1 || items[0].path != place.path { fail .BadReply("the reply is about another file") }
+    named_of(items[0], place.branch)?
+}
+
+priv fn named_of(item: Item, branch: str) -> Named fails { shunt.Failure } {
+    if item.kind == "directory" { .Folder } else { .File(described(item, branch)?) }
+}
+
+/// The version is the commit that last changed the file, so that it can be asked for later, and the
+/// hash to compare its bytes with. A commit in the address takes the first place.
+priv fn described(item: Item, branch: str) -> shunt.Described fails { shunt.Failure } {
+    if item.kind != "file" { fail .BadReply("`${item.path}` is neither a file nor a folder") }
+    let commit = if is_whole(branch) { branch.clone() } else if item.last is .Some(last) { last.id.clone() } else { "" }
+    let (hash, stated) = if item.lfs is .Some(real) { (real.oid.clone(), real.size) } else {
+        let .Some(size) = item.size else { fail .BadReply("no stated size") }
+        (item.oid.clone(), size)
+    }
+    let version = "$commit-$hash"
+    let _ = parts_of(version) catch { _ => fail .BadReply("no commit and hash for `${item.path}`") }
+    shunt.Described { size: stated, version: .Some(version) }
+}
+
+/// The commit and the hash in a version, which can come from a lockfile.
+priv fn parts_of(version: str) -> (str, str) fails { shunt.Failure } {
+    let (commit, hash) = cut_at(version, "-")
+    if !is_whole(commit) || !is_whole(hash) { fail .BadReply("not a version of a Hugging Face file: $version") }
+    (commit, hash)
+}
+
+priv fn hf_fetch(token: str, place: Place, known: shunt.Described, range: Option<shunt.Range>) -> shunt.Fetched needs { http.Client } fails { shunt.Failure } {
+    let (commit, hash) = parts_of(known.version ?? "")?
+    let kind = if place.kind == "models" { "" } else { "${place.kind}/" }
+    let url = shunt.https.file_url(SITE, "$kind${place.repo}/resolve/$commit/${place.path}")?
+    // The version is in the address. It is no ETag, so `known` goes on without one.
+    let unversioned = shunt.Described { size: known.size, version: .None }
+    let reply = shunt.https.ask_for_file(url, unversioned, range)?
+    // The file was there with this version.
+    hf_refusal(reply, token, ["EntryNotFound", "RevisionNotFound"], .Changed)?
+    let bytes = shunt.https.fetched(move reply, unversioned, range)?.bytes
+    // The hash is that of the whole file, so parts cannot be compared with it.
+    if range is .None && !has_hash(bytes, hash) { fail .BadReply("the bytes do not have the hash that Hugging Face gives") }
+    // A commit never changes, so these are the bytes of the version that was asked for.
+    shunt.Fetched { bytes, version: known.version.clone() }
+}
+
+/// `hash` is the SHA-256 of a file that is stored apart, or Git's hash of one in the repository.
+// shortcut: Hugging Face is adding a storage for large files that has neither ("Xet V2"). They fail here
+// when they are read whole. Add its hash when public repositories use it.
+priv fn has_hash(bytes: [u8], hash: str) -> bool {
+    let start = std.bytes.of_str("blob ${bytes.len()}\0")
+    if hash.len() == 40 {
+        let sum = std.crypto.Sha1.new()
+        sum.update(start)
+        sum.update(bytes)
+        return std.enc.hex_str(sum.finish()) == hash
+    }
+    if std.enc.hex_32(std.crypto.sha256(bytes)) == hash { return true }
+    let sum = std.crypto.Sha256.new()
+    sum.update(start)
+    sum.update(bytes)
+    std.enc.hex_str(sum.finish()) == hash
+}
+
+/// Fails when a request is refused. Only the error codes in `gone` are about the file, and they mean
+/// `meaning`. All others are about the token, the repository, the branch or the number of requests,
+/// and must not look like a missing or forbidden file.
+priv fn hf_refusal(reply: http.ClientResponse, token: str, gone: [str], meaning: shunt.Failure) fails { shunt.Failure } {
+    if reply.status < 400 || reply.status >= 500 || reply.status == 416 { return }
+    let code = reply.headers.get("X-Error-Code") ?? ""
+    if reply.status == 404 && (gone.any { one => one == code }) { fail meaning.clone() }
+    let message = std.text.trim(reply.headers.get("X-Error-Message") ?? "").split("\n")[0].clone()
+    if !token.is_empty() { message = std.text.replace(message, token, "...") }
+    message = message[..std.text.floor_char_boundary(message, 300)].clone()
+    let told = if code.is_empty() || message.is_empty() { "$code$message" } else { "$code: $message" }
+    fail .Refused("status ${reply.status}, ${if told.is_empty() { "no reason given" } else { told }}")
+}

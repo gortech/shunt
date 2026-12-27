@@ -1,0 +1,145 @@
+namespace shunt.hf
+
+/// The most entries that Hugging Face puts on one page.
+const PAGE: u64 = 1_000
+
+/// What Hugging Face said about the names at a commit. They never change, so it is not asked twice.
+priv struct Seen {
+    names: Map<str, Named> = Map.new()
+    /// Folders of which every entry is known.
+    listed: Map<str, Vec<shunt.Entry>> = Map.new()
+    /// Folders that go on after their first page, whose entries are known one by one.
+    long: Set<str> = Set.new()
+}
+
+priv enum Named {
+    File(shunt.Described)
+    Folder
+    Nothing
+}
+
+priv fn nothing_seen() -> std.sync.Mutex<Seen> { std.sync.Mutex.new<Seen>(Seen {}) }
+
+priv fn forget(move held: std.sync.Mutex<Seen>) { let _ = std.sync.Mutex.into_inner(move held) }
+
+priv fn is_fixed(place: Place) -> bool { is_whole(place.branch) }
+
+priv fn key_of(place: Place) -> str { "${place.kind}/${place.repo}/${place.branch}/${place.path}" }
+
+priv fn folder_of(place: Place) -> Place {
+    let above = match try std.text.rsplit_once(place.path, "/") {
+        .Ok(cut) => cut.before.clone(),
+        .Err(_) => "",
+    }
+    Place { path: above, ..place.clone() }
+}
+
+priv fn recall(held: std.sync.Mutex<Seen>, place: Place) -> Option<Named> {
+    let (name, folder) = (key_of(place), key_of(folder_of(place)))
+    held.with { mut seen =>
+        let named = seen.names.lookup(name)
+        if named is .None && seen.listed.contains(folder) { .Some(.Nothing) } else { named }
+    }
+}
+
+/// `whole` says that `items` are all that is in the folder. A page that was cut short must not say so:
+/// the files after it would be reported as missing.
+priv fn remember(held: std.sync.Mutex<Seen>, folder: Place, items: Vec<Item>, whole: bool) fails { shunt.Failure } {
+    let named: Vec<(str, Named)> = []
+    for item in items {
+        named.push((key_of(Place { path: item.path.clone(), ..folder.clone() }), named_of(item, folder.branch)?))
+    }
+    held.with { mut seen =>
+        for (key, about) in move named { seen.names.insert(key, move about) }
+        if whole { seen.listed.insert(key_of(folder), entries_of(items)) } else { let _ = seen.long.insert(key_of(folder)) }
+    }
+}
+
+priv fn entries_of(items: Vec<Item>) -> Vec<shunt.Entry> {
+    items.map { item =>
+        let parts = item.path.split("/")
+        shunt.Entry { name: parts[parts.len() - 1].clone(), is_folder: item.kind == "directory" }
+    }
+}
+
+/// Looks a name up at a commit. The first question about a folder asks for its first page, which
+/// answers for most folders everything that is asked later.
+///
+/// No lock is held while Hugging Face answers, so tasks that start together may ask the same.
+priv fn look_up(token: str, held: std.sync.Mutex<Seen>, place: Place) -> Named needs { http.Client, std.sys.Clock } fails { shunt.Failure } {
+    if recall(held, place) is .Some(named) { return named }
+    let folder = folder_of(place)
+    let folder_key = key_of(folder)
+    let long = held.with { mut seen => seen.long.contains(folder_key) }
+    if !long {
+        let (items, whole) = read_folder(token, folder, .Some(PAGE)) catch {
+            why => {
+                if why is .Missing {
+                    // Only this name: what should be its folder can be a file.
+                    held.with { mut seen => seen.names.insert(key_of(place), .Nothing) }
+                    return .Nothing
+                }
+                fail why
+            }
+        }
+        remember(held, folder, items, whole)?
+        if recall(held, place) is .Some(named) { return named }
+    }
+    let named = ask_about(token, place)?
+    held.with { mut seen => seen.names.insert(key_of(place), named.clone()) }
+    named
+}
+
+priv fn hf_list(token: str, held: std.sync.Mutex<Seen>, place: Place, enough: Option<u64>) -> Vec<shunt.Entry> needs { http.Client } fails { shunt.Failure } {
+    if is_fixed(place) {
+        let folder_key = key_of(place)
+        let known = held.with { mut seen => seen.listed.lookup(folder_key) }
+        if known is .Some(entries) { return entries }
+        match recall(held, place) {
+            .Some(.File(_)) | .Some(.Nothing) => fail .Missing,
+            // It is there, and shunt wants to know no more.
+            .Some(.Folder) if enough is .Some(_) => return [],
+            _ => (),
+        }
+    }
+    let (items, _) = read_folder(token, place, enough)?
+    if is_fixed(place) && enough is .None { remember(held, place, items, true)? }
+    entries_of(items)
+}
+
+/// The entries directly in a folder, and whether these are all. With `want`, it stops when it has
+/// that many.
+priv fn read_folder(token: str, folder: Place, want: Option<u64>) -> (Vec<Item>, bool) needs { http.Client } fails { shunt.Failure } {
+    let start = if folder.path.is_empty() { "" } else { "${folder.path}/" }
+    let url = api_url(folder, "tree")?
+    // With a `/` at its end, the address of the top folder is redirected.
+    if !folder.path.is_empty() { url = shunt.https.file_url(url, folder.path)? }
+    url.push("?limit=${std.num.min(want ?? PAGE, PAGE)}")
+    let items: Vec<Item> = []
+    loop {
+        let reply = shunt.https.send(http.ClientRequest.get(url))?
+        hf_refusal(reply, token, ["EntryNotFound"], .Missing)?
+        shunt.https.check(reply, 200)?
+        let page = std.json.decode<Vec<Item>>(std.text.from_utf8_lossy(reply.body)) catch { _ => fail .BadReply("the reply is not a whole listing") }
+        for item in move page {
+            let name = std.text.strip_prefix(item.path, start) ?? ""
+            if name.is_empty() || name.contains("/") { fail .BadReply("`${item.path}` is not directly in the folder that was asked for") }
+            if item.kind != "file" && item.kind != "directory" { fail .BadReply("`${item.path}` is neither a file nor a folder") }
+            items.push(move item)
+        }
+        let .Some(there) = next_page(reply)? else { return (items, true) }
+        if want is .Some(n) && items.len() >= n { return (items, false) }
+        if there == url { fail .BadReply("the listing goes on, but always at the same place") }
+        url = there
+    }
+}
+
+/// The address in a header such as `<https://huggingface.co/...>; rel="next"`.
+priv fn next_page(reply: http.ClientResponse) -> Option<str> fails { shunt.Failure } {
+    let link = reply.headers.get("Link") ?? ""
+    if !link.contains("next") { return .None }
+    let before = std.text.split_once(link, ">; rel=\"next\"") catch { _ => fail .BadReply("the next page of the listing has no address") }
+    let url = (std.text.rsplit_once(before.before, "<") catch { _ => fail .BadReply("the next page of the listing has no address") }).after
+    if !url.starts_with("$SITE/") { fail .BadReply("the next page of the listing is at another site") }
+    .Some(url.clone())
+}

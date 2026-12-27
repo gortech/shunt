@@ -1,0 +1,255 @@
+namespace shunt.hf
+
+priv fn tree_url(rest: str) -> str { "${HUB}api/datasets/o/n/tree/$rest" }
+
+priv fn page(entries: Vec<str>, next: str) -> http.StubReply {
+    let pairs: Vec<(str, str)> = if next.is_empty() { [] } else { [("Link", "<$next>; rel=\"next\"")] }
+    reply(200, pairs, "[${std.text.join(entries, ",")}]")
+}
+
+priv fn directory(path: str) -> str { "{\"type\":\"directory\",\"oid\":\"$OLD\",\"size\":0,\"path\":\"$path\"}" }
+
+priv fn numbered(from: u64, to: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in from..to { out.push(entry("$i", 5, HELLO_GIT, "")) }
+    out
+}
+
+priv fn file(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_folder: false } }
+
+priv fn folder(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_folder: true } }
+
+const FIXED: str = "hf://datasets/o/n@$OLD"
+
+test "a page that was cut short never hides a file" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { shunt.Source.End, Hf("hf", Access {}) } {
+            on(tree_url("$OLD?limit=1"), page([directory("a")], ""))
+            assert shunt.Source.list(place(FIXED, ""), .Some(1))? == [folder("a")]
+            on(tree_url("$OLD?limit=1000"), page([directory("a"), entry("f", 5, HELLO_GIT, "")], ""))
+            assert shunt.Source.describe(place(FIXED, "f"))?.size == 5
+        }
+        clean()
+        provide { shunt.Source.End, Hf("hf", Access {}) } {
+            let more = tree_url("$OLD?limit=1000&cursor=c")
+            on(tree_url("$OLD?limit=1000"), page(numbered(0, 1000), more))
+            on("${HUB}api/datasets/o/n/paths-info/$OLD", reply(200, [], "[${entry("1000", 5, HELLO_GIT, "")}]"))
+            for _ in 0..2 { assert shunt.Source.describe(place(FIXED, "1000"))?.version == .Some("$OLD-$HELLO_GIT") }
+            assert shunt.Source.describe(place(FIXED, "7"))?.size == 5
+            assert asked() == ["GET ${tree_url("$OLD?limit=1000")}", "POST ${HUB}api/datasets/o/n/paths-info/$OLD"]
+            answer(reply(200, [], "[]"))
+            for _ in 0..2 { assert (try shunt.Source.describe(place(FIXED, "no"))) == .Err(.Missing) }
+            assert http.ClientStubCtrl.request_count() == 1
+            // A folder that only the second page names is a folder, not a missing name.
+            answer(reply(200, [], "[${directory("z")}]"))
+            assert (try shunt.Source.describe(place(FIXED, "z"))) == .Err(.Missing)
+            assert shunt.Source.list(place(FIXED, "z"), .Some(1))?.is_empty()
+            assert http.ClientStubCtrl.request_count() == 1
+        }
+    }
+}
+
+test "names in a listing are those in the folder, from all pages" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Hf("hf", Access {}) } {
+        let start = tree_url("main/my%20folder?limit=1000")
+        let more = tree_url("main/my%20folder?expand=false&cursor=a%3D")
+        on(start, page([entry("my folder/a+b %2F#\\\"\\\\\\u00e9@", 5, HELLO_GIT, ""), directory("my folder/c d")], more))
+        on(more, page([entry("my folder/z", 5, HELLO_SHA, "")], ""))
+        for (address, name) in [("hf://datasets/o/n/my folder", ""), ("hf://datasets/o/n", "my folder")] {
+            assert shunt.Source.list(place(address, name), .None)? == [file("a+b %2F#\"\\\u{e9}@"), folder("c d"), file("z")]
+        }
+        // Without a commit in the address, nothing is remembered.
+        assert http.ClientStubCtrl.request_count() == 4
+        clean()
+        on(tree_url("refs%2Fconvert%2Fparquet/cola?limit=1000"), page([directory("cola/train")], ""))
+        assert shunt.Source.list(place("hf://datasets/o/n@refs/convert/parquet/cola", ""), .None)? == [folder("train")]
+    }
+}
+
+test "an empty repository is there, and an unknown folder is not" {
+    for address in ["hf://datasets/o/n", FIXED] {
+        provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Hf("hf", Access {}) } {
+            answer(said(404, "EntryNotFound", "no does not exist"))
+            assert (try shunt.Source.list(place(address, "no"), .None)) == .Err(.Missing)
+            answer(said(404, "RevisionNotFound", "Invalid rev id"))
+            assert (try shunt.Source.list(place(address, ""), .None)) is .Err(.Refused(_))
+            answer(page([], ""))
+            assert shunt.Source.list(place(address, ""), .None)?.is_empty()
+        }
+    }
+}
+
+test "a listing that is not whole, or not of this folder, fails" {
+    for address in ["hf://datasets/o/n", FIXED] {
+        provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Hf("hf", with_token("mine")) } {
+            let same = tree_url("main/csv?cursor=same")
+            for next in [
+                reply(200, [], ""),
+                reply(200, [], "{}"),
+                reply(200, [], "[${entry("csv/a", 5, HELLO_GIT, "")}"),
+                page([entry("other/a", 5, HELLO_GIT, "")], ""),
+                page([entry("csv/a/b", 5, HELLO_GIT, "")], ""),
+                page([directory("csv")], ""),
+                page(["{\"type\":\"link\",\"path\":\"csv/a\"}"], ""),
+                page([], "https://elsewhere.test/api"),
+                page([], "https://huggingface.co.elsewhere.test/api"),
+                page([], same),
+                reply(200, [("Link", "next")], "[]"),
+            ] {
+                answer(next.clone())
+                assert (try shunt.Source.list(place(address, "csv"), .None)) is .Err(.BadReply(_))
+                assert !(asked().any { one => one.contains("elsewhere") })
+            }
+            // None of these failures is remembered.
+            answer(page([entry("csv/a", 5, HELLO_GIT, "")], ""))
+            assert shunt.Source.list(place(address, "csv"), .None)? == [file("a")]
+        }
+    }
+}
+
+priv fn fixed_data() -> shunt.Folder { shunt.Folder { address: FIXED, listing: true, ..data() } }
+
+test "files at a commit need no question of their own" {
+    for walk in [true, false] {
+        provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+            let log = shunt.Log.new()
+            defer Shared.release_mutex<shunt.Log>(move log)
+            let folders = shunt.Folders.new([fixed_data()])?
+            on(tree_url("$OLD?limit=1000"), page(numbered(0, 500), ""))
+            for i in 0..500 { on("${HUB}datasets/o/n/resolve/$OLD/$i", reply(200, [], "hello")) }
+            provide { shunt.Source.End, Hf("hf", Access {}), shunt.Remote(folders, log) } {
+                if walk { assert std.fs_ops.walk_dir("/data")?.len() == 500 }
+                for i in 0..500 { assert std.sys.Fs.read_text("/data/$i")? == "hello" }
+                assert !std.sys.Fs.exists("/data/no")?
+                assert http.ClientStubCtrl.request_count() == 501
+            }
+        }
+    }
+}
+
+test "a name in a missing folder is asked about once" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Hf("hf", Access {}) } {
+        answer(said(404, "EntryNotFound", ""))
+        for _ in 0..3 {
+            assert (try shunt.Source.describe(place(FIXED, "f/x"))) == .Err(.Missing)
+            assert (try shunt.Source.list(place(FIXED, "f/x"), .Some(1))) == .Err(.Missing)
+        }
+        assert http.ClientStubCtrl.request_count() == 1
+        // Hugging Face says the same about a file that is listed as a folder, and the file is there.
+        on(tree_url("$OLD?limit=1000"), page([entry("f", 5, HELLO_GIT, "")], ""))
+        assert shunt.Source.describe(place(FIXED, "f"))?.size == 5
+    }
+}
+
+test "many tasks share what is known about a commit" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+        let log = shunt.Log.new()
+        defer Shared.release_mutex<shunt.Log>(move log)
+        let folders = shunt.Folders.new([fixed_data()])?
+        on(tree_url("$OLD?limit=1000"), page(numbered(0, 500), ""))
+        let paths: Vec<str> = []
+        for i in 0..500 {
+            on("${HUB}datasets/o/n/resolve/$OLD/$i", reply(200, [], "hello"))
+            paths.push("/data/$i")
+        }
+        provide { shunt.Source.End, Hf("hf", Access {}), shunt.Remote(folders, log) } {
+            for cause in shunt.fetch_all(paths) { assert "$cause" == "" }
+        }
+        let listings = asked().filter { one => one.contains("/tree/") }.len()
+        // At most one for each task that starts at once, of which there are as many as processor cores.
+        assert listings >= 1 && listings < 250 && http.ClientStubCtrl.request_count() == 500 + listings
+    }
+}
+
+test "what is known stays with its repository, kind and commit" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Hf("hf", Access {}) } {
+        let sizes: Vec<u64> = []
+        for (i, address) in [(0u64, "hf://datasets/o/n@$OLD"), (1, "hf://o/n@$OLD"), (2, "hf://datasets/o/m@$OLD"), (3, "hf://datasets/o/n@$NEW"), (4, "hf://datasets/o/n@$OLD/csv")] {
+            let name = if address.ends_with("csv") { "csv/f" } else { "f" }
+            answer(page([entry(name, i, HELLO_GIT, "")], ""))
+            sizes.push(shunt.Source.describe(place(address, "f"))?.size)
+        }
+        assert sizes == [0, 1, 2, 3, 4]
+        // A folder with nothing else in it answers for other names, too.
+        http.ClientStubCtrl.clear_requests()
+        assert (try shunt.Source.describe(place(FIXED, "no"))) == .Err(.Missing)
+        assert (try shunt.Source.list(place(FIXED, "no"), .Some(1))) == .Err(.Missing)
+        assert (try shunt.Source.list(place(FIXED, "f"), .Some(1))) == .Err(.Missing)
+        assert asked().is_empty()
+        // Without a whole commit, everything is asked again.
+        answer(about(5, HELLO_GIT, OLD))
+        for branch in ["main", "1111111"] {
+            for _ in 0..2 { let _ = shunt.Source.describe(place("hf://datasets/o/n@$branch", "f"))? }
+        }
+        assert http.ClientStubCtrl.request_count() == 4
+    }
+}
+
+test "a refusal stops a walk, and is not recorded" {
+    for address in ["hf://datasets/o/n", FIXED] {
+        for (status, code) in [(401u16, ""), (404, "RepoNotFound"), (404, "RevisionNotFound"), (429, "")] {
+            provide { std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+                let log = shunt.Log.new()
+                defer Shared.release_mutex<shunt.Log>(move log)
+                let folders = shunt.Folders.new([shunt.Folder { address: address.clone(), data: .Recording("/data.lock"), forbidden_is_missing: true, listing: true, ..data() }])?
+                provide { shunt.Source.End, Hf("hf", Access {}), shunt.Remote(folders, log) } {
+                    answer(said(status, code, "the reason"))
+                    assert (try std.fs_ops.walk_dir("/data")).is_err()
+                    assert (try std.sys.Fs.exists("/data/f")).is_err()
+                    assert Shared.with_mutex(log) { mut l => "${l.last}" }.contains("the reason")
+                }
+                assert !(std.sys.Fs.read_text("/data.lock") ?? "").contains("hf")
+            }
+        }
+    }
+}
+
+test "a gated repository can be listed but not read" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+        let log = shunt.Log.new()
+        defer Shared.release_mutex<shunt.Log>(move log)
+        let folders = shunt.Folders.new([shunt.Folder { data: .Recording("/data.lock"), forbidden_is_missing: true, listing: true, ..data() }])?
+        provide { shunt.Source.End, Hf("hf", Access {}), shunt.Remote(folders, log) } {
+            answer(said(401, "GatedRepo", "restricted"))
+            on(tree_url("main?limit=1000"), page([entry("f", 5, HELLO_GIT, "")], ""))
+            assert std.sys.Fs.list("/data")? == [std.sys.DirEntry { name: "f", kind: .File }]
+            assert (try std.sys.Fs.exists("/data/f")).is_err() && (try std.sys.Fs.read("/data/f")).is_err()
+            // Once the terms are accepted, the file is there.
+            serve(about(5, HELLO_GIT, OLD), reply(200, [], "hello"), OLD)
+            assert std.sys.Fs.read_text("/data/f")? == "hello"
+            answer(reply(200, [], "[]"))
+            on(tree_url("main/no?limit=1"), said(404, "EntryNotFound", ""))
+            assert !std.sys.Fs.exists("/data/no")?
+        }
+        assert std.sys.Fs.read_text("/data.lock")?.contains("no")
+    }
+}
+
+test "recorded files hold no token and no signed address, and a locked run needs neither" {
+    let recording = shunt.Folder { keep: .Folder("/kept"), data: .Recording("/data.lock"), listing: true, ..data() }
+    let locked = shunt.Folder { data: .Locked("/data.lock"), ..recording.clone() }
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+        for (used, access, online) in [(recording, with_token("hf_mine"), true), (locked, Access {}, false)] {
+            if online {
+                let signed = "https://cdn.test/f?X-Sig=secret"
+                serve(about(5, HELLO_SHA, OLD), reply(302, [("Location", signed.clone())], ""), OLD)
+                on(signed, reply(200, [], "hello"))
+                on(tree_url("main?limit=1000"), page([entry("f", 5, HELLO_SHA, "")], ""))
+            } else {
+                clean()
+            }
+            let log = shunt.Log.new()
+            defer Shared.release_mutex<shunt.Log>(move log)
+            let folders = shunt.Folders.new([used.clone()])?
+            provide { shunt.Source.End, Hf("hf", access), shunt.Remote(folders, log) } {
+                assert std.sys.Fs.list("/data")? == [std.sys.DirEntry { name: "f", kind: .File }]
+                assert std.sys.Fs.read_text("/data/f")? == "hello"
+            }
+            assert http.ClientStubCtrl.requests().is_empty() == !online
+        }
+        let texts: Vec<str> = [std.sys.Fs.read_text("/data.lock")?]
+        for kept in std.sys.Fs.list("/kept")? { texts.push(std.sys.Fs.read_text("/kept/${kept.name}")?) }
+        assert texts.len() >= 2
+        for text in texts { assert !text.contains("hf_mine") && !text.contains("secret") && !text.contains("cdn.test") }
+    }
+}
