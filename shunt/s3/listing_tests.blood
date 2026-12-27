@@ -31,7 +31,7 @@ priv layer InTurn(replies: Vec<http.StubReply>): http.Client needs { http.Client
 
 /// The names in a folder as the replies give them, or the failure, and the requests that were sent.
 priv fn listed(replies: Vec<http.StubReply>, folder: shunt.Source.Place, enough: Option<u64>) -> (str, Vec<str>) needs { std.sys.Clock } {
-    provide { http.Client.Stub(http.ClientStubConfig {}), InTurn(replies), shunt.Source.End, Source("s3", Config { endpoint: .Some("https://s3.test") }) } {
+    provide { http.Client.Stub(http.ClientStubConfig {}), InTurn(replies), shunt.Folders([]), Source("s3", Config { endpoint: .Some("https://s3.test") }) } {
         let got = try shunt.Source.list(folder, enough)
         let sent = http.ClientStubCtrl.requests().map { request => request.url.clone() }
         let text = match got {
@@ -39,7 +39,7 @@ priv fn listed(replies: Vec<http.StubReply>, folder: shunt.Source.Place, enough:
             .Err(failure) => "$failure",
         }
         (text, sent)
-    }
+    } catch { shunt.Folder.Error { why, .. } => (why, []) }
 }
 
 const QUERY: str = "?list-type=2&delimiter=%2F&encoding-type=url&prefix="

@@ -96,7 +96,7 @@ pub enum Source.Error {
 /// A kind of remote storage.
 ///
 /// Every source answers only for places whose `source` is its own name, and passes all others
-/// to the `Source` below it. The chain ends in [[Source.End]].
+/// to the `Source` below it. The chain ends in [[Folders]].
 pub shareable service Source {
     /// The size and version of a file. A name that only a folder has is `Missing`.
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error };
@@ -111,15 +111,4 @@ pub shareable service Source {
 
     /// What the source with this name can do. It asks no server and needs no key.
     fn abilities(source: str) -> Abilities fails { Source.Error };
-}
-
-/// The end of every chain of sources: it has no files.
-pub layer Source.End: Source {
-    fn describe(_file: Source.Place) -> Source.Described fails { Source.Error } { fail .NoSource }
-
-    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { fail .NoSource }
-
-    fn list(_folder: Source.Place, _enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { fail .NoSource }
-
-    fn abilities(_source: str) -> Abilities fails { Source.Error } { fail .NoSource }
 }

@@ -10,7 +10,7 @@ pub shareable service Control {
     fn abilities(path: str) -> Abilities fails { Folder.Error };
 }
 
-priv fn abilities_at(folders: Folders, path: str) -> Abilities needs { Source } fails { Folder.Error } {
+priv fn abilities_at(folders: CheckedFolders, path: str) -> Abilities needs { Source } fails { Folder.Error } {
     let i = match find(folders, path) {
         .Root(i) | .File { folder: i, .. } | .Inner { folder: i, .. } => i,
         .Outside => fail Folder.Error { path: path.clone(), why: "no listed folder has this path" },
@@ -22,12 +22,14 @@ priv fn abilities_at(folders: Folders, path: str) -> Abilities needs { Source } 
 }
 
 /// A folder whose source is not installed passes, because a locked one with all its files needs none.
-priv fn check_abilities(folders: Folders) needs { Source } fails { Folder.Error } {
+priv fn usable_folders() -> CheckedFolders needs { FolderList, Source } fails { Folder.Error } {
+    let folders = FolderList.folders()
     for folder in folders.list {
         let .Some(can) = abilities_of(folder)? else { continue }
         if folder.listing && !can.listing { fail unusable(folder, "`listing: true`, but the source `${folder.source}` cannot list folders") }
         if folder.fetch is .Pieces && can.versions is .Never { fail unusable(folder, "`fetch: .Pieces`, but the source `${folder.source}` never gives versions") }
     }
+    folders
 }
 
 priv fn abilities_of(folder: Folder) -> Option<Abilities> needs { Source } fails { Folder.Error } {

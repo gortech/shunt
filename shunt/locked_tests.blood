@@ -31,15 +31,13 @@ priv fn through_descriptor(path: str) -> str needs { std.sys.Fs } fails { std.sy
 priv fn answers_in(folder: Folder, server: Shared<Mutex<Server>>) -> str needs { std.sys.Fs } {
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([folder.clone()]) catch { Folder.Error { why, .. } => return why }
-    provide { Source.End, Source.Scripted(server), Remote(folders, log) } { answers() } catch { Folder.Error { why, .. } => why }
+    provide { Folders([folder.clone()]), Source.Scripted(server), Remote(log) } { answers() } catch { Folder.Error { why, .. } => why }
 }
 
 priv fn size_in(folder: Folder, server: Shared<Mutex<Server>>) -> Result<u64, str> needs { std.sys.Fs } {
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([folder.clone()]) catch { Folder.Error { why, .. } => return .Err(why) }
-    provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { Folders([folder.clone()]), Source.Scripted(server), Remote(log) } {
         match try std.sys.Fs.stat("/data/f") {
             .Ok(s) => .Ok(s.len),
             .Err(e) => .Err(if e.kind is .NotFound { "not found" } else { "${last(log)}" }),
@@ -118,10 +116,9 @@ test "a file recorded in one lockfile is not accepted by another" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([recording(.Whole), Folder { path: "/other", data: .Locked("/other.lock"), ..recording(.Whole) }])?
     provide { std.sys.MemFs } {
         std.sys.Fs.write("/other.lock", std.bytes.of_str(LOCKFILE))?
-        provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
+        provide { Folders([recording(.Whole), Folder { path: "/other", data: .Locked("/other.lock"), ..recording(.Whole) }]), Source.Scripted(server), Remote(log) } {
             assert std.sys.Fs.read_text("/data/f")? == "one"
             assert kind_of(try std.sys.Fs.read("/other/f")) is .Some(.Denied)
         }
@@ -135,9 +132,8 @@ test "a recording uses the fingerprint that another one added meanwhile" {
     defer Shared.release_mutex<Log>(move log)
     let done = Shared.new_mutex<bool>(false)
     defer Shared.release_mutex<bool>(move done)
-    let folders = Folders.new([recording(.Whole)])?
     provide { std.sys.MemFs } {
-        provide { Beaten(recording(.Whole), server, false, done), Source.End, Source.Scripted(server), Remote(folders, log) } {
+        provide { Beaten(recording(.Whole), server, false, done), Folders([recording(.Whole)]), Source.Scripted(server), Remote(log) } {
             assert std.sys.Fs.stat("/data/f")?.len == 3
             change(server, "f", "two", "v2")
             assert std.sys.Fs.read_text("/data/f")? == "one"
@@ -318,12 +314,12 @@ test "folders can share a lockfile, each in its own way" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([
+    let folders: Vec<Folder> = [
         recording(.Whole),
         Folder { path: "/same", ..locked(.Whole) },
         Folder { path: "/fixed", address: "x://z", ..locked(.Whole) },
-    ])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    ]
+    provide { std.sys.MemFs, Folders(folders), Source.Scripted(server), Remote(log) } {
         assert std.sys.Fs.read_text("/data/f")? == "one"
         change(server, "f", "two", "v2")
         assert std.sys.Fs.read_text("/same/f")? == "one"
@@ -333,7 +329,7 @@ test "folders can share a lockfile, each in its own way" {
 }
 
 /// While the source answers for the first time, the file changes and is opened by another thread.
-priv layer Source.Outrun(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, Source } {
+priv layer Source.Outrun(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, Source } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } {
         let known = Source.describe(file)?
         change(server, "f", "newer", "v2")
@@ -351,8 +347,8 @@ test "a recording never reads another version than it writes down" {
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
     defer Shared.release_mutex<State>(move state)
-    let folders = Folders.new([recording(.Pieces)])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server) } {
+    let folders = checked_folders([recording(.Pieces)])?
+    provide { std.sys.MemFs, Folders([]), Source.Scripted(server) } {
         provide { Source.Outrun(folders, log, state, server) } {
             assert kind_of(try open_file(folders, log, state, "open", "/data/f", .Read)) is .Some(.Other { .. })
         }

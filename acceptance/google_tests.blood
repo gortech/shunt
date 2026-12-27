@@ -28,8 +28,8 @@ priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse need
 priv fn ask_google(folder: shunt.Folder, access: shunt.gcs.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.Folder.Error { why, .. } => return not_started(why) }
-    provide { shunt.Source.End, shunt.gcs.Source("google", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
+    let folders: Vec<shunt.Folder> = [folder.clone()]
+    provide { shunt.Folders(folders), shunt.gcs.Source("google", access), shunt.Remote(log) } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
 
 @tag("google")
@@ -68,13 +68,13 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
 priv fn read_google(path: str, access: shunt.gcs.Config, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([
+    let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/files", source: "google", address: "gs://${google("FILES")}", data: data.clone() },
         shunt.Folder { path: "/closed", source: "google", address: "gs://${google("CLOSED")}" },
         shunt.Folder { path: "/none", source: "google", address: "gs://${google("CLOSED")}-none", forbidden_is_missing: true },
         shunt.Folder { path: "/lenient", source: "google", address: "gs://${google("FILES")}", forbidden_is_missing: true },
-    ]) catch { shunt.Folder.Error { why, .. } => return why }
-    provide { shunt.Source.End, shunt.gcs.Source("google", access), shunt.Remote(folders, log) } {
+    ]
+    provide { shunt.Folders(folders), shunt.gcs.Source("google", access), shunt.Remote(log) } {
         std.sys.Fs.read_text(path) catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
     } catch { shunt.Folder.Error { why, .. } => why }
 }

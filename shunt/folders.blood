@@ -48,9 +48,32 @@ pub struct Folder {
     pub listing: bool = false
 }
 
-/// A checked list of folders.
-pub struct Folders {
-    priv list: Vec<Folder>
+priv struct CheckedFolders {
+    list: Vec<Folder>
+}
+
+/// How [[Remote]] gets the folders from [[Folders]]. Programs do not need it.
+pub shareable service FolderList {
+    fn folders() -> CheckedFolders;
+}
+
+/// The remote folders of a program. They may not overlap, so that every path belongs to one folder.
+///
+/// It is also the end of every chain of sources: a source passes on what is not for it, and what no
+/// source answers ends here. So it must be in the outermost `provide` that installs a source, and only
+/// there. A second one inside hides the sources outside.
+pub layer Folders(list: Vec<Folder>): FolderList, Source fails { Folder.Error } {
+    let checked: CheckedFolders = checked_folders(list)?
+
+    fn folders() -> CheckedFolders { checked.clone() }
+
+    fn describe(_file: Source.Place) -> Source.Described fails { Source.Error } { fail .NoSource }
+
+    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { fail .NoSource }
+
+    fn list(_folder: Source.Place, _enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { fail .NoSource }
+
+    fn abilities(_source: str) -> Abilities fails { Source.Error } { fail .NoSource }
 }
 
 /// A folder that cannot be used as it is set up, or a path that is in no folder.
@@ -68,10 +91,9 @@ priv enum Spot {
     Inner { folder: u64, name: str }
 }
 
-/// Checks `list`. Folders may not overlap, so that every path belongs to one folder.
-pub fn Folders.new(move list: Vec<Folder>) -> Folders fails { Folder.Error } {
+priv fn checked_folders(list: Vec<Folder>) -> CheckedFolders fails { Folder.Error } {
     let checked: Vec<Folder> = Vec.with_capacity(list.len())
-    for folder in move list {
+    for folder in list {
         let .Some(clean) = clean_path(folder.path) else { fail bad(folder, "the local path must be absolute and without `..`") }
         if folder.source.is_empty() { fail bad(folder, "no source name") }
         if folder.address.is_empty() { fail bad(folder, "no address") }
@@ -81,9 +103,9 @@ pub fn Folders.new(move list: Vec<Folder>) -> Folders fails { Folder.Error } {
                 fail bad(folder, "overlaps ${shown(other.path)}")
             }
         }
-        checked.push(Folder { path: clean, ..folder })
+        checked.push(Folder { path: clean, ..folder.clone() })
     }
-    Folders { list: checked }
+    CheckedFolders { list: checked }
 }
 
 priv fn lockfile_of(folder: Folder) -> Option<str> {
@@ -113,7 +135,7 @@ priv fn shown(clean: str) -> str {
     if clean.is_empty() { "/" } else { clean.clone() }
 }
 
-priv fn find(folders: Folders, path: str) -> Spot {
+priv fn find(folders: CheckedFolders, path: str) -> Spot {
     let .Some(clean) = clean_path(path) else { return .Outside }
     for i in 0..folders.list.len() {
         let root: view str = folders.list[i].path

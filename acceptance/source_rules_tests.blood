@@ -6,7 +6,7 @@ test "each source says what it can do, without a request or a good key" {
     let no_key = std.Redacted.new("")
     provide { NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
         provide {
-            shunt.Source.End
+            shunt.Folders([])
             shunt.https.Source("web", shunt.https.Config {})
             shunt.https.Source("private", shunt.https.Config { token: .Some(no_key.clone()) })
             shunt.s3.Source("s3", shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "", secret: no_key.clone() }) })
@@ -31,7 +31,7 @@ test "a setting that is given but empty is an error that names it, and no reques
     let keys = shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }
     provide { NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
         provide {
-            shunt.Source.End
+            shunt.Folders([])
             shunt.https.Source("site", shunt.https.Config { token: .Some(empty.clone()) })
             shunt.s3.Source("id", shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "", ..keys.clone() }) })
             shunt.s3.Source("secret", shunt.s3.Config { keys: .Some(shunt.s3.Keys { secret: empty.clone(), ..keys.clone() }) })
@@ -245,7 +245,7 @@ test "a website, with a token or without, follows the rules for every source" {
     let server = Shared.new_mutex<Server>(Server { kind: "web" })
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Source.End, Lister, shunt.https.Source("web", shunt.https.Config {}), shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new("t")) }) } {
+        provide { Scripted(server), shunt.Folders([]), Lister, shunt.https.Source("web", shunt.https.Config {}), shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new("t")) }) } {
             for source in ["web", "private"] {
                 assert broken_rules(source, "https://h.test", "s3://b") { now, later => bring(server, now, later) } == "not produced: listings\nnot produced: Situation.OldVersionKept"
             }
@@ -259,7 +259,7 @@ test "S3 follows the rules for every source" {
     defer Shared.release_mutex<Server>(move server)
     let service = shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }) }
     provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Source.End, Lister, shunt.s3.Source("s3", service) } {
+        provide { Scripted(server), shunt.Folders([]), Lister, shunt.s3.Source("s3", service) } {
             assert broken_rules("s3", "s3://b", "https://h.test") { now, later => bring(server, now, later) } == "not produced: Situation.OldVersionKept"
         }
     }
@@ -269,7 +269,7 @@ test "Google follows the rules for every source" {
     let server = Shared.new_mutex<Server>(Server { kind: "gcs" })
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Source.End, Lister, shunt.gcs.Source("gcs", shunt.gcs.Config { login: .Some(.Token(std.Redacted.new("t"))) }) } {
+        provide { Scripted(server), shunt.Folders([]), Lister, shunt.gcs.Source("gcs", shunt.gcs.Config { login: .Some(.Token(std.Redacted.new("t"))) }) } {
             assert broken_rules("gcs", "gs://b", "s3://b") { now, later => bring(server, now, later) } == "not produced: Situation.Longer\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
         }
     }
@@ -279,7 +279,7 @@ test "Hugging Face follows the rules for every source" {
     let server = Shared.new_mutex<Server>(Server { kind: "hf" })
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Source.End, Lister, shunt.hf.Source("hf", shunt.hf.Config { token: .Some(std.Redacted.new("t")) }) } {
+        provide { Scripted(server), shunt.Folders([]), Lister, shunt.hf.Source("hf", shunt.hf.Config { token: .Some(std.Redacted.new("t")) }) } {
             let none = "not produced: Situation.GoneAndHidden\nnot produced: Situation.Longer\nnot produced: Situation.NotAllowed\nnot produced: Situation.NotAllowed in a listing\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
             assert broken_rules("hf", "hf://datasets/o/n", "s3://b") { now, later => bring(server, now, later) } == none
         }

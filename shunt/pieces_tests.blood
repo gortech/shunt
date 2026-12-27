@@ -16,8 +16,7 @@ test "a small read from a large file fetches one piece, once" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         assert fetches(server).is_empty()
@@ -38,8 +37,7 @@ test "a read over several pieces gives the bytes in order" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         assert part(fd, 65_535, 65_538)? == text[65_535..131_073]
@@ -57,8 +55,7 @@ test "one read asks once for every stretch that is missing" {
             Shared.with_mutex(server) { mut s => s.fetches = [] }
             let log = Log.new()
             defer Shared.release_mutex<Log>(move log)
-            let folders = Folders.new([Folder { keep: keep.clone(), ..in_pieces() }])?
-            provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
+            provide { Folders([Folder { keep: keep.clone(), ..in_pieces() }]), Source.Scripted(server), Remote(log) } {
                 let fd = std.sys.Fs.open("/data/f", .Read)?
                 defer std.sys.Fs.close_quiet(move fd)
                 assert part(fd, 140_000, 1)? == text[140_000..140_001]
@@ -77,8 +74,7 @@ test "a whole file in pieces is one request, whatever its size" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         assert std.sys.Fs.read_text("/data/f")? == text
         assert fetches(server) == ["f 0+10485760"]
     }
@@ -90,8 +86,7 @@ test "when one stretch fails the read gives nothing, and the others are not aske
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         assert part(fd, 65_536, 1)? == text[65_536..65_537]
@@ -145,8 +140,7 @@ test "reading a file from start to end takes a few growing requests" {
         Shared.with_mutex(server) { mut s => s.fetches = [] }
         let log = Log.new()
         defer Shared.release_mutex<Log>(move log)
-        let folders = Folders.new([in_pieces()])?
-        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
             let fd = std.sys.Fs.open("/data/f", .Read)?
             defer std.sys.Fs.close_quiet(move fd)
             assert read_on_to(server, fd, 0, text.len(), step)? == text
@@ -171,8 +165,7 @@ test "small reads in order fetch ahead too, with either kind of position" {
         Shared.with_mutex(server) { mut s => s.fetches = [] }
         let log = Log.new()
         defer Shared.release_mutex<Log>(move log)
-        let folders = Folders.new([in_pieces()])?
-        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
             let fd = std.sys.Fs.open("/data/f", .Read)?
             defer std.sys.Fs.close_quiet(move fd)
             if sequential {
@@ -193,8 +186,7 @@ test "a read somewhere else, or one that failed, starts again without extra byte
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         let other = std.sys.Fs.open("/data/f", .Read)?
@@ -232,8 +224,7 @@ test "extra bytes stop at a kept piece, and a read above the limit gets none" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         let _ = part(fd, 6 * PIECE, 1)?
@@ -252,8 +243,7 @@ test "parts that were read ahead stay as they were when the file changes" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         let _ = read_on_to(server, fd, 0, 2 * PIECE, PIECE)?
@@ -271,8 +261,7 @@ test "reading a whole file in order still takes one request" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([data()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         for i in 0..6 { assert part(fd, i * 100_000, 100_000)? == text[i * 100_000..i * 100_000 + 100_000] }
@@ -286,8 +275,7 @@ test "nothing of a wrong reply for several pieces is kept" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         let into = std.bytes.Bytes.new()
@@ -306,8 +294,7 @@ test "a file changed while open fails, and a new open reads the new one" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         assert part(fd, 0, 2)? == "0;"
@@ -328,8 +315,7 @@ test "reading in pieces needs a version" {
         change(server, "f", "abc", "")
         let log = Log.new()
         defer Shared.release_mutex<Log>(move log)
-        let folders = Folders.new([Folder { data: data.clone(), ..in_pieces() }])?
-        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        provide { std.sys.MemFs, Folders([Folder { data: data.clone(), ..in_pieces() }]), Source.Scripted(server), Remote(log) } {
             assert open_kind("/data/f", .Read) is .Some(.Other { .. })
             assert last(log) is .Some(Cause { why: .NoVersion, .. })
             assert fetches(server).is_empty()
@@ -342,8 +328,7 @@ test "a failed sequential read can be tried again" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         let into = std.bytes.Bytes.new()
@@ -361,8 +346,7 @@ test "a source that ignores the range is refused" {
     Shared.with_mutex(server) { mut s => s.ignores_range = true }
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         let into = std.bytes.Bytes.new()
@@ -377,8 +361,7 @@ test "a file that grew under the same version is read whole" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         assert std.sys.Fs.read_text("/data/f")? == pattern(70_000)
         change(server, "f", pattern(80_000), "v1")
         assert std.sys.Fs.read_text("/data/f")? == pattern(80_000)

@@ -17,18 +17,17 @@ priv fn upload_to_hub(from: str, name: str) needs { std.sys.Env, std.sys.Process
 priv fn ask_hub(folder: shunt.Folder, access: shunt.hf.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.Folder.Error { why, .. } => return not_started(why) }
-    provide { shunt.Source.End, shunt.hf.Source("hub", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
+    provide { shunt.Folders([folder.clone()]), shunt.hf.Source("hub", access), shunt.Remote(log) } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
 
 priv fn report(token: str, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([
+    let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/data", source: "hub", address: "hf://datasets/${hugging_face("REPO")}", data: data.clone(), forbidden_is_missing: true },
-    ]) catch { shunt.Folder.Error { why, .. } => return why }
+    ]
     let access = shunt.hf.Config { token: if token.is_empty() { .None } else { .Some(std.Redacted.new(token.clone())) } }
-    provide { shunt.Source.End, shunt.hf.Source("hub", access), shunt.Remote(folders, log) } {
+    provide { shunt.Folders(folders), shunt.hf.Source("hub", access), shunt.Remote(log) } {
         std.sys.Fs.read_text("/data/report.csv") catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
     } catch { shunt.Folder.Error { why, .. } => why }
 }

@@ -1,14 +1,14 @@
 namespace shunt
 
-/// Serves the files of `folders` as a read-only file service, from the installed [[Source]]s.
-/// Every other path is refused, the local disk included. `log` holds the reason for the last
+/// Serves the files of the installed [[Folders]] as a read-only file service, from the installed
+/// [[Source]]s. Every other path is refused, the local disk included. `log` holds the reason for the last
 /// refusal or failure, which the caller's own error cannot carry. Installing it fails when a folder has
 /// an option that its source cannot fulfil, or when a source does not say what it can do.
 ///
 /// Every operation is written out. Forwarding the rest with `..` would send any operation that
 /// is forgotten here, or added to Blood later, to the real disk.
-pub layer Remote(folders: Folders, log: Shared<Mutex<Log>>): std.sys.Fs, Control needs { std.sys.Fs, Source } fails { Folder.Error } {
-    let _checked: () = check_abilities(folders)?
+pub layer Remote(log: Shared<Mutex<Log>>): std.sys.Fs, Control needs { std.sys.Fs, FolderList, Source } fails { Folder.Error } {
+    let folders: CheckedFolders = usable_folders()?
     let state: Shared<Mutex<State>> = new_state()
 
     fn fetch(path: str) -> Option<Cause> { fetch_path(folders, state, path) }
@@ -94,7 +94,7 @@ priv enum Looked {
 }
 
 /// A name that is both a file and a folder at the source counts as the file.
-priv fn look(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Looked needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn look(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Looked needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let (i, name, inner) = match find(folders, path) {
         .File { folder, name } => (folder, name.clone(), false),
         .Inner { folder, name } if folders.list[folder].listing => (folder, name.clone(), true),
@@ -136,20 +136,20 @@ priv fn record_seen(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex
     if folder.data is .Recording(_) { note_down(folder, log, state, op, path, found.file, unhashed(found.known))? }
 }
 
-priv fn read_file(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<u8> needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn read_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<u8> needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let into = std.bytes.Bytes.new()
     read_file_into(folders, log, state, op, path, mut into)?
     std.bytes.Bytes.into_vec(move into)
 }
 
-priv fn read_file_into(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, mut into: std.bytes.Bytes) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn read_file_into(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, mut into: std.bytes.Bytes) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let .File(found) = look(folders, log, state, op, path)? else { fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR) }
     let opened = begin(folders, log, state, op, path, move found)?
     defer finish(state, opened)
     let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, 0, mut into)?
 }
 
-priv fn open_file(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn open_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     if find(folders, path) is .File { .. } && !(how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow) { fail read_only(folders, log, op, path) }
     let .File(found) = look(folders, log, state, op, path)? else { fail unsupported(folders, log, op, path) }
     let opened = begin(folders, log, state, op, path, move found)?
@@ -157,7 +157,7 @@ priv fn open_file(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex
     register(state, move opened)
 }
 
-priv fn read_opened(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32) -> Vec<u8> needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn read_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32) -> Vec<u8> needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let opened = opened_as(log, state, op, fd)?
     let into = std.bytes.Bytes.new()
     let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, 0, mut into)?
@@ -169,7 +169,7 @@ priv fn stat_of(file: Source.Place, known: Source.Described) -> std.sys.Stat {
     std.sys.Stat { kind: .File, len: known.size, modified: std.time.Timestamp { ns: 0 }, inode: identity(file, known), nlink: 1 }
 }
 
-priv fn stat_path(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> std.sys.Stat needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn stat_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> std.sys.Stat needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let found = match look(folders, log, state, op, path)? {
         .File(found) => found,
         .Folder(place) => return std.sys.Stat { kind: .Dir, ..stat_of(place, Source.Described { size: 0, version: .None }) },
@@ -179,13 +179,13 @@ priv fn stat_path(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex
 }
 
 /// Only a missing file answers false: any other failure says nothing about the file.
-priv fn path_exists(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> bool needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn path_exists(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> bool needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     try { let _ = stat_path(folders, log, state, op, path)?; true } catch {
         e => if e.kind is .NotFound | .NotDir { false } else { fail e }
     }
 }
 
-priv fn resolve_path(folders: Folders, log: Shared<Mutex<Log>>, path: str) -> str fails { std.sys.IoError } {
+priv fn resolve_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, path: str) -> str fails { std.sys.IoError } {
     match find(folders, path) {
         .Root(i) => shown(folders.list[i].path),
         .File { folder, name } => "${folders.list[folder].path}/$name",
@@ -194,12 +194,12 @@ priv fn resolve_path(folders: Folders, log: Shared<Mutex<Log>>, path: str) -> st
     }
 }
 
-priv fn not_a_link(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) -> str needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn not_a_link(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) -> str needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let _ = stat_path(folders, log, state, "read_link", path)?
     fail refuse_path(folders, log, "read_link", path, .NotSupported, std.os.EINVAL)
 }
 
-priv fn refuse_path(folders: Folders, log: Shared<Mutex<Log>>, op: str, path: str, move why: Cause.Why, code: i32) -> std.sys.IoError {
+priv fn refuse_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, op: str, path: str, move why: Cause.Why, code: i32) -> std.sys.IoError {
     let source = match find(folders, path) {
         .Outside => return refuse(log, op, path, "", .NotListed, std.os.EACCES),
         .Root(i) | .File { folder: i, .. } | .Inner { folder: i, .. } => folders.list[i].source.clone(),
@@ -207,25 +207,25 @@ priv fn refuse_path(folders: Folders, log: Shared<Mutex<Log>>, op: str, path: st
     refuse(log, op, path, source, move why, code)
 }
 
-priv fn unsupported(folders: Folders, log: Shared<Mutex<Log>>, op: str, path: str) -> std.sys.IoError {
+priv fn unsupported(folders: CheckedFolders, log: Shared<Mutex<Log>>, op: str, path: str) -> std.sys.IoError {
     refuse_path(folders, log, op, path, .NotSupported, std.os.ENOTSUP)
 }
 
-priv fn read_only(folders: Folders, log: Shared<Mutex<Log>>, op: str, path: str) -> std.sys.IoError {
+priv fn read_only(folders: CheckedFolders, log: Shared<Mutex<Log>>, op: str, path: str) -> std.sys.IoError {
     refuse_path(folders, log, op, path, .ReadOnly, std.os.EROFS)
 }
 
-priv fn sync_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn sync_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     if !is_folder(folders, log, state, "sync_dir_os", path)? { fail unsupported(folders, log, "sync_dir_os", path) }
 }
 
 /// Making a folder that is already there changes nothing.
-priv fn make_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn make_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     if !is_folder(folders, log, state, "make_dir_all", path)? { fail read_only(folders, log, "make_dir_all", path) }
 }
 
 /// Without `listing` only a listed folder is one, and the source is not asked.
-priv fn is_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> bool needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn is_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> bool needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     match find(folders, path) {
         .Root(_) => true,
         .File { folder, .. } | .Inner { folder, .. } if folders.list[folder].listing => try { stat_path(folders, log, state, op, path)?.kind is .Dir } catch {
@@ -235,7 +235,7 @@ priv fn is_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex
     }
 }
 
-priv fn read_only_pair(folders: Folders, log: Shared<Mutex<Log>>, op: str, from: str, to: str) -> std.sys.IoError {
+priv fn read_only_pair(folders: CheckedFolders, log: Shared<Mutex<Log>>, op: str, from: str, to: str) -> std.sys.IoError {
     read_only(folders, log, op, if find(folders, from) is .Outside { from } else { to })
 }
 

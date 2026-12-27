@@ -20,8 +20,7 @@ test "every file is fetched, and the ones that fail are named in order" {
     for i in 0..500 { paths.push("/data/$i") }
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([data()])?
-    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
         assert fetch_all(paths) == [failed("17", .Missing), failed("42", .Forbidden), failed("200", .Missing), failed("499", .Missing)]
         assert last(log) is .None
         assert fetches(server).len() == 496
@@ -44,9 +43,8 @@ test "fetched files are opened and read without downloading them again" {
             for keep in [Folder.Keep.Memory, .Folder("/kept")] {
                 let log = Log.new()
                 defer Shared.release_mutex<Log>(move log)
-                let folders = Folders.new([Folder { data: which.clone(), fetch, keep: keep.clone(), ..data() }])?
                 // One by one, because tests with simulated tasks may use little memory.
-                provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+                provide { std.sys.MemFs, Folders([Folder { data: which.clone(), fetch, keep: keep.clone(), ..data() }]), Source.Scripted(server), Remote(log) } {
                     for name in ["large", "small", "empty"] { assert Control.fetch("/data/$name") is .None }
                     let asked = requests(server)
                     let fetched = fetches(server).len()
@@ -70,8 +68,7 @@ test "a file without a version is not downloaded when a later open could not use
     for which in [Folder.Data.Newest, .Kept] {
         let log = Log.new()
         defer Shared.release_mutex<Log>(move log)
-        let folders = Folders.new([Folder { data: which.clone(), ..data() }])?
-        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { data: which.clone(), ..data() }]), Source.Scripted(server), Remote(log) } {
             if which is .Newest {
                 assert whys(fetch_all(["/data/f"])) == [Cause.Why.NoVersion]
                 assert fetches(server).is_empty()
@@ -89,8 +86,7 @@ test "a path that is no file fails as opening it does, and the others are fetche
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([Folder { listing: true, ..data() }])?
-    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { listing: true, ..data() }]), Source.Scripted(server), Remote(log) } {
         let paths: Vec<str> = ["/data", "/data/sub", "/data/sub/", "/data/sub/f/", "/elsewhere"]
         let expected: Vec<Cause.Why> = []
         for path in paths {
@@ -109,8 +105,7 @@ test "a large file in pieces is fetched 4 MiB at a time" {
     defer Shared.release_mutex<Server>(move server)
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([in_pieces()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), Remote(log) } {
         assert Control.fetch("/data/f") is .None
         assert fetches(server) == ["f 0+4194304", "f 4194304+4194304", "f 8388608+2097152"]
     }
@@ -124,9 +119,8 @@ test "a file that is not in the lockfile is not fetched" {
         for which in [Folder.Data.Recording("/data.lock"), .Locked("/data.lock")] {
             let log = Log.new()
             defer Shared.release_mutex<Log>(move log)
-            let folders = Folders.new([Folder { data: which.clone(), keep: .Folder("/kept"), ..data() }])?
             let asked = requests(server)
-            provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
+            provide { Folders([Folder { data: which.clone(), keep: .Folder("/kept"), ..data() }]), Source.Scripted(server), Remote(log) } {
                 if which is .Recording(_) { assert fetch_all(["/data/f"]) == [] } else {
                     assert whys(fetch_all(["/data/f", "/data/new"])) == [Cause.Why.NotLocked]
                     assert std.sys.Fs.read_text("/data/f")? == "abc"

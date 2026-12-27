@@ -7,8 +7,7 @@ priv fn stored_in(dir: str, fetch: Folder.Fetch = .Whole) -> Folder {
 priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, str> needs { std.sys.Fs } {
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([folder.clone()]) catch { Folder.Error { why, .. } => return .Err(why) }
-    provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
+    provide { Folders([folder.clone()]), Source.Scripted(server), Remote(log) } {
         match try std.sys.Fs.read("/data/f") {
             .Ok(bytes) => .Ok(std.text.from_utf8(bytes) catch { _ => return .Err("not text") }),
             .Err(e) => .Err(if e.kind is .NotFound { "not found" } else { "${last(log)}" }),
@@ -209,10 +208,9 @@ test "two programs that save the same file at the same time both succeed" {
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
     let folder = stored_in("/kept")
-    let folders = Folders.new([folder.clone()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server) } {
+    provide { std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server) } {
         provide { Source.Meanwhile(folder, server) } {
-            provide { Remote(folders, log) } { assert std.sys.Fs.read_text("/data/f")? == "same" }
+            provide { Remote(log) } { assert std.sys.Fs.read_text("/data/f")? == "same" }
         }
         assert fetches(server).len() == 2
         assert read_once(folder, server) == .Ok("same")
@@ -247,8 +245,8 @@ test "the bytes of a file without a version are dropped when it is read or close
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
     defer Shared.release_mutex<State>(move state)
-    let folders = Folders.new([data()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server) } {
+    let folders = checked_folders([data()])?
+    provide { std.sys.MemFs, Folders([]), Source.Scripted(server) } {
         let fd = open_file(folders, log, state, "open", "/data/f", .Read)?
         assert Shared.with_mutex(state) { mut s => s.kept.len() } == 1
         close_file(log, state, fd)?

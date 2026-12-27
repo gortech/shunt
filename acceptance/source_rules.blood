@@ -122,12 +122,12 @@ priv fn tried(folder: shunt.Folder, op: str, now: Situation, later: bool, put: (
     provide { std.sys.MemFs } {
         let _ = put(.Fine, false)
         if folder.data is .Locked(lockfile) {
-            let recording = shunt.Folders.new([shunt.Folder { data: .Recording(lockfile.clone()), ..folder.clone() }])?
-            let got = provide { shunt.Remote(recording, log) } { seen_by_program("read", log) }
+            let recording = shunt.Folder { data: .Recording(lockfile.clone()), ..folder.clone() }
+            let got = provide { shunt.FolderList = shunt.Folders([recording]), shunt.Remote(log) } { seen_by_program("read", log) }
             if got != "old bytes" { return ("recording gives $got", "") }
         }
-        let folders = shunt.Folders.new([folder.clone()])?
-        provide { shunt.Remote(folders, log) } {
+        // Only the list of folders: as a source, it would hide the ones that the caller installed.
+        provide { shunt.FolderList = shunt.Folders([folder.clone()]), shunt.Remote(log) } {
             if !put(now, later && !(folder.data is .Locked(_))) { return ("not produced", "") }
             let got = seen_by_program(op, log)
             let _ = put(.Fine, false)

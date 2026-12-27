@@ -1,6 +1,6 @@
 namespace shunt
 
-priv fn list_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn list_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     let (i, name) = match find(folders, path) {
         .Root(folder) if folders.list[folder].listing => (folder, ""),
         .File { folder, name } | .Inner { folder, name } if folders.list[folder].listing => (folder, name.clone()),
@@ -31,7 +31,7 @@ priv fn list_folder(folders: Folders, log: Shared<Mutex<Log>>, state: Shared<Mut
 }
 
 /// The error when the source has no folder with this name: what else it has decides.
-priv fn no_listing(folders: Folders, folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, place: Source.Place) -> std.sys.IoError needs { std.sys.Fs, Source } fails { std.sys.IoError } {
+priv fn no_listing(folders: CheckedFolders, folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, place: Source.Place) -> std.sys.IoError needs { std.sys.Fs, Source } fails { std.sys.IoError } {
     if !place.name.is_empty() {
         let there = try { stat_path(folders, log, state, op, path)?.kind is .Dir } catch {
             e => match e.kind {

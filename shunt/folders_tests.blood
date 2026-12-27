@@ -10,12 +10,12 @@ priv fn at(path: str) -> Folder {
     Folder { path: path.clone(), source: "s", address: "x://y" }
 }
 
-priv fn refusal(move list: Vec<Folder>) -> str {
-    try { let _ = Folders.new(move list)?; "" } catch { Folder.Error { path, why } => "$path: $why" }
+priv fn refusal(list: Vec<Folder>) -> str {
+    try { provide { Folders(list) } { "" } } catch { Folder.Error { path, why } => "$path: $why" }
 }
 
 priv fn named(path: str) -> str {
-    let folders = Folders.new([at("/data"), at("/database")]) catch { _ => return "bad list" }
+    let folders = checked_folders([at("/data"), at("/database")]) catch { _ => return "bad list" }
     match find(folders, path) {
         .Outside => "outside",
         .Root(i) => "folder $i",
@@ -68,7 +68,7 @@ test "a path that can only be a folder never names a file" {
 }
 
 test "a folder can be the root" {
-    let folders = Folders.new([at("/")])?
+    let folders = checked_folders([at("/")])?
     assert find(folders, "/a/b") is .File { folder: 0, .. }
     assert find(folders, "/") is .Root(0)
 }
