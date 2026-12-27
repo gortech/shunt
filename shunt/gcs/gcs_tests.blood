@@ -61,12 +61,21 @@ priv fn with_token(token: str) -> Config {
     Config { login: .Some(.Token(std.Redacted.new(token.clone()))) }
 }
 
+test "a file has the date on which Google got this version" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", Config {}) } {
+        for (given, want) in [(",\"timeCreated\":\"2022-01-20T04:05:43.150Z\"", Option<std.time.Timestamp>.Some(std.time.Timestamp { ns: 1_642_651_543_150_000_000 })), (",\"timeCreated\":\"?\"", .None), ("", .None)] {
+            answer(reply(200, [], "{\"size\":\"9\",\"generation\":\"7\"$given}"))
+            assert shunt.Source.describe(place("gs://b", "f"))? == shunt.Source.Described { size: 9, version: .Some("7"), modified: want }
+        }
+    }
+}
+
 test "an address names a bucket, and a folder in it" {
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", Config {}) } {
         for (address, start) in [("gs://b", ""), ("gs://b/", ""), ("gs://b/csv", "csv%2F"), ("gs://b/csv/", "csv%2F"), ("gs://b/my folder/100%", "my%20folder%2F100%25%2F")] {
             answer(details(9, "7"))
             assert shunt.Source.describe(place(address, "x/a#b %41+?\u{e9}"))? == shunt.Source.Described { size: 9, version: .Some("7") }
-            assert asked() == ["GET ${STORAGE}b/o/${start}x%2Fa%23b%20%2541%2B%3F%C3%A9?fields=size,generation,contentEncoding"]
+            assert asked() == ["GET ${STORAGE}b/o/${start}x%2Fa%23b%20%2541%2B%3F%C3%A9?fields=size,generation,contentEncoding,timeCreated"]
             assert http.ClientStubCtrl.requests()[0].headers.get("Authorization") == .None
         }
         http.ClientStubCtrl.clear_requests()
@@ -102,7 +111,7 @@ test "bytes are asked for at one version, and compared with their checksum" {
         provide { std.sys.MemFs } {
             serve(details(5, "7"), whole("hello", "7"), "7")
             assert read(data(), Config {}, "f").0 == "hello"
-            assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding", "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"]
+            assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding,timeCreated", "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"]
             assert http.ClientStubCtrl.requests()[1].headers.get("If-Match") == .None
             serve(details(0, "7"), whole("", "7"), "7")
             assert read(data(), Config {}, "f").0 == ""
@@ -311,7 +320,7 @@ test "an old version is opened by its number, if the source allows it" {
             provide { std.sys.MemFs } {
                 serve(details(5, "7"), whole("older", "7"), "7")
                 assert read(shunt.Folder { data: keeping.clone(), ..data() }, on, "f#7").0 == "older"
-                assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding&generation=7", "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"]
+                assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding,timeCreated&generation=7", "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"]
             }
         }
         provide { shunt.Folders([]), Source("gcs", on) } {
@@ -324,13 +333,13 @@ test "an old version is opened by its number, if the source allows it" {
             for name in ["a#b", "a#", "#", "#7", "x/#7", "a#7b", "a#7/b"] {
                 http.ClientStubCtrl.clear_requests()
                 let _ = shunt.Source.describe(place("gs://b", name))?
-                assert asked() == ["GET ${STORAGE}b/o/${encoded(name)}?fields=size,generation,contentEncoding"]
+                assert asked() == ["GET ${STORAGE}b/o/${encoded(name)}?fields=size,generation,contentEncoding,timeCreated"]
             }
         }
         provide { shunt.Folders([]), Source("gcs", Config {}) } {
             answer(details(5, "7"))
             let _ = shunt.Source.describe(place("gs://b", "f#7"))?
-            assert asked() == ["GET ${STORAGE}b/o/f%237?fields=size,generation,contentEncoding"]
+            assert asked() == ["GET ${STORAGE}b/o/f%237?fields=size,generation,contentEncoding,timeCreated"]
         }
     }
 }

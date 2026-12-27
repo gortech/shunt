@@ -1,0 +1,87 @@
+namespace shunt
+
+priv fn seconds(s: i64) -> std.time.Timestamp { std.time.Timestamp { ns: s * 1_000_000_000 } }
+
+priv fn date(server: Shared<Mutex<Server>>, modified: Option<std.time.Timestamp>) {
+    Shared.with_mutex(server) { mut s => s.modified = modified }
+}
+
+/// The date that a later run sees, in seconds, or why there is none.
+priv fn date_in(folder: Folder, server: Shared<Mutex<Server>>) -> str needs { std.sys.Clock, std.sys.Fs } {
+    provide { Folders([folder.clone()]), Source.Scripted(server), Remote } {
+        let got = try { let _ = std.sys.Fs.read("/data/f")?; std.sys.Fs.stat("/data/f")?.modified.ns / 1_000_000_000 }
+        match got { .Ok(s) => "$s", .Err(_) => "${last()}" }
+    } catch { Folder.Error { why, .. } => why }
+}
+
+test "a file has the date that its source gives, and everything else that of 1970" {
+    let server = serving("a/f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    for given in [Option<std.time.Timestamp>.Some(seconds(1_675_463_550)), .None] {
+        date(server, given)
+        provide { std.sys.MemFs, Folders([Folder { listing: true, ..data() }]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let want = given ?? seconds(0)
+            let path = std.path.OsPath.from_str("/data/a/f")
+            let fd = std.sys.Fs.open("/data/a/f", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            for s in [std.sys.Fs.stat("/data/a/f")?, std.sys.Fs.stat_os(path)?, std.sys.Fs.stat_follow_os(path)?, std.sys.Fs.stat_fd(fd)?] { assert s.modified == want }
+            for folder in ["/data", "/data/a"] { assert std.sys.Fs.stat(folder)?.modified == seconds(0) }
+        }
+    }
+}
+
+test "a kept file keeps its date, and a new date alone is no change" {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
+        for keep in [Folder.Keep.Folder("/kept"), .Memory] {
+            let server = serving("f", "one")
+            defer Shared.release_mutex<Server>(move server)
+            date(server, .Some(seconds(100)))
+            provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+                for (which, lasts) in [(Folder.Data.Recording("/data.lock"), true), (.Kept, keep is .Folder(_)), (.Newest, false)] {
+                    date(server, .Some(seconds(100)))
+                    let folder = Folder { fetch, keep: keep.clone(), data: which.clone(), ..data() }
+                    assert date_in(folder, server) == "100"
+                    let lockfile = std.sys.Fs.read("/data.lock")?
+                    date(server, .Some(seconds(200)))
+                    assert date_in(folder, server) == if lasts { "100" } else { "200" }
+                    assert std.sys.Fs.read("/data.lock")? == lockfile
+                }
+                assert date_in(Folder { fetch, keep: keep.clone(), data: .Locked("/data.lock"), ..data() }, server) == "100"
+            }
+        }
+    }
+}
+
+test "a new date neither fetches a file again nor makes it another one" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let before = std.sys.Fs.stat("/data/f")?
+        let _ = std.sys.Fs.read("/data/f")?
+        date(server, .Some(seconds(200)))
+        let _ = std.sys.Fs.read("/data/f")?
+        assert std.sys.Fs.stat("/data/f")? == std.sys.Stat { modified: seconds(200), ..before }
+        assert fetches(server).len() == 1
+    }
+}
+
+priv fn dated(s: i64) -> Note { .File { known: Source.Described { size: 3, version: .Some("v1"), modified: .Some(seconds(s)) }, sha256: .None } }
+
+test "a lockfile holds dates, and two lines that differ only there are one entry" {
+    provide { std.sys.MemFs } {
+        let line = to_line(at_far("a"), dated(1_675_463_550))
+        assert line == "{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\",\"size\":3,\"version\":\"v1\",\"modified\":\"2023-02-03T22:32:30Z\"}"
+        assert from_line(line) is .Some((_, note)) && note == dated(1_675_463_550)
+        std.sys.Fs.write("/data.lock", std.bytes.of_str("$LOCKFILE\n$line\n${to_line(at_far("a"), dated(5))}\n"))?
+        assert load_lockfile("/data.lock", false)?.len() == 1
+        // Two recordings see different dates, and the first one stays.
+        for (path, note) in [("/one.lock", dated(5)), ("/two.lock", Note.File { known: Source.Described { size: 3, version: .Some("v1"), modified: .Some(seconds(5)) }, sha256: .Some(sha256_of([])) })] {
+            assert add_to_lockfile(path, at_far("a"), dated(1))? == dated(1)
+            let _ = add_to_lockfile(path, at_far("a"), note)?
+            assert add_to_lockfile(path, at_far("a"), dated(9))? is .File { known, .. } && known.modified != .Some(seconds(9))
+        }
+        for bad in [std.text.replace(line, "2023-02-03", "yesterday"), std.text.replace(line, "\"size\":3,\"version\":\"v1\"", "\"missing\":true")] {
+            assert bad != line && from_line(bad) is .None
+        }
+    }
+}

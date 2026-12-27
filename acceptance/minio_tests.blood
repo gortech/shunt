@@ -47,6 +47,10 @@ test "unchanged code finds the same files in a private bucket as in a local fold
                     for i in 0..same.contract.len() { assert got.contract[i] == same.contract[i] }
                     for i in 0..same.folders.len() { assert got.folders[i] == same.folders[i] }
                     assert got.queries == same.queries
+                    provide { shunt.Folders([folder.clone()]), shunt.s3.Source("private", used), shunt.Remote } {
+                        let file = files.keys()[0].clone()
+                        assert std.sys.Clock.wall().ns - std.sys.Fs.stat("/data$file")?.modified.ns < 600_000_000_000
+                    }
                 }
             }
         }

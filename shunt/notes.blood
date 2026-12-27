@@ -77,12 +77,22 @@ priv fn save_note(folder: Folder, file: Source.Place, note: Note) -> Note needs 
 }
 
 priv fn covers(first: Note, note: Note) -> bool {
-    first == note || completes(note, first)
+    agree(first, note) || completes(note, first)
 }
+
+/// Whether two notes say the same. A file can get a new date without any other change.
+priv fn agree(a: Note, b: Note) -> bool {
+    match (a, b) {
+        (.File { known: x, sha256: p }, .File { known: y, sha256: q }) => same_bytes(x, y) && p == q,
+        _ => a == b,
+    }
+}
+
+priv fn same_bytes(a: Source.Described, b: Source.Described) -> bool { a.size == b.size && a.version == b.version }
 
 priv fn completes(first: Note, note: Note) -> bool {
     match (first, note) {
-        (.File { known: a, sha256: .None }, .File { known: b, sha256: .Some(_) }) => a == b,
+        (.File { known: a, sha256: .None }, .File { known: b, sha256: .Some(_) }) => same_bytes(a, b),
         _ => false,
     }
 }
@@ -106,6 +116,8 @@ priv struct Line {
     @std.Json(omit_empty)
     sha256: Option<str>
     @std.Json(omit_empty)
+    modified: Option<str>
+    @std.Json(omit_empty)
     folder: Option<bool>
     /// The names of folders end in `/`.
     @std.Json(omit_empty)
@@ -115,13 +127,14 @@ priv struct Line {
 }
 
 priv fn to_line(file: Source.Place, note: Note) -> str {
-    let line = Line { source: file.source.clone(), address: file.address.clone(), name: file.name.clone(), missing: .None, size: .None, version: .None, sha256: .None, folder: .None, names: .None, forbidden: .None }
+    let line = Line { source: file.source.clone(), address: file.address.clone(), name: file.name.clone(), missing: .None, size: .None, version: .None, sha256: .None, modified: .None, folder: .None, names: .None, forbidden: .None }
     match note {
         .Missing => line.missing = .Some(true),
         .File { known, sha256 } => {
             line.size = .Some(known.size)
             line.version = known.version.clone()
             line.sha256 = sha256.clone()
+            if known.modified is .Some(date) { line.modified = .Some(std.time.format_rfc3339(date)) }
         },
         .Folder => line.folder = .Some(true),
         .Listing(entries) => line.names = .Some(entries.map { entry => if entry.is_folder { "${entry.name}/" } else { entry.name.clone() } }),
@@ -135,14 +148,18 @@ priv fn from_line(text: str) -> Option<(Source.Place, Note)> {
     let line = std.json.decode<Line>(text) catch { _ => return .None }
     let is_listing = line.name.ends_with("/")
     let file = Source.Place { source: line.source, address: line.address, name: line.name }
-    if line.size is .None && (line.version is .Some(_) || line.sha256 is .Some(_)) { return .None }
+    if line.size is .None && (line.version is .Some(_) || line.sha256 is .Some(_) || line.modified is .Some(_)) { return .None }
     let note: Note = match (line.missing, line.size, line.folder, line.names, line.forbidden) {
         (.Some(true), .None, .None, .None, .None) => .Missing,
         (.None, .Some(size), .None, .None, .None) if !is_listing => {
             if line.sha256 is .Some(sha256) && !is_sha256(sha256) { return .None }
             // An empty file is never fetched, so its fingerprint is checked only here.
             if size == 0 && line.sha256 is .Some(sha256) && sha256 != sha256_of([]) { return .None }
-            .File { known: Source.Described { size, version: line.version.clone() }, sha256: line.sha256.clone() }
+            let modified: Option<std.time.Timestamp> = match line.modified {
+                .Some(date) => .Some(std.time.parse_rfc3339(date) catch { _ => return .None }),
+                .None => .None,
+            }
+            .File { known: Source.Described { size, version: line.version.clone(), modified }, sha256: line.sha256.clone() }
         },
         (.None, .None, .Some(true), .None, .None) if !is_listing => .Folder,
         (.None, .None, .None, .Some(names), .None) if is_listing => .Listing(entries_from(names) ?? return .None),

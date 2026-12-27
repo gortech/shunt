@@ -21,6 +21,8 @@ pub struct Source.Place {
 pub struct Source.Described {
     pub size: u64
     pub version: Option<str>
+    /// When the bytes last changed, if the source knows. A new date alone is no change.
+    pub modified: Option<std.time.Timestamp> = .None
 }
 
 @derive(Copy, Eq)

@@ -56,6 +56,15 @@ test "describe takes the stated size, and only a strong ETag as the version" {
     assert describe(sized([])?, place("f"))?.version == .None
 }
 
+test "describe takes the date of the last change, if it can be read" {
+    let changed = "Fri, 03 Feb 2023 22:32:30 GMT"
+    assert describe(sized([("Last-Modified", changed.clone())])?, place("f"))?.modified == .Some(std.time.parse_rfc3339("2023-02-03T22:32:30Z")?)
+    for pairs in [[("Last-Modified", "yesterday")], [("Last-Modified", "")], [("Date", changed.clone())]] {
+        let known = describe(sized(pairs.to_vec())?, place("f"))?
+        assert known.size == 9 && known.modified == .None
+    }
+}
+
 test "describe refuses a reply without a stated size" {
     let missing = try describe(reply(200, [("ETag", "\"v1\"")], "")?, place("f"))
     assert missing.err() is .Some(.BadReply(_))

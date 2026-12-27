@@ -120,7 +120,7 @@ priv fn api_url(place: Place, question: str) -> str fails { shunt.Source.Error }
 @derive(std.Json)
 priv struct Question {
     paths: Vec<str>
-    /// Asks for the commit that last changed each file.
+    /// Asks for the commit that last changed each file, and its date.
     expand: bool
 }
 
@@ -146,6 +146,7 @@ priv struct Lfs {
 @derive(std.Json)
 priv struct Commit {
     id: str
+    date: str = ""
 }
 
 priv fn hf_describe(token: str, held: std.sync.Mutex<Seen>, place: Place) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
@@ -155,7 +156,7 @@ priv fn hf_describe(token: str, held: std.sync.Mutex<Seen>, place: Place) -> shu
 }
 
 priv fn ask_about(token: str, place: Place) -> Named needs { http.Client } fails { shunt.Source.Error } {
-    let request = http.ClientRequest.post(api_url(place, "paths-info")?).with_json(Question { paths: [place.path.clone()], expand: !is_fixed(place) })
+    let request = http.ClientRequest.post(api_url(place, "paths-info")?).with_json(Question { paths: [place.path.clone()], expand: true })
     let reply = shunt.https.send(move request, true)?
     hf_refusal(reply, token, [], .Missing)?
     shunt.https.check(reply, 200)?
@@ -181,7 +182,8 @@ priv fn described(item: Item, branch: str) -> shunt.Source.Described fails { shu
     }
     let version = "$commit-$hash"
     let _ = parts_of(version) catch { _ => fail .BadReply("no commit and hash for `${item.path}`") }
-    shunt.Source.Described { size: stated, version: .Some(version) }
+    let date = if item.last is .Some(last) { last.date.clone() } else { "" }
+    shunt.Source.Described { size: stated, version: .Some(version), modified: (try std.time.parse_rfc3339(date)).ok() }
 }
 
 /// The commit and the hash in a version, which can come from a lockfile.

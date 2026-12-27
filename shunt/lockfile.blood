@@ -1,7 +1,7 @@
 namespace shunt
 
 /// The first line of every lockfile. A change to the format needs another number.
-const LOCKFILE: str = "{\"shunt_lockfile\":1}"
+const LOCKFILE: str = "{\"shunt_lockfile\":2}"
 
 priv enum LockfileError {
     Unusable(str)
@@ -26,7 +26,7 @@ priv fn load_lockfile(path: str, recording: bool) -> Map<str, (Source.Place, Not
         if lines[i].is_empty() { continue }
         let .Some((file, note)) = from_line(lines[i]) else { fail .Unusable("$path, line ${i + 1}: not an entry") }
         let key = place_key(file)
-        if notes.lookup(key) is .Some((_, other)) && other != note { fail .Unusable("$path, line ${i + 1}: a second entry for ${file.name}") }
+        if notes.lookup(key) is .Some((_, other)) && !agree(other, note) { fail .Unusable("$path, line ${i + 1}: a second entry for ${file.name}") }
         notes.insert(key, (file, note))
     }
     notes

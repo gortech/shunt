@@ -167,9 +167,9 @@ priv fn read_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     std.bytes.Bytes.into_vec(move into)
 }
 
-/// A source gives no date, so every file has the same one.
+/// Without a date from the source, it is that of 1970: there is no way to say that it is unknown.
 priv fn stat_of(file: Source.Place, known: Source.Described) -> std.sys.Stat {
-    std.sys.Stat { kind: .File, len: known.size, modified: std.time.Timestamp { ns: 0 }, inode: identity(file, known), nlink: 1 }
+    std.sys.Stat { kind: .File, len: known.size, modified: known.modified ?? std.time.Timestamp { ns: 0 }, inode: identity(file, known), nlink: 1 }
 }
 
 priv fn stat_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> std.sys.Stat needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {

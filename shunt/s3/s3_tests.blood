@@ -57,6 +57,18 @@ priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error
     out
 }
 
+test "a file has the date that S3 gives, also when it is empty" {
+    let want = std.time.parse_rfc3339("2023-02-03T22:32:30Z")?
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
+        for (given, modified) in [("Fri, 03 Feb 2023 22:32:30 GMT", Option<std.time.Timestamp>.Some(want)), ("?", .None), ("", .None)] {
+            answer(reply(206, [("Last-Modified", given.clone()), ("Content-Range", "bytes 0-0/9")], "a"))
+            assert shunt.Source.describe(place("s3://b", "f"))? == shunt.Source.Described { size: 9, version: .None, modified }
+            answer(reply(200, [("Last-Modified", given.clone())], ""))
+            assert shunt.Source.describe(place("s3://b", "f"))? == shunt.Source.Described { size: 0, version: .None, modified }
+        }
+    }
+}
+
 test "an address names a bucket at the service, and a folder in it" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
         for (endpoint, address, url) in [

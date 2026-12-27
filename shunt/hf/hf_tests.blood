@@ -79,6 +79,17 @@ priv fn read(folder: shunt.Folder, config: Config, name: str) -> (str, str) need
     } catch { shunt.Folder.Error { why, .. } => (why, "") }
 }
 
+test "a file has the date of the commit that last changed it" {
+    for address in ["hf://datasets/o/n", "hf://datasets/o/n@$OLD"] {
+        for (given, want) in [("2024-01-30T07:41:18.000Z", Option<std.time.Timestamp>.Some(std.time.Timestamp { ns: 1_706_600_478_000_000_000 })), ("d", .None)] {
+            provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", Config {}) } {
+                answer(reply(200, [], "[${std.text.replace(entry("f", 5, HELLO_GIT, OLD), "\"d\"", "\"$given\"")}]"))
+                assert shunt.Source.describe(place(address, "f"))? == shunt.Source.Described { size: 5, version: .Some("$OLD-$HELLO_GIT"), modified: want }
+            }
+        }
+    }
+}
+
 test "an address names a repository, a branch and a folder" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", Config {}) } {
         for (address, repo, branch, start) in [

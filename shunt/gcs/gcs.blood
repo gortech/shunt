@@ -111,11 +111,14 @@ priv struct Details {
     generation: str
     @std.Json(rename: "contentEncoding")
     encoding: str = "identity"
+    /// Every version has its own, while `updated` also changes with a label.
+    @std.Json(rename: "timeCreated")
+    created: str = ""
 }
 
 priv fn gcs_describe(config: Config, token: str, place: Place) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
     let (name, version) = versioned(config, place.name)
-    let question = "o/${encoded(name)}?fields=size,generation,contentEncoding"
+    let question = "o/${encoded(name)}?fields=size,generation,contentEncoding,timeCreated"
     if version is .Some(asked) {
         // Google answers 0 with the newest version, and too large a number with an error.
         if (std.num.parse_i64(asked) ?? 0) == 0 { fail .Missing }
@@ -125,7 +128,7 @@ priv fn gcs_describe(config: Config, token: str, place: Place) -> shunt.Source.D
     let details = std.json.decode<Details>(text) catch { _ => fail .BadReply("no size and version") }
     not_compressed(details.encoding)?
     let size = std.num.parse_u64(details.size) catch { _ => fail .BadReply("no stated size") }
-    shunt.Source.Described { size, version: .Some(details.generation.clone()) }
+    shunt.Source.Described { size, version: .Some(details.generation.clone()), modified: (try std.time.parse_rfc3339(details.created)).ok() }
 }
 
 /// The bytes would not be the file's own, and their number would not be its size.
