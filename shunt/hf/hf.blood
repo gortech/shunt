@@ -42,7 +42,6 @@ pub layer Hf(name: str, access: Access): shunt.Source needs { shunt.Source, http
     }
 }
 
-/// Without a token this is empty, and nothing is sent.
 priv fn token_of(access: Access) -> str fails { shunt.Failure } {
     let .Some(token) = access.token else { return "" }
     if token.expose().is_empty() { fail .Refused("the access token is empty") }
@@ -65,17 +64,16 @@ priv layer WithToken(token: str): http.Client needs { http.Client } {
 /// Signed download addresses let anyone read the file, and errors of the HTTP client contain them.
 priv fn cleaned(why: shunt.Failure) -> shunt.Failure {
     match why {
-        .Unreachable(text) => .Unreachable(without_questions(text)),
-        .BadReply(text) => .BadReply(without_questions(text)),
-        .BadAddress(text) => .BadAddress(without_questions(text)),
-        .CannotList(text) => .CannotList(without_questions(text)),
-        .Refused(text) => .Refused(without_questions(text)),
+        .Unreachable(text) => .Unreachable(without_url_queries(text)),
+        .BadReply(text) => .BadReply(without_url_queries(text)),
+        .BadAddress(text) => .BadAddress(without_url_queries(text)),
+        .CannotList(text) => .CannotList(without_url_queries(text)),
+        .Refused(text) => .Refused(without_url_queries(text)),
         .Missing | .Forbidden | .Changed | .NoSource => why.clone(),
     }
 }
 
-/// `text` without what follows the `?` in its web addresses.
-priv fn without_questions(text: str) -> str {
+priv fn without_url_queries(text: str) -> str {
     let words = text.split(" ").map { word =>
         let cut = std.text.split_once(word, "?") catch { std.NotFound {} => return word.clone() }
         if cut.before.contains("://") { "${cut.before}?..." } else { word.clone() }
@@ -131,7 +129,6 @@ priv fn hf_place(place: shunt.Place) -> Place fails { shunt.Failure } {
     Place { kind, repo: "$owner/$repo", branch, path }
 }
 
-/// The parts before and after the first `mark`. Without one, the second part is empty.
 priv fn cut_at(text: str, mark: str) -> (str, str) {
     match try std.text.split_once(text, mark) {
         .Ok(cut) => (cut.before.clone(), cut.after.clone()),
@@ -207,7 +204,11 @@ priv fn ask_about(token: str, place: Place) -> Named needs { http.Client, std.sy
     // A name that is not in the repository is left out.
     if items.is_empty() { return .Nothing }
     if items.len() != 1 || items[0].path != place.path { fail .BadReply("the reply is about another file") }
-    if items[0].kind == "directory" { .Folder } else { .File(described(items[0], place.branch)?) }
+    named_of(items[0], place.branch)?
+}
+
+priv fn named_of(item: Item, branch: str) -> Named fails { shunt.Failure } {
+    if item.kind == "directory" { .Folder } else { .File(described(item, branch)?) }
 }
 
 /// The version is the commit that last changed the file, so that it can be asked for later, and the

@@ -7,9 +7,8 @@ priv fn page(entries: Vec<str>, next: str) -> http.StubReply {
     reply(200, pairs, "[${std.text.join(entries, ",")}]")
 }
 
-priv fn inner(path: str) -> str { "{\"type\":\"directory\",\"oid\":\"$OLD\",\"size\":0,\"path\":\"$path\"}" }
+priv fn directory(path: str) -> str { "{\"type\":\"directory\",\"oid\":\"$OLD\",\"size\":0,\"path\":\"$path\"}" }
 
-/// Files with the names `from` to `to`, without the last one, which all contain "hello".
 priv fn numbered(from: u64, to: u64) -> Vec<str> {
     let out: Vec<str> = []
     for i in from..to { out.push(entry("$i", 5, HELLO_GIT, "")) }
@@ -20,14 +19,14 @@ priv fn file(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_fo
 
 priv fn folder(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_folder: true } }
 
-const FIXED: str = "hf://datasets/o/n@1111111111111111111111111111111111111111"
+const FIXED: str = "hf://datasets/o/n@$OLD"
 
 test "a page that was cut short never hides a file" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
         provide { shunt.Source.End, Hf("hf", Access {}) } {
-            on(tree_url("$OLD?limit=1"), page([inner("a")], ""))
+            on(tree_url("$OLD?limit=1"), page([directory("a")], ""))
             assert shunt.Source.list(place(FIXED, ""), .Some(1))? == [folder("a")]
-            on(tree_url("$OLD?limit=1000"), page([inner("a"), entry("f", 5, HELLO_GIT, "")], ""))
+            on(tree_url("$OLD?limit=1000"), page([directory("a"), entry("f", 5, HELLO_GIT, "")], ""))
             assert shunt.Source.describe(place(FIXED, "f"))?.size == 5
         }
         clean()
@@ -42,7 +41,7 @@ test "a page that was cut short never hides a file" {
             for _ in 0..2 { assert (try shunt.Source.describe(place(FIXED, "no"))) == .Err(.Missing) }
             assert http.ClientStubCtrl.request_count() == 1
             // A folder that only the second page names is a folder, not a missing name.
-            answer(reply(200, [], "[${inner("z")}]"))
+            answer(reply(200, [], "[${directory("z")}]"))
             assert (try shunt.Source.describe(place(FIXED, "z"))) == .Err(.Missing)
             assert shunt.Source.list(place(FIXED, "z"), .Some(1))?.is_empty()
             assert http.ClientStubCtrl.request_count() == 1
@@ -54,7 +53,7 @@ test "names in a listing are those in the folder, from all pages" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Hf("hf", Access {}) } {
         let start = tree_url("main/my%20folder?limit=1000")
         let more = tree_url("main/my%20folder?expand=false&cursor=a%3D")
-        on(start, page([entry("my folder/a+b %2F#\\\"\\\\\\u00e9@", 5, HELLO_GIT, ""), inner("my folder/c d")], more))
+        on(start, page([entry("my folder/a+b %2F#\\\"\\\\\\u00e9@", 5, HELLO_GIT, ""), directory("my folder/c d")], more))
         on(more, page([entry("my folder/z", 5, HELLO_SHA, "")], ""))
         for (address, name) in [("hf://datasets/o/n/my folder", ""), ("hf://datasets/o/n", "my folder")] {
             assert shunt.Source.list(place(address, name), .None)? == [file("a+b %2F#\"\\\u{e9}@"), folder("c d"), file("z")]
@@ -62,7 +61,7 @@ test "names in a listing are those in the folder, from all pages" {
         // Without a commit in the address, nothing is remembered.
         assert http.ClientStubCtrl.request_count() == 4
         clean()
-        on(tree_url("refs%2Fconvert%2Fparquet/cola?limit=1000"), page([inner("cola/train")], ""))
+        on(tree_url("refs%2Fconvert%2Fparquet/cola?limit=1000"), page([directory("cola/train")], ""))
         assert shunt.Source.list(place("hf://datasets/o/n@refs/convert/parquet/cola", ""), .None)? == [folder("train")]
     }
 }
@@ -90,7 +89,7 @@ test "a listing that is not whole, or not of this folder, fails" {
                 reply(200, [], "[${entry("csv/a", 5, HELLO_GIT, "")}"),
                 page([entry("other/a", 5, HELLO_GIT, "")], ""),
                 page([entry("csv/a/b", 5, HELLO_GIT, "")], ""),
-                page([inner("csv")], ""),
+                page([directory("csv")], ""),
                 page(["{\"type\":\"link\",\"path\":\"csv/a\"}"], ""),
                 page([], "https://elsewhere.test/api"),
                 page([], "https://huggingface.co.elsewhere.test/api"),
@@ -125,6 +124,20 @@ test "files at a commit need no question of their own" {
                 assert http.ClientStubCtrl.request_count() == 501
             }
         }
+    }
+}
+
+test "a name in a missing folder is asked about once" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Source.End, Hf("hf", Access {}) } {
+        answer(said(404, "EntryNotFound", ""))
+        for _ in 0..3 {
+            assert (try shunt.Source.describe(place(FIXED, "f/x"))) == .Err(.Missing)
+            assert (try shunt.Source.list(place(FIXED, "f/x"), .Some(1))) == .Err(.Missing)
+        }
+        assert http.ClientStubCtrl.request_count() == 1
+        // Hugging Face says the same about a file that is listed as a folder, and the file is there.
+        on(tree_url("$OLD?limit=1000"), page([entry("f", 5, HELLO_GIT, "")], ""))
+        assert shunt.Source.describe(place(FIXED, "f"))?.size == 5
     }
 }
 

@@ -22,7 +22,6 @@ priv fn nothing_seen() -> std.sync.Mutex<Seen> { std.sync.Mutex.new<Seen>(Seen {
 
 priv fn forget(move held: std.sync.Mutex<Seen>) { let _ = std.sync.Mutex.into_inner(move held) }
 
-/// Whether the address names a commit in full.
 priv fn is_fixed(place: Place) -> bool { is_whole(place.branch) }
 
 priv fn key_of(place: Place) -> str { "${place.kind}/${place.repo}/${place.branch}/${place.path}" }
@@ -48,8 +47,7 @@ priv fn recall(held: std.sync.Mutex<Seen>, place: Place) -> Option<Named> {
 priv fn remember(held: std.sync.Mutex<Seen>, folder: Place, items: Vec<Item>, whole: bool) fails { shunt.Failure } {
     let named: Vec<(str, Named)> = []
     for item in items {
-        let about = if item.kind == "directory" { Named.Folder } else { Named.File(described(item, folder.branch)?) }
-        named.push((key_of(Place { path: item.path.clone(), ..folder.clone() }), about))
+        named.push((key_of(Place { path: item.path.clone(), ..folder.clone() }), named_of(item, folder.branch)?))
     }
     held.with { mut seen =>
         for (key, about) in move named { seen.names.insert(key, move about) }
@@ -76,7 +74,11 @@ priv fn look_up(token: str, held: std.sync.Mutex<Seen>, place: Place) -> Named n
     if !long {
         let (items, whole) = read_folder(token, folder, .Some(PAGE)) catch {
             why => {
-                if why is .Missing { return .Nothing }
+                if why is .Missing {
+                    // Only this name: what should be its folder can be a file.
+                    held.with { mut seen => seen.names.insert(key_of(place), .Nothing) }
+                    return .Nothing
+                }
                 fail why
             }
         }

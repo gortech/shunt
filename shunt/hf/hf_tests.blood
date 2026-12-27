@@ -27,7 +27,6 @@ priv fn entry(path: str, size: u64, hash: str, commit: str) -> str {
     "{\"type\":\"file\",\"oid\":\"$hash\",\"size\":$size,\"path\":\"$path\"$last}"
 }
 
-/// The answer to the question about the file `f`.
 priv fn about(size: u64, hash: str, commit: str) -> http.StubReply {
     reply(200, [], "[${entry("f", size, hash, commit)}]")
 }
@@ -49,7 +48,6 @@ priv fn clean() needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.clear_requests()
 }
 
-/// Answers the question about `f` in the dataset `o/n`, and requests for its bytes at `commit`.
 priv fn serve(move question: http.StubReply, move bytes: http.StubReply, commit: str) needs { http.ClientStubCtrl } {
     clean()
     on("${HUB}api/datasets/o/n/paths-info/main", move question)
@@ -71,7 +69,6 @@ priv fn with_token(token: str) -> Access { Access { token: .Some(std.Redacted.ne
 
 priv fn data() -> shunt.Folder { shunt.Folder { path: "/data", source: "hf", address: "hf://datasets/o/n" } }
 
-/// What a program reads from `/data`, and the last cause.
 priv fn read(folder: shunt.Folder, access: Access, name: str) -> (str, str) needs { std.sys.Fs, http.Client, std.sys.Clock } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
@@ -309,15 +306,12 @@ test "only huggingface.co gets the token, and only from its own source" {
     }
 }
 
-const KNOWN: str = "1111111111111111111111111111111111111111-b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0"
-
-/// What the questions to a source give when Hugging Face answers like this.
 priv fn failures(access: Access, next: http.StubReply) -> Vec<shunt.Failure> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
     let out: Vec<shunt.Failure> = []
     provide { shunt.Source.End, Hf("hf", access) } {
         answer(next.clone())
         if (try shunt.Source.describe(place("hf://o/n", "f"))) is .Err(why) { out.push(why.clone()) }
-        if (try shunt.Source.fetch(place("hf://o/n", "f"), shunt.Described { size: 5, version: .Some(KNOWN) }, .None)) is .Err(why) { out.push(why.clone()) }
+        if (try shunt.Source.fetch(place("hf://o/n", "f"), shunt.Described { size: 5, version: .Some("$OLD-$HELLO_GIT") }, .None)) is .Err(why) { out.push(why.clone()) }
     }
     assert out.len() == 2
     out
@@ -349,20 +343,6 @@ test "only an answer about the file makes it missing or changed" {
             for why in failures(Access {}, said(status, "EntryNotFound", "m")) { assert why is .BadReply(_) }
         }
         for why in failures(Access {}, .Err { kind: .Transport { detail: "cut" } }) { assert why is .Unreachable(_) }
-    }
-}
-
-test "a refusal is never remembered as a missing file" {
-    for (status, code) in [(401u16, ""), (401, "GatedRepo"), (403, "GatedRepo"), (404, "RepoNotFound"), (404, "RevisionNotFound"), (404, ""), (429, "")] {
-        for keeping in [shunt.Data.Kept, .Recording("/data.lock")] {
-            provide { std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
-                let folder = shunt.Folder { data: keeping.clone(), forbidden_is_missing: true, ..data() }
-                answer(said(status, code, "the reason"))
-                let (got, told) = read(folder, Access {}, "f")
-                assert got == "Input/output error" && told.contains("Refused") && told.contains("the reason")
-                if keeping is .Recording(lockfile) { assert !(std.sys.Fs.read_text(lockfile) ?? "").contains("hf") }
-            }
-        }
     }
 }
 

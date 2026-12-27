@@ -21,7 +21,6 @@ priv fn ask_hub(folder: shunt.Folder, access: shunt.hf.Access) -> Answers needs 
     provide { shunt.Source.End, shunt.hf.Hf("hub", access), shunt.Remote(folders, log) } { answers_in("/data", true) }
 }
 
-/// The text of `report.csv` in the repository, or why it cannot be read.
 priv fn report(token: str, data: shunt.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
