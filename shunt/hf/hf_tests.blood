@@ -265,8 +265,8 @@ priv fn only_the_site_gets_the_token() needs { http.Client, http.ClientStubCtrl,
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
     let folders = shunt.Folders.new([
-        shunt.Folder { path: "/mine", source: "mine", address: "hf://datasets/o/n" },
-        shunt.Folder { path: "/open", source: "open", address: "hf://datasets/o/n" },
+        shunt.Folder { path: "/mine", source: "mine", address: "hf://datasets/o/n", listing: true },
+        shunt.Folder { path: "/open", source: "open", address: "hf://datasets/o/n", listing: true },
         shunt.Folder { path: "/site", source: "site", address: "${HUB}datasets/o/n/resolve/main" },
     ]) catch { _ => return assert false }
     provide { shunt.Source.End, Hf("mine", with_token("mine")), Hf("open", Access {}), shunt.https.Https("site"), shunt.Remote(folders, log) } {
@@ -282,6 +282,12 @@ priv fn only_the_site_gets_the_token() needs { http.Client, http.ClientStubCtrl,
             assert (std.sys.Fs.read_text("$path/f") ?? "") == "older"
             assert asked()[1] == "POST ${HUB}api/datasets/new/n/paths-info/main"
             assert tokens() == [want.clone(), want.clone(), want.clone(), want.clone()]
+            clean()
+            on("${HUB}api/datasets/o/n/tree/main?limit=1000", reply(307, [("Location", "/api/datasets/new/n/tree/main?limit=1000")], ""))
+            on("${HUB}api/datasets/new/n/tree/main?limit=1000", page([], "${HUB}api/datasets/new/n/tree/main?cursor=c"))
+            on("${HUB}api/datasets/new/n/tree/main?cursor=c", page([entry("f", 5, HELLO_GIT, "")], ""))
+            assert (std.sys.Fs.list(path) ?? []) == [std.sys.DirEntry { name: "f", kind: .File }]
+            assert tokens() == [want.clone(), want.clone(), want.clone()]
         }
         answer(reply(200, [("Content-Length", "5")], ""))
         let _ = try std.sys.Fs.exists("/site/f")
