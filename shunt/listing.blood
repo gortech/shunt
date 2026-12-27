@@ -17,17 +17,23 @@ priv fn list_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     if note_of(folder, log, state, op, path, place)? is .Some(.Missing) { fail no_folder(folder, log, state, op, path, place)? }
     // "Permission denied", which a file gives here, would let a walk skip the folder.
     if folder.data is .Locked(_) { fail refuse(log, op, path, folder.source, .NotLocked, std.os.EIO) }
-    let entries = ask_again(folder) { => try Source.list(place, .None) } catch {
+    let entries = whole_listing(folder, place) catch {
         failure => {
             if failure is .Missing { fail no_listing(folders, folder, log, state, op, path, place)? }
             if failure is .Forbidden && folder.data is .Recording(_) { note_down(folder, log, state, op, path, inside(place), .Forbidden)? }
             fail failure_as_told(log, op, path, folder, failure)
         }
     }
-    entries.sort_by { a, b => a.name.cmp(b.name) }
-    if cannot_hold(entries) is .Some(why) { fail failure_as_told(log, op, path, folder, .CannotList(why)) }
     note_down(folder, log, state, op, path, inside(place), .Listing(entries.clone()))?
     dir_entries(move entries)
+}
+
+/// Asks the source for everything in a folder, sorted by name.
+priv fn whole_listing(folder: Folder, place: Source.Place) -> Vec<Source.Entry> needs { std.sys.Clock, Source } fails { Source.Error } {
+    let entries = ask_again(folder) { => try Source.list(place, .None) }?
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    if cannot_hold(entries) is .Some(why) { fail .CannotList(why) }
+    entries
 }
 
 /// The error when the source has no folder with this name: what else it has decides.

@@ -28,7 +28,7 @@ priv struct State {
     next_fd: i32 = FIRST_FD
     opens: u64 = 0
     kept: Map<str, Vec<u8>> = Map.new()
-    notes: Map<str, Note> = Map.new()
+    notes: Map<str, (Source.Place, Note)> = Map.new()
     loaded_lockfiles: Set<str> = Set.new()
     /// The local folders that are marked as in use, each with a lockfile, and the locks on them.
     used: Set<str> = Set.new()
@@ -72,6 +72,12 @@ priv fn begin(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mu
 /// Fetches a whole file whose fingerprint is not known yet, keeps it and notes it. The bytes are
 /// kept first: a note without them could name a version that nobody has any more.
 priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, noted: bool) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    fetch_first(folder, log, state, op, mut opened, noted)?
+    note_down(folder, log, state, op, opened.path, opened.file, .File { known: opened.known.clone(), sha256: opened.sha256.clone() })?
+}
+
+/// Fetches a whole file and keeps it. `opened` then has its fingerprint.
+priv fn fetch_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, noted: bool) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let known = opened.known.clone()
     let bytes: Vec<u8> = if known.size == 0 { [] } else {
         try {
@@ -80,7 +86,6 @@ priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
     }
     fix_bytes(mut opened, sha256_of(bytes))
     if known.size > 0 { keep(state, keep_dir(folder, opened), .Whole, piece_entry(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
-    note_down(folder, log, state, op, opened.path, opened.file, .File { known, sha256: opened.sha256.clone() })?
 }
 
 priv fn fix_bytes(mut opened: Opened, sha256: str) {

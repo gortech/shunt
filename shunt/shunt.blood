@@ -14,6 +14,8 @@ pub layer Remote: std.sys.Fs, Control needs { std.sys.Fs, std.sys.Clock, FolderL
     defer let_go(state)
 
     fn fetch(path: str) -> Option<Cause> { fetch_path(folders, log, state, path) }
+    fn refresh(path: str) -> Option<Cause> { refresh_path(folders, log, state, path) }
+    fn remembered(path: str) -> Result<Vec<str>, Cause> { remembered_paths(folders, log, state, path) }
     fn why(path: str) -> Option<Cause> { why_in(log, path) }
     fn last_causes(most: u64) -> Vec<Cause> { last_in(log, most) }
     fn abilities(path: str) -> Abilities fails { Folder.Error } { abilities_at(folders, path)? }

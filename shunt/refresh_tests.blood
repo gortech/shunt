@@ -1,0 +1,442 @@
+namespace shunt
+
+/// Every kind of folder that remembers something.
+priv fn remembering() -> Vec<Folder> {
+    let out: Vec<Folder> = []
+    for which in [Folder.Data.Kept, .Recording("/data.lock")] {
+        for keep in [Folder.Keep.Memory, .Folder("/kept")] {
+            for fetch in [Folder.Fetch.Whole, .Pieces] { out.push(Folder { data: which.clone(), keep: keep.clone(), fetch, ..data() }) }
+        }
+    }
+    out
+}
+
+/// A real disk waits for a lock, and `MemFs` does not.
+priv layer Waiting: std.sys.Fs needs { std.sys.Fs, std.sys.Clock } {
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        loop {
+            let got = try std.sys.Fs.lock(fd, how)
+            if got is .Ok(_) { return }
+            if got is .Err(e) && !(e.kind is .WouldBlock) { fail e.clone() }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+    }
+    ..
+}
+
+/// Everything that a program can learn about a name.
+priv fn seen(path: str) -> str needs { std.sys.Fs } {
+    let kind = match try std.sys.Fs.stat(path) { .Ok(s) => "${s.kind} ${s.len}", .Err(e) => "${e.kind}" }
+    let names = match try std.sys.Fs.list(path) { .Ok(entries) => "$entries", .Err(e) => "${e.kind}" }
+    let bytes = match try std.sys.Fs.read(path) { .Ok(bytes) => sha256_of(bytes), .Err(e) => "${e.kind}" }
+    "$kind, $names, $bytes"
+}
+
+test "a refreshed file is the newest one, and no other file is asked about" {
+    for folder in remembering() {
+        let server = serving("0", "old 0")
+        defer Shared.release_mutex<Server>(move server)
+        for i in 1..100 { change(server, "$i", "old $i", "v1") }
+        provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([folder.clone()]), Source.Scripted(server), Remote } {
+            for i in 0..100 { assert std.sys.Fs.read_text("/data/$i")? == "old $i" }
+            change(server, "7", "newer 7", "v2")
+            let whole = folder.fetch is .Whole
+            let before = requests(server)
+            assert refresh("/data/7") == []
+            assert requests(server) == before + if whole { 2 } else { 1 }
+            assert std.sys.Fs.read_text("/data/7")? == "newer 7"
+            assert std.sys.Fs.stat("/data/7")?.len == 7
+            assert requests(server) == before + 2
+            assert refresh("/data/7") == [] && std.sys.Fs.read_text("/data/7")? == "newer 7"
+            assert requests(server) == before + 3
+            for i in 0..100 { if i != 7 { assert std.sys.Fs.read_text("/data/$i")? == "old $i" } }
+            assert requests(server) == before + 3
+        }
+    }
+}
+
+test "a refreshed file can be read without the source, and a file that was never read is fetched" {
+    for folder in remembering() {
+        if folder.keep is .Memory || folder.fetch is .Pieces { continue }
+        let server = serving("f", "older")
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.sys.MemFs } {
+            let later = if folder.data is .Kept { folder.clone() } else { Folder { data: .Locked("/data.lock"), ..folder.clone() } }
+            for (text, version) in [("older", "v1"), ("newer!", "v2")] {
+                change(server, "f", text, version)
+                provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([folder.clone()]), Source.Scripted(server), Remote } { assert refresh("/data/f") == [] }
+                provide { std.sys.Clock.Fixed } { assert offline(later) == text }
+            }
+        }
+    }
+}
+
+test "a new date is taken over without a download" {
+    for folder in remembering() {
+        let server = serving("f", "one")
+        defer Shared.release_mutex<Server>(move server)
+        date(server, .Some(seconds(100)))
+        provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([folder.clone()]), Source.Scripted(server), Remote } {
+            assert std.sys.Fs.read_text("/data/f")? == "one"
+            date(server, .Some(seconds(200)))
+            assert std.sys.Fs.stat("/data/f")?.modified == seconds(100)
+            assert refresh("/data/f") == []
+            assert std.sys.Fs.stat("/data/f")?.modified == seconds(200)
+            assert std.sys.Fs.read_text("/data/f")? == "one" && fetches(server).len() == 1
+        }
+    }
+}
+
+test "when refreshing fails, the program learns why and keeps what it had" {
+    for folder in remembering() {
+        for why in [Source.Error.Forbidden, .Busy("much to do"), .Unreachable("gone"), .Refused("a wrong key"), .BadReply("odd")] {
+            for later in [false, true] {
+                // Pieces are not downloaded while refreshing.
+                if later && folder.fetch is .Pieces { continue }
+                let server = serving("f", "older")
+                defer Shared.release_mutex<Server>(move server)
+                provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([folder.clone()]), Source.Scripted(server), Failing(later, server, why), Remote } {
+                    assert std.sys.Fs.read_text("/data/f")? == "older"
+                    change(server, "f", "newer!", "v2")
+                    Shared.with_mutex(server) { mut s => s.hides_missing = true }
+                    assert refresh("/data/f") == [Cause { op: "refresh", path: "/data/f", source: .Some("far"), why: .Source(why.clone()) }]
+                    assert Control.why("/data/f") is .Some(Cause { why: .Source(told), .. }) && told == why
+                    let before = requests(server)
+                    assert std.sys.Fs.read_text("/data/f")? == "older"
+                    assert requests(server) == before
+                }
+            }
+        }
+    }
+}
+
+/// Fails, once `hides_missing` is set, when asked about a file or only when its bytes are asked for.
+priv layer Failing(later: bool, server: Shared<Mutex<Server>>, why: Source.Error): Source needs { Source } {
+    fn describe(file: Source.Place) -> Source.Described fails { Source.Error } {
+        if !later && (Shared.with_mutex(server) { mut s => s.hides_missing }) { fail why.clone() }
+        Source.describe(file)?
+    }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+        if later && (Shared.with_mutex(server) { mut s => s.hides_missing }) { fail why.clone() }
+        Source.fetch(file, known, range)?
+    }
+    ..
+}
+
+test "a file that is gone is missing after it was refreshed, and its copy stays" {
+    for folder in remembering() {
+        for (hides_missing, forbidden_is_missing) in [(false, false), (true, true)] {
+            let server = serving("f", "older")
+            defer Shared.release_mutex<Server>(move server)
+            Shared.with_mutex(server) { mut s => s.hides_missing = hides_missing }
+            let used = Folder { forbidden_is_missing, ..folder.clone() }
+            provide { std.sys.MemFs, BelowFs, std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([used]), Source.Scripted(server) } {
+                provide { Remote } {
+                    assert std.sys.Fs.read_text("/data/f")? == "older"
+                    remove(server, "f")
+                    assert refresh("/data/f") == []
+                    assert !std.sys.Fs.exists("/data/f")?
+                }
+                if folder.keep is .Folder(_) { assert copies("/kept")?.len() == 1 }
+            }
+        }
+    }
+}
+
+test "without a version, a file is downloaded again, or its old pieces stay" {
+    for folder in remembering() {
+        let server = serving("f", "one")
+        defer Shared.release_mutex<Server>(move server)
+        let whole = folder.fetch is .Whole
+        if whole { change(server, "f", "one", "") }
+        provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([folder.clone()]), Source.Scripted(server), Remote } {
+            assert std.sys.Fs.read_text("/data/f")? == "one"
+            change(server, "f", "two", "")
+            let failed = refresh("/data/f")
+            if whole { assert failed == [] } else { assert failed.len() == 1 && failed[0].why == .NoVersion }
+            assert std.sys.Fs.read_text("/data/f")? == if whole { "two" } else { "one" }
+        }
+    }
+}
+
+priv fn turn_into(server: Shared<Mutex<Server>>, what: str) {
+    Shared.with_mutex(server) { mut s =>
+        s.files = Map.new()
+        match what {
+            "file" => { s.files.insert("x", std.bytes.of_str("a file")) },
+            "folder" => { s.files.insert("x/in", std.bytes.of_str("inside")) },
+            "other folder" => { s.files.insert("x/new", std.bytes.of_str("inside")) },
+            "both" => {
+                s.files.insert("x", std.bytes.of_str("a file"))
+                s.files.insert("x/in", std.bytes.of_str("inside"))
+            },
+            _ => (),
+        }
+        s.version = what.clone()
+    }
+}
+
+test "after refreshing a name, everything about it is as the source has it now" {
+    let kinds = ["file", "folder", "other folder", "both", "nothing"]
+    for folder in remembering() {
+        let used = Folder { listing: true, ..folder.clone() }
+        for before in kinds {
+            for now in kinds {
+                // What the program asked before decides which notes there are.
+                for asked in ["stat", "list", "read", "all"] {
+                    let server = Shared.new_mutex<Server>(Server {})
+                    defer Shared.release_mutex<Server>(move server)
+                    turn_into(server, before)
+                    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
+                        let got = provide { Folders([used.clone()]), Source.Scripted(server), Remote } {
+                            match asked {
+                                "stat" => { let _ = try std.sys.Fs.stat("/data/x") },
+                                "list" => { let _ = try std.sys.Fs.list("/data/x") },
+                                "read" => { let _ = try std.sys.Fs.read("/data/x") },
+                                _ => { let _ = seen("/data/x") },
+                            }
+                            turn_into(server, now)
+                            assert refresh("/data/x") == []
+                            seen("/data/x")
+                        }
+                        let fresh = provide { Folders([Folder { data: .Newest, ..used.clone() }]), Source.Scripted(server), Remote } { seen("/data/x") }
+                        assert "$before, $asked, $now: $got" == "$before, $asked, $now: $fresh"
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "refreshing a folder finds what is new, also what was looked for before" {
+    for folder in remembering() {
+        for deep in [false, true] {
+            let server = serving("old", "old")
+            defer Shared.release_mutex<Server>(move server)
+            provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Live, Waiting, Folders([Folder { listing: true, ..folder.clone() }]), Source.Scripted(server), Remote } {
+                assert std.sys.Fs.list("/data")?.len() == 1 && std.sys.Fs.read_text("/data/old")? == "old"
+                assert !std.sys.Fs.exists("/data/new")? && !std.sys.Fs.exists("/data/sub")? && (try std.sys.Fs.list("/data/sub")).is_err()
+                for (name, text) in [("old", "changed"), ("new", "new"), ("sub/in", "inside")] { change(server, name, text, "v2") }
+                let asked = Shared.with_mutex(server) { mut s => s.asked }
+                assert refresh("/data", deep: deep) == []
+                if !deep { assert Shared.with_mutex(server) { mut s => s.asked } == asked }
+                assert std.fs_ops.walk_dir("/data")?.len() == 4
+                for (path, text) in [("old", if deep { "changed" } else { "old" }), ("new", "new"), ("sub/in", "inside")] { assert std.sys.Fs.read_text("/data/$path")? == text }
+            }
+        }
+    }
+}
+
+test "a file that became a folder, or the reverse, is found by refreshing the folder above" {
+    for folder in remembering() {
+        for (before, now) in [("file", "folder"), ("folder", "file")] {
+            let server = Shared.new_mutex<Server>(Server {})
+            defer Shared.release_mutex<Server>(move server)
+            turn_into(server, before)
+            provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([Folder { listing: true, ..folder.clone() }]), Source.Scripted(server), Remote } {
+                let _ = seen("/data/x")
+                let _ = std.sys.Fs.list("/data")?
+                turn_into(server, now)
+                assert refresh("/data") == []
+                let found = std.fs_ops.walk_dir("/data")?
+                assert found.len() == if now == "folder" { 2 } else { 1 }
+                let (path, text) = if now == "folder" { ("/data/x/in", "inside") } else { ("/data/x", "a file") }
+                assert found[found.len() - 1].path == path && std.sys.Fs.read_text(path)? == text
+            }
+        }
+    }
+}
+
+test "a locked run gets the same answers as the recording that refreshed" {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
+        for (before, now) in [("file", "file"), ("both", "both"), ("folder", "other folder"), ("folder", "nothing"), ("nothing", "folder")] {
+            let server = Shared.new_mutex<Server>(Server {})
+            defer Shared.release_mutex<Server>(move server)
+            turn_into(server, before)
+            let recording = Folder { data: .Recording("/data.lock"), fetch, listing: true, ..data() }
+            provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
+                provide { Folders([recording.clone()]), Source.Scripted(server), Remote } {
+                    let _ = seen("/data/x")
+                    turn_into(server, now)
+                    Shared.with_mutex(server) { mut s => s.version = "v2" }
+                    assert refresh("/data/x") == []
+                }
+                let fresh = provide { Folders([Folder { data: .Newest, ..recording.clone() }]), Source.Scripted(server), Remote } { seen("/data/x") }
+                let locked = provide { Folders([Folder { data: .Locked("/data.lock"), ..recording.clone() }]), Source.Scripted(server), Remote } { seen("/data/x") }
+                assert "$before, $now: $locked" == "$before, $now: $fresh"
+            }
+        }
+    }
+}
+
+test "a folder that is gone does not stop a walk once the folder above is refreshed" {
+    for folder in remembering() {
+        let server = serving("sub/in", "inside")
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([Folder { listing: true, ..folder.clone() }]), Source.Scripted(server), Remote } {
+            assert std.fs_ops.walk_dir("/data")?.len() == 2
+            remove(server, "sub/in")
+            assert refresh("/data/sub") == [] && !std.sys.Fs.exists("/data/sub")?
+            assert refresh("/data") == []
+            assert std.fs_ops.walk_dir("/data")?.is_empty()
+        }
+    }
+}
+
+test "everything that is remembered below a folder can be refreshed, and one failure stops nothing" {
+    for folder in remembering() {
+        for listing in [false, true] {
+            let server = serving("a/0", "old")
+            defer Shared.release_mutex<Server>(move server)
+            for i in 1..10 { change(server, "a/$i", "old", "v1") }
+            for name in ["ab", "b", "a/unread", "a/elsewhere"] { change(server, name, "old", "v1") }
+            provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Live, Waiting, Folders([Folder { listing, ..folder.clone() }, Folder { path: "/other", address: "x://z", ..folder.clone() }]), Source.Scripted(server), Remote } {
+                for i in 0..10 { let _ = std.sys.Fs.read("/data/a/$i")? }
+                for path in ["/data/ab", "/data/b", "/other/a/0", "/other/a/elsewhere"] { let _ = std.sys.Fs.read(path)? }
+                assert !std.sys.Fs.exists("/data/a/late")?
+                for i in 0..10 { change(server, "a/$i", "newer", "v2") }
+                for name in ["ab", "b", "a/late", "a/unread"] { change(server, name, "newer", "v2") }
+                Shared.with_mutex(server) { mut s => s.refuses.insert("a/3", .Forbidden) }
+                let before = requests(server)
+                assert refresh("/data/a", deep: true) == [Cause { op: "refresh", path: "/data/a/3", source: .Some("far"), why: .Source(.Forbidden) }]
+                // Eleven names, ten downloads, and with a listing the folder itself, which is no file.
+                assert requests(server) == before + 11 + if folder.fetch is .Whole { 10 } else { 0 } + if listing { 2 } else { 0 }
+                for i in 0..10 { assert std.sys.Fs.read_text("/data/a/$i")? == if i == 3 { "old" } else { "newer" } }
+                assert std.sys.Fs.read_text("/data/a/late")? == "newer"
+                for path in ["/data/ab", "/data/b", "/other/a/0"] { assert std.sys.Fs.read_text(path)? == "old" }
+
+                Shared.with_mutex(server) { mut s => s.refuses = Map.new() }
+                assert refresh("/data", deep: true) == []
+                for path in ["/data/ab", "/data/b", "/data/a/3"] { assert std.sys.Fs.read_text(path)? == "newer" }
+                assert std.sys.Fs.read_text("/other/a/0")? == "old"
+                assert whys(refresh("/data")) == if listing { [] } else { [Cause.Why.NotSupported] }
+            }
+        }
+    }
+}
+
+test "refreshing changes one line of the lockfile" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    for name in ["e", "g"] { change(server, name, "one", "v1") }
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([Folder { data: .Recording("/data.lock"), ..data() }]), Source.Scripted(server) } {
+        provide { Remote } { for name in ["e", "f", "g"] { let _ = std.sys.Fs.read("/data/$name")? } }
+        let before = std.sys.Fs.read_text("/data.lock")?.split("\n").map { line => line.clone() }
+        change(server, "f", "newer", "v2")
+        provide { Remote } { assert refresh("/data/f") == [] }
+        let after = std.sys.Fs.read_text("/data.lock")?.split("\n").map { line => line.clone() }
+        assert after.len() == before.len()
+        for i in 0..after.len() { assert (after[i] != before[i]) == before[i].contains("\"name\":\"f\"") }
+    }
+}
+
+test "refreshing keeps the fingerprint that another program added meanwhile" {
+    for which in [Folder.Data.Kept, .Recording("/data.lock")] {
+        let server = serving("f", "one")
+        defer Shared.release_mutex<Server>(move server)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let (mine, other) = (new_state(), new_state())
+        defer Shared.release_mutex<State>(move mine)
+        defer Shared.release_mutex<State>(move other)
+        let folder = Folder { data: which.clone(), ..stored_in("/kept", .Pieces) }
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+            let _ = read_file(checked_folders([folder.clone()])?, log, mine, "read", "/data/f")?
+            let _ = read_file(checked_folders([Folder { fetch: .Whole, ..folder.clone() }])?, log, other, "read", "/data/f")?
+            assert refresh_path(checked_folders([folder.clone()])?, log, mine, "/data/f") is .None
+            let note = if which is .Kept { read_note("/kept", at_far("f"))? } else { note_in("/data.lock", at_far("f"))? }
+            assert note is .Some(.File { sha256: .Some(sha256), .. }) && sha256 == sha256_of(std.bytes.of_str("one"))
+        }
+    }
+}
+
+test "a locked folder takes no new data, and a newest one has nothing to refresh" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
+        let locked = Folder { data: .Locked("/data.lock"), listing: true, ..stored_in("/kept") }
+        assert read_once(Folder { data: .Recording("/data.lock"), ..locked.clone() }, server) == .Ok("one")
+        let before = std.sys.Fs.read("/data.lock")?
+        change(server, "f", "newer", "v2")
+        provide { Folders([locked, Folder { path: "/new", listing: true, ..data() }]), Source.Scripted(server), Remote } {
+            let asked = requests(server)
+            for deep in [false, true] {
+                for path in ["/data/f", "/data"] {
+                    let failed = refresh(path, deep: deep)
+                    assert failed.len() == 1 && failed[0].why is .Lockfile(_)
+                }
+                for path in ["/new/f", "/new"] { assert refresh(path, deep: deep) == [] }
+                for path in ["/elsewhere", "/data/../f"] { assert whys(refresh(path, deep: deep)) == [Cause.Why.NotListed] }
+            }
+            assert requests(server) == asked && std.sys.Fs.read_text("/data/f")? == "one"
+        }
+        assert std.sys.Fs.read("/data.lock")? == before && copies("/kept")?.len() == 1
+    }
+}
+
+test "a file that is open stays at its version, and does not bring it back" {
+    for folder in remembering() {
+        let old = pattern(200_000)
+        let server = serving("f", old)
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([folder.clone()]), Source.Scripted(server), Remote } {
+            let fd = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert part(fd, 0, 200_000)? == old
+            change(server, "f", "newer", "v2")
+            assert refresh("/data/f") == []
+            assert part(fd, 100_000, 100_000)? == old[100_000..]
+            assert std.sys.Fs.read_text("/data/f")? == "newer"
+        }
+    }
+}
+
+/// The file changes and is refreshed while its old bytes are on the way.
+priv layer Source.RefreshedMeanwhile(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, std.sys.Clock, Source } {
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+        let got = Source.fetch(file, known, range)?
+        if known.version == .Some("v1") {
+            change(server, "f", "newer", "v2")
+            let log = new_log()
+            defer Shared.release_mutex<Log>(move log)
+            let _ = refresh_path(folders, log, state, "/data/f")
+        }
+        got
+    }
+    ..
+}
+
+test "a first read that a refresh overtakes gives one version or fails, and the refreshed one stays" {
+    for folder in remembering() {
+        let server = serving("f", "older")
+        defer Shared.release_mutex<Server>(move server)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        let folders = checked_folders([folder.clone()])?
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+            provide { Source.RefreshedMeanwhile(folders, state, server) } {
+                match try read_file(folders, log, state, "read", "/data/f") {
+                    .Ok(bytes) => assert bytes == std.bytes.of_str("older") && folder.fetch is .Pieces,
+                    .Err(_) => assert last_in(log, 1)[0].why is .Source(.Changed),
+                }
+            }
+            assert read_file(folders, log, state, "read", "/data/f")? == std.bytes.of_str("newer")
+        }
+    }
+}
+
+test "a program that only refreshes uses the local folder like any other" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    for deep in [false, true] {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, BelowFs, Folders([Folder { data: .Recording("/data.lock"), listing: true, ..stored_in("/kept") }]), Source.Scripted(server) } {
+            provide { Remote } {
+                assert refresh("/data/f", deep: deep) == []
+                assert !Below.is_free("/kept")
+            }
+            assert Below.is_free("/kept") && Below.others("/kept") == marks_and(["/data.lock"])
+        }
+    }
+}

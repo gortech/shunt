@@ -1,0 +1,239 @@
+namespace shunt
+
+/// What [[refresh]] brings up to date.
+pub struct Refresh {
+    /// Every file and folder below the path too, as far as shunt remembers something about it.
+    pub deep: bool = false
+}
+
+/// Asks the source for the newest version of the file at `path`, or for the names in the folder there.
+/// The program reads that from then on. A changed file is downloaded at once, unless its folder has
+/// `fetch: .Pieces`. With `.Recording`, the lockfile changes too. With `.Newest`, there is nothing to do.
+///
+/// Returns what failed: none means that everything is up to date. What failed stays as it was, and does
+/// not stop the others.
+pub fn refresh(path: str, how: Refresh = Refresh {}) -> Vec<Cause> needs { Control, std.tasks.Tasks } {
+    let paths: Vec<str> = if how.deep {
+        match Control.remembered(path) {
+            .Ok(all) => all.clone(),
+            .Err(cause) => return [cause.clone()],
+        }
+    } else { [path.clone()] }
+    failures_in(std.tasks.for_n_bounded(paths.len(), 32) { i => Control.refresh(paths[i]) })
+}
+
+priv fn refresh_path(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) -> Option<Cause> needs { std.sys.Fs, std.sys.Clock, Source } {
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    if (try refresh_name(folders, log, state, "refresh", path)).is_ok() { return .None }
+    let cause = last_in(log, 1)[0].clone()
+    add(all, cause)
+    .Some(cause)
+}
+
+priv fn remembered_paths(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) -> Result<Vec<str>, Cause> needs { std.sys.Fs } {
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    match try paths_below(folders, log, state, "refresh", path) {
+        .Ok(paths) => .Ok(paths.clone()),
+        .Err(_) => {
+            let cause = last_in(log, 1)[0].clone()
+            add(all, cause)
+            .Err(cause)
+        },
+    }
+}
+
+/// `path`, and all paths below it about which there is a note.
+priv fn paths_below(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (i, name) = match find(folders, path) {
+        .Root(folder) => (folder, ""),
+        .File { folder, name } | .Inner { folder, name } => (folder, name.clone()),
+        .Outside => return [path.clone()],
+    }
+    let folder: view Folder = folders.list[i]
+    if folder.data is .Newest | .Locked(_) { return [path.clone()] }
+    let place = Source.Place { source: folder.source.clone(), address: folder.address.clone(), name: name.clone() }
+    let _ = note_of(folder, log, state, op, path, place)?
+    let names: Set<str> = Set.new()
+    if folder.listing { let _ = names.insert(name.clone()) }
+    for file in noted(folder, state) catch { e => fail keep_failed(log, op, path, folder, e.kind) } {
+        // A folder has a second note, about what is inside.
+        let plain = std.text.strip_suffix(file.name, "/") ?? file.name.clone()
+        let below = plain == name || name.is_empty() || plain.starts_with("$name/")
+        if below && !plain.is_empty() { let _ = names.insert(plain) }
+    }
+    let sorted = names.items()
+    sorted.sort()
+    sorted.map { found => if found.is_empty() { shown(folder.path) } else { "${folder.path}/$found" } }
+}
+
+/// The files and folders of this source and address that have a note.
+priv fn noted(folder: Folder, state: Shared<Mutex<State>>) -> Vec<Source.Place> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let places: Vec<Source.Place> = if folder.data is .Kept && folder.keep is .Folder(dir) {
+        stored_notes(dir)?.map { found => found.0.clone() }
+    } else {
+        Shared.with_mutex(state) { mut s =>
+            // Folders with another lockfile, or without one, have notes of their own.
+            [file.clone() for (file, _) in s.notes.values_view() if s.notes.contains(note_key(folder, file))]
+        }
+    }
+    places.filter { file => file.source == folder.source && file.address == folder.address }
+}
+
+/// Both notes of a name, for the file or folder itself and for what is inside, get in line with what the
+/// source says now. When one of the questions fails, both stay as they are.
+priv fn refresh_name(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let (i, name) = match find(folders, path) {
+        .Root(folder) => (folder, ""),
+        .File { folder, name } | .Inner { folder, name } => (folder, name.clone()),
+        .Outside => fail refuse(log, op, path, "", .NotListed, std.os.EACCES),
+    }
+    let folder: view Folder = folders.list[i]
+    match folder.data {
+        .Newest => return,
+        .Locked(_) => fail refuse(log, op, path, folder.source, .Lockfile("a locked folder takes no new data, so refresh it while recording"), std.os.EACCES),
+        _ => (),
+    }
+    let is_top = name.is_empty()
+    if is_top && !folder.listing { fail unsupported(folders, log, op, path) }
+    let place = Source.Place { source: folder.source.clone(), address: folder.address.clone(), name }
+    let old = note_of(folder, log, state, op, path, place)?
+    let was_listed = note_of(folder, log, state, op, path, inside(place))? is .Some(_)
+
+    let file: Option<Source.Described> = .None
+    if !is_top {
+        match try (ask_again(folder) { => try Source.describe(place) }) {
+            .Ok(known) => file = .Some(known),
+            .Err(failure) => if !counts_as_missing(folder, failure) { fail source_failed(log, op, path, folder, failure) },
+        }
+    }
+    let listing: Option<Vec<Source.Entry>> = .None
+    if folder.listing && (file is .None || was_listed) {
+        match try whole_listing(folder, place) {
+            .Ok(entries) => listing = .Some(entries),
+            .Err(failure) => if !(failure is .Missing) { fail failure_as_told(log, op, path, folder, failure) },
+        }
+    }
+
+    if !is_top {
+        let note = match file {
+            .Some(known) => newest_note(folder, log, state, op, Opened { folder: i, path: path.clone(), file: place.clone(), known: known.clone(), key: "" }, old)?,
+            .None => if listing is .Some(_) { Note.Folder } else { Note.Missing },
+        }
+        change_at(folder, log, state, op, path, place, .Set(note))?
+    }
+    let .Some(entries) = listing else {
+        // The second note then says that a file is no folder. For a folder that is gone, the first one says enough.
+        if is_top || (was_listed && file is .Some(_)) {
+            change_at(folder, log, state, op, path, inside(place), .Set(.Missing))?
+        } else if was_listed {
+            change_at(folder, log, state, op, path, inside(place), .Drop)?
+        }
+        return
+    }
+    change_at(folder, log, state, op, path, inside(place), .Set(.Listing(entries.clone())))?
+    let start = if is_top { "" } else { "${place.name}/" }
+    for entry in entries {
+        let there = Source.Place { name: "$start${entry.name}", ..place.clone() }
+        for (noted, is_inside) in [(there.clone(), false), (inside(there), true)] {
+            if note_of(folder, log, state, op, path, noted)? is .Some(note) && contradicts(note, is_inside, entry.is_folder) {
+                change_at(folder, log, state, op, path, noted, .DropIfContradicted { is_inside, is_folder: entry.is_folder })?
+            }
+        }
+    }
+}
+
+/// The note for a file that the source has now. If it changed, its bytes are here before the note is.
+priv fn newest_note(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move opened: Opened, old: Option<Note>) -> Note needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    if folder.fetch is .Pieces {
+        if opened.known.version is .None { fail refuse(log, op, opened.path, folder.source, .NoVersion, std.os.EIO) }
+        return unhashed(opened.known)
+    }
+    if old is .Some(.File { known, .. }) && same_version(known, opened.known) { return unhashed(opened.known) }
+    fetch_first(folder, log, state, op, mut opened, false)?
+    .File { known: opened.known.clone(), sha256: opened.sha256.clone() }
+}
+
+priv fn change_at(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, what: Change) needs { std.sys.Fs } fails { std.sys.IoError } {
+    change_note(folder, state, file, what) catch {
+        std.sys.IoError { kind, .. } => fail keep_failed(log, op, path, folder, kind),
+        e => fail lockfile_failed(log, op, path, folder, e),
+    }
+}
+
+priv enum Change {
+    Set(Note)
+    Drop
+    /// The folder's listing names it as a file or as a folder.
+    DropIfContradicted { is_inside: bool, is_folder: bool }
+}
+
+/// Whether a listing that names a file or a folder shows that the note about it is out of date. A file's
+/// note stays, because its bytes can still be read.
+priv fn contradicts(note: Note, is_inside: bool, is_folder: bool) -> bool {
+    match note {
+        .File { .. } => false,
+        .Missing => !is_inside || is_folder,
+        _ => !is_folder,
+    }
+}
+
+/// `old` is what is there now. Another program can have added a file's fingerprint meanwhile.
+priv fn changed(old: Option<Note>, what: Change) -> Option<Note> {
+    match what {
+        .Set(note) => match (old, note) {
+            (.Some(.File { known: before, sha256: .Some(sha256) }), .File { known, sha256: .None }) if same_version(before, known) => .Some(.File { known: known.clone(), sha256: .Some(sha256.clone()) }),
+            _ => .Some(note.clone()),
+        },
+        .Drop => .None,
+        .DropIfContradicted { is_inside, is_folder } => if old is .Some(note) && contradicts(note, is_inside, is_folder) { .None } else { old.clone() },
+    }
+}
+
+priv fn same_version(a: Source.Described, b: Source.Described) -> bool { a.version is .Some(_) && same_bytes(a, b) }
+
+priv fn change_note(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, what: Change) needs { std.sys.Fs } fails { std.sys.IoError, LockfileError } {
+    let key = note_key(folder, file)
+    let now: Option<Note> = match (folder.data, folder.keep) {
+        (.Recording(path), _) => change_in_lockfile(path, file, what)?,
+        (_, .Folder(dir)) => change_stored(dir, file, what)?,
+        _ => Shared.with_mutex(state) { mut s => changed(if s.notes.lookup(key) is .Some((_, note)) { Option<Note>.Some(note) } else { Option<Note>.None }, what) },
+    }
+    Shared.with_mutex(state) { mut s =>
+        match now {
+            .Some(note) => { s.notes.insert(key.clone(), (file.clone(), note.clone())) },
+            .None => { let _ = s.notes.remove(key) },
+        }
+    }
+}
+
+priv fn change_stored(dir: str, file: Source.Place, what: Change) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = own_notes(dir)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let now = changed(read_note(dir, file)?, what)
+    match now {
+        .Some(note) => store(dir, note_entry(file), std.bytes.of_str(to_line(file, note)))?,
+        .None => std.sys.Fs.remove(entry_path(dir, note_entry(file))) catch { e => if !(e.kind is .NotFound) { fail e } },
+    }
+    now
+}
+
+priv fn change_in_lockfile(path: str, file: Source.Place, what: Change) -> Option<Note> needs { std.sys.Fs } fails { LockfileError } {
+    try {
+        let fd = own_lockfile(path)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let notes = load_lockfile(path, true)?
+        let key = place_key(file)
+        let now = changed(if notes.lookup(key) is .Some((_, note)) { Option<Note>.Some(note) } else { Option<Note>.None }, what)
+        match now {
+            .Some(note) => { notes.insert(key, (file.clone(), note.clone())) },
+            .None => { let _ = notes.remove(key) },
+        }
+        save_lockfile(path, notes)?
+        now
+    } catch {
+        std.sys.IoError { kind, .. } => fail .Unusable("$path: ${kind.message()}"),
+        e => fail e,
+    }
+}
