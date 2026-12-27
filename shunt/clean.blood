@@ -1,0 +1,132 @@
+namespace shunt
+
+/// Which lockfiles [[clean]] has to know about.
+pub struct Clean {
+    /// Every copy that these name stays.
+    pub lockfiles: Vec<str> = []
+    /// Lockfiles that nobody needs any more, such as one that was deleted or moved. Give the path as the
+    /// error has it.
+    pub forget: Vec<str> = []
+}
+
+/// Removes the copies of older versions from a local folder, the one in `keep: .Folder(dir)`, and returns how
+/// many bytes they had. What a program uses now stays, and so does the last copy of every file.
+///
+/// It removes nothing and fails when a program uses the folder, and when a lockfile was used with it that
+/// is neither in `lockfiles` nor in `forget`: a version that only this lockfile needs could not be downloaded
+/// again. Call it outside of the `provide` with [[Remote]], where the real disk can be reached.
+pub fn clean(dir: str, given: Clean = Clean {}) -> u64 needs { std.sys.Fs } fails { Folder.Error } {
+    try {
+        let fd = alone_in(dir)?
+        defer std.sys.Fs.close_quiet(move fd)
+        remove_older(dir, given)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail cannot_clean(dir, if kind is .Denied { "${kind.message()}. Call `clean` outside of `shunt.Remote`" } else { kind.message() }),
+        LockfileError.Unusable(why) => fail cannot_clean(dir, why),
+        LockfileError.Differs => fail cannot_clean(dir, "the lockfile changed"),
+        e => fail e,
+    }
+}
+
+priv fn cannot_clean(dir: str, why: str) -> Folder.Error { Folder.Error { path: dir.clone(), why: why.clone() } }
+
+/// While the caller has this open, no program starts to use the local folder.
+priv fn alone_in(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError, Folder.Error } {
+    let fd = std.sys.Fs.open(in_use_path(dir), .ReadWriteNoFollow) catch {
+        e => if e.kind is .NotFound { fail cannot_clean(dir, "shunt keeps nothing there") } else { fail e }
+    }
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch {
+        e => {
+            std.sys.Fs.close_quiet(move fd)
+            if e.kind is .WouldBlock { fail cannot_clean(dir, "a program is using it") }
+            fail e
+        }
+    }
+    move fd
+}
+
+priv fn remove_older(dir: str, given: Clean) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, LockfileError, Folder.Error } {
+    // Everything is decided before anything is removed.
+    let names = std.sys.Fs.list(dir)?.map { entry => entry.name.clone() }
+    let lockfiles: Vec<str> = []
+    for path in given.lockfiles { lockfiles.push(full_path(path) catch { e => fail cannot_clean(dir, "$path: ${e.kind.message()}") }) }
+    let forgotten = marks_to_drop(dir, names, lockfiles, given.forget)?
+    let needed: Set<str> = Set.new()
+    for path in lockfiles {
+        for (file, note) in load_lockfile(path, false)?.values_view() { add_versions(mut needed, file, note) }
+    }
+    for (file, note) in stored_notes(dir)? { add_versions(mut needed, file, note) }
+    let older = older_copies(dir, names, needed)?
+
+    // The next cleaning has to know these lockfiles too, even if this one gets no further.
+    for path in lockfiles { mark(dir, path)? }
+    let freed: u64 = 0
+    for (name, size) in older {
+        std.sys.Fs.remove("$dir/$name")?
+        freed += size
+    }
+    for name in forgotten { std.sys.Fs.remove("$dir/$name")? }
+    freed
+}
+
+/// The marks of the lockfiles in `forget`. Fails when there is one of a lockfile that was not given.
+priv fn marks_to_drop(dir: str, names: Vec<str>, lockfiles: Vec<str>, forget: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Folder.Error } {
+    let known = forget.clone()
+    // The folder that a lockfile was in may be gone.
+    for path in forget { if (try full_path(path)) is .Ok(full) { known.push(full.clone()) } }
+    let out: Vec<str> = []
+    for name in names {
+        if !is_mark(name) { continue }
+        let path = std.text.from_utf8_lossy(std.sys.Fs.read("$dir/$name")?)
+        if lockfiles.contains(path) { continue }
+        if !known.contains(path) { fail cannot_clean(dir, "the lockfile $path was used with it. Give it in `lockfiles`, or in `forget` if nobody needs it any more") }
+        out.push(name.clone())
+    }
+    out
+}
+
+/// A note can name copies in pieces, by version, and a whole one, by fingerprint.
+priv fn add_versions(mut needed: Set<str>, file: Source.Place, note: Note) {
+    let .File { known, sha256 } = note else { return }
+    if known.version is .Some(_) { let _ = needed.insert(version_name(file, file_key(file, known))) }
+    if sha256 is .Some(sum) { let _ = needed.insert(version_name(file, bytes_key(file, known.size, sum))) }
+}
+
+/// The names and sizes of all copies that are not of a version in `needed`, nor of the one that was saved
+/// last for their file.
+priv fn older_copies(dir: str, names: Vec<str>, needed: Set<str>) -> Vec<(str, u64)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let copies: Vec<(str, str, std.sys.Stat)> = []
+    let last: Map<str, i64> = Map.new()
+    let saved: Map<str, i64> = Map.new()
+    for name in names {
+        let .Some((file, version)) = parts_of_copy(name) else { continue }
+        let stat = std.sys.Fs.stat("$dir/$name")?
+        keep_latest(mut last, file, stat.modified.ns)
+        keep_latest(mut saved, version, stat.modified.ns)
+        copies.push((name.clone(), version, stat))
+    }
+    let out: Vec<(str, u64)> = []
+    for (name, version, stat) in copies {
+        let .Some((file, _)) = parts_of_copy(name) else { continue }
+        if !needed.contains(version) && saved.lookup(version) != last.lookup(file) { out.push((name.clone(), stat.len)) }
+    }
+    out
+}
+
+priv fn keep_latest(mut dates: Map<str, i64>, key: str, ns: i64) {
+    let latest = std.num.max(dates.lookup(key) ?? ns, ns)
+    dates.insert(key.clone(), latest)
+}
+
+/// What names the file and the version of a copy. `.None` for everything that is not exactly the name of a copy.
+priv fn parts_of_copy(name: str) -> Option<(str, str)> {
+    let parts = name.split("-")
+    if parts.len() != 4 || !is_short_hash(parts[0]) || !is_short_hash(parts[1]) || !is_number(parts[2]) || !is_number(parts[3]) { return .None }
+    .Some((parts[0].clone(), "${parts[0]}-${parts[1]}"))
+}
+
+priv fn is_mark(name: str) -> bool { is_short_hash(std.text.strip_suffix(name, ".lockfile") ?? "") }
+
+priv fn is_short_hash(text: str) -> bool { text.len() == 32 && std.enc.is_lower_hex(text) }
+
+priv fn is_number(text: str) -> bool { !text.is_empty() && std.bytes.of_str(text).all { b => std.text.is_ascii_digit(b) } }
