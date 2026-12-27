@@ -165,11 +165,12 @@ priv struct GoogleMessage {
     message: str = ""
 }
 
-/// Fails when Google refuses a request. Only two of its answers are about the file. The others are
+/// Fails when Google is busy or refuses a request. Only two of its answers are about the file. The others are
 /// about the login, the bucket or a bill, and must not look like a missing or forbidden file.
 /// Google words them the same everywhere, but gives a reason beside the text only in some replies.
 priv fn google_refusal(reply: http.ClientResponse, access: Access, token: str) fails { shunt.Failure } {
-    if !(reply.status is 400 | 401 | 403 | 404) { return }
+    let busy = http.is_retryable_status(reply.status)
+    if !busy && !(reply.status is 400 | 401 | 403 | 404) { return }
     let text = std.text.from_utf8_lossy(reply.body)
     let message = match try std.json.decode<GoogleError>(text) {
         .Ok(said) => said.error.message.clone(),
@@ -178,5 +179,7 @@ priv fn google_refusal(reply: http.ClientResponse, access: Access, token: str) f
     if reply.status == 404 && message.starts_with("No such object") { fail .Missing }
     if reply.status == 403 && message.contains("does not have storage.objects.") { fail .Forbidden }
     let safe = shown(message, access.login, token)
-    fail .Refused("status ${reply.status}, ${if safe.is_empty() { "no reason given" } else { safe }}")
+    let why = "status ${reply.status}, ${if safe.is_empty() { "no reason given" } else { safe }}"
+    if busy { fail .Busy(why) }
+    fail .Refused(why)
 }

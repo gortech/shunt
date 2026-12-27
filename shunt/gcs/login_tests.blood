@@ -95,7 +95,7 @@ test "a token is shared, and renewed shortly before its end" {
         std.sys.Clock.TestControl.advance(std.time.seconds(3599))
         assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 5
         std.sys.Clock.TestControl.advance(std.time.seconds(1))
-        assert (try token(user, held)) is .Err(.BadReply(_)) && http.ClientStubCtrl.request_count() == 5
+        assert (try token(user, held)) is .Err(.Busy(_)) && http.ClientStubCtrl.request_count() == 5
         http.ClientStubCtrl.set_default_reply(.Some(new_token("t3")))
         std.sys.Clock.TestControl.advance(std.time.seconds(9))
         assert token(user, held)? == "t3"
@@ -157,10 +157,18 @@ test "a login that is refused is never a missing or forbidden file" {
                 assert (try first_token(.Machine)) == .Err(.Refused("the Google machine, status $status: "))
             }
         }
-        for (status, body) in [(302u16, ""), (412, ""), (500, ""), (200, "<h1>hello</h1>"), (200, "{\"access_token\":\"t\"}")] {
+        for (status, body) in [(302u16, ""), (412, ""), (501, ""), (200, "<h1>hello</h1>"), (200, "{\"access_token\":\"t\"}")] {
             http.ClientStubCtrl.set_default_reply(.Some(reply(status, [], body)))
             provide { ScriptedMachine(status, "Google", body) } {
                 for who in [login(key_file()), login(user_file()), Login.Machine] { assert (try first_token(who)) is .Err(.BadReply(_)) }
+            }
+        }
+        http.ClientStubCtrl.set_default_reply(.Some(reply(503, [], "{\"error\":\"odd\"}")))
+        // A busy machine may leave out what shows that it is Google's.
+        for flavor in ["Google", ""] {
+            provide { ScriptedMachine(503, flavor, "") } {
+                assert (try first_token(login(key_file()))) == .Err(.Busy("Google's sign-in service, status 503: odd"))
+                assert (try first_token(.Machine)) == .Err(.Busy("the Google machine, status 503: "))
             }
         }
         http.ClientStubCtrl.set_default_reply(.Some(.Err { kind: .Transport { detail: "cut" } }))

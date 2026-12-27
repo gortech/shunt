@@ -123,7 +123,7 @@ test "an empty file and a file without a version are described" {
                 assert shunt.Source.describe(place("s3://b", "f"))? == shunt.Described { size: 0, version: .Some("\"e\"") }
                 assert asked() == ["GET https://s3.test/b/f", "HEAD https://s3.test/b/f"]
                 answer(reply(404, [], ""))
-                assert (try shunt.Source.describe(place("s3://b", "f"))) is .Err(.Refused(_))
+                assert (try shunt.Source.describe(place("s3://b", "f"))) == .Err(.Missing)
             }
             http.ClientStubCtrl.clear_routes()
             answer(reply(206, [("Content-Range", "bytes 0-0/9"), ("ETag", "W/\"v1\"")], "a"))
@@ -155,9 +155,20 @@ test "only a service that denies access to a file calls it forbidden" {
             for why in failures(at_service(), next) { assert why == .Refused(reason.clone()) }
         }
         let gone = failures(at_service(), refusal(404, "NoSuchKey"))
-        assert gone[0] == .Missing && gone[1] == .Missing && gone[2] is .CannotList(_)
-        for busy in failures(at_service(), refusal(503, "SlowDown")) { assert busy is .BadReply(_) }
+        assert gone[0] == .Missing && gone[1] == .Missing && gone[2] is .BadReply(_)
+        for (status, reason) in [(400u16, "RequestTimeout"), (403, "SlowDown"), (429, "TooManyRequests"), (503, "SlowDown")] {
+            for busy in failures(at_service(), refusal(status, reason)) { assert busy == .Busy("status $status, $reason") }
+        }
         for cut in failures(at_service(), .Err { kind: .Transport { detail: "cut" } }) { assert cut is .Unreachable(_) }
+    }
+}
+
+test "a file about a busy service is read as it is" {
+    let text = "<Error><Code>SlowDown</Code></Error>"
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Source.End, S3("s3", at_service()) } {
+        answer(reply(200, [], text))
+        let got = shunt.Source.fetch(place("s3://b", "f"), shunt.Described { size: text.len(), version: .None }, .None)?
+        assert got.bytes == std.bytes.of_str(text)
     }
 }
 

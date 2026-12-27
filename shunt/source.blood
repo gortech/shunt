@@ -70,11 +70,16 @@ pub struct Abilities {
 pub enum Failure {
     /// The source says the file does not exist. Never use it for anything else.
     Missing
+    /// The key is good, but may not read this file.
     Forbidden
     /// The file no longer has the version that was asked for. shunt also reports this when the file
     /// is not what it noted earlier, or not what the lockfile says.
     Changed
+    /// There was no answer.
     Unreachable(str)
+    /// The server has too much to do, or a problem of its own that should pass. It says nothing about
+    /// the file.
+    Busy(str)
     /// The reply was incomplete, or not what was asked for.
     BadReply(str)
     /// The source cannot use this address.
@@ -82,8 +87,7 @@ pub enum Failure {
     /// The source cannot list this folder, or a local folder could not hold what is in it.
     CannotList(str)
     /// The source refuses access as such, for this reason: the key or token is wrong, expired or
-    /// missing, for example. This says nothing about the file, so use [[Forbidden]] only when the key
-    /// is good and may not read this one.
+    /// missing, for example. This says nothing about the file.
     Refused(str)
     /// No installed source has the name the folder gives.
     NoSource

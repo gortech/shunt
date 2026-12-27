@@ -59,6 +59,7 @@ pub fn described(reply: http.ClientResponse) -> shunt.Described fails { shunt.Fa
 /// Fails unless the reply has this status and plain bytes. A service that says more about its errors
 /// than HTTP does has to look at them first.
 pub fn check(reply: http.ClientResponse, status: u16) fails { shunt.Failure } {
+    if http.is_retryable_status(reply.status) { fail .Busy("status ${reply.status}") }
     if reply.status == 401 { fail .Refused("status 401, no valid token") }
     if reply.status == 404 { fail .Missing }
     if reply.status == 403 { fail .Forbidden }

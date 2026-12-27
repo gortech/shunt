@@ -84,9 +84,12 @@ priv fn sign_in(login: Login, now: i64) -> Token needs { http.Client, std.sys.Cl
     }
     let text = std.text.from_utf8_lossy(reply.body)
     // None of these is about a file, so none may become "missing" or "forbidden".
-    if reply.status is 400 | 401 | 403 | 404 {
-        let why = std.json.decode<SignInError>(text) catch { _ => SignInError {} }
-        fail .Refused("$who, status ${reply.status}: ${shown("${why.error} ${why.error_description}", .Some(login.clone()), "")}")
+    let busy = http.is_retryable_status(reply.status)
+    if busy || reply.status is 400 | 401 | 403 | 404 {
+        let said = std.json.decode<SignInError>(text) catch { _ => SignInError {} }
+        let why = "$who, status ${reply.status}: ${shown("${said.error} ${said.error_description}", .Some(login.clone()), "")}"
+        if busy { fail .Busy(why) }
+        fail .Refused(why)
     }
     if reply.status != 200 { fail .BadReply("$who, status ${reply.status}") }
     std.json.decode<Token>(text) catch { _ => fail .BadReply("$who gave no token") }
@@ -208,6 +211,6 @@ priv fn ask_machine() -> http.ClientResponse needs { Machine } fails { shunt.Fai
         why => fail if why is .Unreachable(text) { shunt.Failure.Unreachable("no Google machine answered: $text") } else { why.clone() }
     }
     // Machines of other clouds have something at this address too.
-    if reply.headers.get("Metadata-Flavor") != .Some("Google") { fail .Refused("no Google machine answered") }
+    if reply.headers.get("Metadata-Flavor") != .Some("Google") && !http.is_retryable_status(reply.status) { fail .Refused("no Google machine answered") }
     reply
 }

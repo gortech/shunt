@@ -202,8 +202,11 @@ test "each error status has its own cause" {
         let fetched = try fetch(reply(status, [], "")?, .None, middle())
         assert fetched.err() == .Some(cause.clone())
     }
-    let broken = try fetch(reply(500, [], "")?, .None, .None)
-    assert broken.err() is .Some(.BadReply(server)) && server.contains("500")
+    for status in [408u16, 425, 429, 500, 502, 503, 504] {
+        assert (try describe(reply(status, [], "")?, place("f"))).err() == .Some(.Busy("status $status"))
+    }
+    let broken = try fetch(reply(501, [], "")?, .None, .None)
+    assert broken.err() is .Some(.BadReply(server)) && server.contains("501")
     let moved = try describe(reply(302, [("Location", "https://elsewhere.test/f")], "")?, place("f"))
     assert moved.err() is .Some(.BadReply(redirect)) && redirect.contains("302") && redirect.contains("https://elsewhere.test/f")
 }
