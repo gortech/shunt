@@ -89,7 +89,7 @@ priv fn failure(error: http.ClientError) -> shunt.Failure {
     match error {
         .Request { kind, .. } => match kind {
             .InvalidUrl(_) | .Insecure => .BadAddress(text),
-            .Connect(_) | .Dns { .. } | .Tls { .. } | .Timeout(_) | .Transport(_) | .Cancelled => .Unreachable(text),
+            .Connect(_) | .Dns { .. } | .Tls { .. } | .Timeout(_) | .Transport(_) | .PrivateAddress { .. } | .Cancelled => .Unreachable(text),
             _ => .BadReply(text),
         },
         .Response { .. } => .BadReply(text),

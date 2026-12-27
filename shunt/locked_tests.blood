@@ -159,7 +159,7 @@ test "a locked file that changed or went away is refused by name until it is rec
                     _ => break_with(server, .Some(.Forbidden)),
                 }
                 for folder in [locked(fetch), recording(fetch)] {
-                    let got = read_once(Folder { forbidden_is_missing: true, ..folder }, server)
+                    let got = read_once(Folder { forbidden_is_missing: true, ..folder.clone() }, server)
                     assert fails_with(got, "Changed") && fails_with(got, "/data/f")
                 }
                 if how == "changed" {
