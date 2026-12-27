@@ -273,6 +273,13 @@ test "only huggingface.co gets the token, and only from its own source" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
         provide { std.sys.MemFs } { only_the_site_gets_the_token() }
         provide { std.sys.MemFs, http.Client.Redirects(http.RedirectConfig {}) } { only_the_site_gets_the_token() }
+        provide { WithToken("mine") } {
+            for url in ["https://huggingface.co.elsewhere.test/f", "http://huggingface.co/f"] {
+                answer(reply(200, [], ""))
+                let _ = shunt.https.send(http.ClientRequest.get(url))?
+                assert tokens() == ["none"]
+            }
+        }
     }
 }
 
