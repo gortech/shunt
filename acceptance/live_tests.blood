@@ -1,6 +1,6 @@
 namespace acceptance
 
-priv fn checksum(database: str, name: str, fetch: shunt.Folder.Fetch, keep: shunt.Folder.Keep) -> str needs { std.sys.Fs, http.Client } fails { std.sys.IoError, shunt.Folder.Error } {
+priv fn checksum(database: str, name: str, fetch: shunt.Folder.Fetch, keep: shunt.Folder.Keep) -> str needs { std.sys.Clock, std.sys.Fs, http.Client } fails { std.sys.IoError, shunt.Folder.Error } {
     let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "https://physionet-open.s3.amazonaws.com/$database/1.0.0", fetch, keep: keep.clone() }]
     provide { std.sys.MemFs, shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
         std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/$name")?))
@@ -15,6 +15,20 @@ test "a recording and its header match their published checksums in every combin
             for keep in [shunt.Folder.Keep.Memory, .Folder("/kept")] {
                 assert checksum("mitdb", "100.dat", fetch, keep)? == "b2ea3c250e56e48f4b7b90697832b8ecd1afa1e0bb31f2dcfea4ed6e1075a639"
                 assert checksum("mitdb", "100.hea", fetch, keep)? == "60ebc904c7bf3e04d142638d3fd5c903e8dc9f10f1ea3264e07926aa089ee75e"
+            }
+        }
+    }
+}
+
+@tag("live")
+@timeout(ms: 300_000)
+test "a file of a GitHub release, which GitHub redirects, matches its published checksum" {
+    provide { std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {}) } {
+        for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+            let folder = shunt.Folder { path: "/data", source: "github", address: "https://github.com/jqlang/jq/releases/download/jq-1.8.1", fetch }
+            provide { shunt.Folders([folder]), shunt.https.Source("github", shunt.https.Config { redirects: true }), shunt.Remote } {
+                assert std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/jq-macos-arm64")?)) == "a9fe3ea2f86dfc72f6728417521ec9067b343277152b114f4e98d8cb0e263603"
+                assert !std.sys.Fs.exists("/data/no-such-file")?
             }
         }
     }

@@ -116,14 +116,8 @@ test "without keys, requests are not signed" {
 test "an empty file and a file without a version are described" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
         provide { shunt.Folders([]), Source("s3", at_service()) } {
-            for first in [416u16, 200] {
-                http.ClientStubCtrl.clear_routes()
-                http.ClientStubCtrl.on_bytes(.Get, .Any, first, [])
-                answer(reply(200, [("Content-Length", "0"), ("ETag", "\"e\"")], ""))
-                assert shunt.Source.describe(place("s3://b", "f"))? == shunt.Source.Described { size: 0, version: .Some("\"e\"") }
-                assert asked() == ["GET https://s3.test/b/f", "HEAD https://s3.test/b/f"]
-            }
-            http.ClientStubCtrl.clear_routes()
+            answer(reply(200, [("ETag", "\"e\"")], ""))
+            assert shunt.Source.describe(place("s3://b", "f"))? == shunt.Source.Described { size: 0, version: .Some("\"e\"") }
             answer(reply(206, [("Content-Range", "bytes 0-0/9"), ("ETag", "W/\"v1\"")], "a"))
             assert shunt.Source.describe(place("s3://b", "f"))?.version == .None
             for range in ["bytes 0-0/*", "bytes 0-0/0"] {
@@ -134,9 +128,18 @@ test "an empty file and a file without a version are described" {
     }
 }
 
+test "a file without a first byte is empty" {
+    let replies: Vec<http.StubReply> = [reply(416, [], ""), reply(200, [("ETag", "\"e\"")], "")]
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies), shunt.Folders([]), Source("s3", at_service()) } {
+        assert shunt.Source.describe(place("s3://b", "f"))? == shunt.Source.Described { size: 0, version: .Some("\"e\"") }
+        assert asked() == ["GET https://s3.test/b/f", "GET https://s3.test/b/f"]
+        assert http.ClientStubCtrl.requests()[1].headers.get("Range") == .None
+    }
+}
+
 test "an empty file that is deleted while shunt asks about it is missing, unless its bucket is" {
     for (reason, why) in [("NoSuchKey", shunt.Source.Error.Missing), ("NoSuchBucket", .Refused("NoSuchBucket"))] {
-        let replies: Vec<http.StubReply> = [reply(416, [], ""), reply(404, [], ""), refusal(404, reason)]
+        let replies: Vec<http.StubReply> = [reply(416, [], ""), refusal(404, reason)]
         provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies), shunt.Folders([]), Source("s3", at_service()) } {
             assert (try shunt.Source.describe(place("s3://b", "f"))) == .Err(why.clone())
         }
@@ -185,26 +188,6 @@ test "a large file keeps the limits that its request asks for" {
         let _ = try shunt.Source.fetch(place("s3://b", "f"), shunt.Source.Described { size: 50_000_000_000, version: .None }, .None)
         let sent = http.ClientStubCtrl.requests()[0].clone()
         assert sent.max_response_bytes == 50_000_000_000 && sent.timeout == http.ClientTimeout { total_ms: 0 }
-    }
-}
-
-test "redirects for other folders can be kept away from S3" {
-    let moved = reply(302, [("Location", "https://elsewhere.test/moved")], "")
-    let folders: Vec<shunt.Folder> = [
-        shunt.Folder { path: "/s3", source: "s3", address: "s3://b" },
-        shunt.Folder { path: "/web", source: "web", address: "https://h.test" },
-    ]
-    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders(folders), Source("s3", at_service()) } {
-        provide { http.Client.Redirects(http.RedirectConfig {}), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
-            http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "https://h.test/f" }, moved.clone()))
-            answer(reply(200, [("Content-Length", "9"), ("ETag", "\"v1\"")], "the bytes"))
-            for path in ["/s3/f", "/web/f"] { assert std.sys.Fs.read_text(path)? == "the bytes" }
-            assert asked().contains("GET https://elsewhere.test/moved")
-            answer(moved)
-            assert (try std.sys.Fs.read("/s3/f")).is_err()
-            assert shunt.Control.why("/s3/f") is .Some(shunt.Cause { why: .Source(.Refused(_)), .. })
-            assert asked().len() == 1
-        }
     }
 }
 
@@ -301,5 +284,15 @@ test "recorded files hold no key, and a locked run needs none" {
         for text in texts {
             for hidden in ["AKIA", "wJalr", "temporary"] { assert !text.contains(hidden) }
         }
+    }
+}
+
+test "a file is read although the bucket is busy for a moment" {
+    // S3 can say this with the status that otherwise forbids the file.
+    let busy = refusal(403, "SlowDown")
+    let replies: Vec<http.StubReply> = [busy.clone(), first_byte(), busy, reply(200, [("ETag", "\"v1\"")], "the bytes")]
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), InTurn(replies), shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", forbidden_is_missing: true }]), Source("s3", at_service()), shunt.Remote } {
+        assert std.sys.Fs.read_text("/data/f")? == "the bytes"
+        assert shunt.Control.last_causes(1) == []
     }
 }

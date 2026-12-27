@@ -2,29 +2,23 @@ namespace shunt.gcs
 
 /// Files in Google Cloud Storage, for folders whose source is `name`. Their addresses look like
 /// `gs://bucket/folder`. Other sources do not get the login in `config`.
-pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let held: std.sync.Mutex<Held> = nobody_signed_in()
     defer forget(move held)
 
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
-        let place = gcs_place(file)?
-        let token = token_for(config, held)?
-        provide { WithToken(token) } { gcs_describe(config, token, place)? }
+        provide { LiveLogin } { describe_for(config, held, file)? }
     }
 
     fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
-        let place = gcs_place(file)?
-        let token = token_for(config, held)?
-        provide { WithToken(token) } { gcs_fetch(config, token, place, known, range)? }
+        provide { LiveLogin } { fetch_for(config, held, file, known, range)? }
     }
 
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
-        let place = gcs_place(folder)?
-        let token = token_for(config, held)?
-        provide { WithToken(token) } { gcs_list(config, token, place, enough)? }
+        provide { LiveLogin } { list_for(config, held, folder, enough)? }
     }
 
     fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
@@ -33,25 +27,34 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
     }
 }
 
+priv fn describe_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Source.Place) -> shunt.Source.Described needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+    let place = gcs_place(file)?
+    let token = token_for(config, held)?
+    provide { shunt.https.WithToken(SITE, token) } { gcs_describe(config, token, place)? }
+}
+
+priv fn fetch_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+    let place = gcs_place(file)?
+    let token = token_for(config, held)?
+    provide { shunt.https.WithToken(SITE, token) } { gcs_fetch(config, token, place, known, range)? }
+}
+
+priv fn list_for(config: Config, held: std.sync.Mutex<Held>, folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+    let place = gcs_place(folder)?
+    let token = token_for(config, held)?
+    provide { shunt.https.WithToken(SITE, token) } { gcs_list(config, token, place, enough)? }
+}
+
 /// Without a login, the token is empty and is not sent.
-priv fn token_for(config: Config, held: std.sync.Mutex<Held>) -> str needs { http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } fails { shunt.Source.Error } {
+priv fn token_for(config: Config, held: std.sync.Mutex<Held>) -> str needs { std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
     if config.bill_to == .Some("") { fail .Refused("the setting `bill_to` is empty") }
     let .Some(login) = config.login else { return "" }
-    let got = provide { LiveMachine } { token(login, held)? }
+    let got = token(login, held)?
     if got.is_empty() { fail .Refused("the access token is empty") }
     got
 }
 
-/// Blood's `http.Client.Redirects` drops this header on the way to another server.
-priv layer WithToken(token: str): http.Client needs { http.Client } {
-    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
-        if token.is_empty() { return http.Client.open(req)? }
-        let request = req.clone()
-        request.headers.set("Authorization", "Bearer $token") catch { err => fail .Request { method: req.method, url: req.url.clone(), kind: .InvalidHeader { err } } }
-        http.Client.open(request)?
-    }
-    ..
-}
+const SITE: str = "https://storage.googleapis.com"
 
 priv struct Place {
     bucket: str
@@ -71,10 +74,11 @@ priv fn gcs_place(place: shunt.Source.Place) -> Place fails { shunt.Source.Error
     Place { bucket, name }
 }
 
-/// The address of a question about the bucket, such as `o?prefix=csv`.
-priv fn storage_url(config: Config, bucket: str, question: str) -> str {
+/// The address of a question about the bucket, such as `o?prefix=csv`. Google can redirect a download that
+/// is not asked for at `download/storage`.
+priv fn storage_url(config: Config, api: str, bucket: str, question: str) -> str {
     let payer = if config.bill_to is .Some(project) { "&userProject=${encoded(project)}" } else { "" }
-    "https://storage.googleapis.com/storage/v1/b/${encoded(bucket)}/$question$payer"
+    "$SITE/$api/v1/b/${encoded(bucket)}/$question$payer"
 }
 
 priv fn encoded(text: str) -> str {
@@ -95,7 +99,7 @@ priv fn versioned(config: Config, name: str) -> (str, Option<str>) {
 
 /// Google's answer to a question about a bucket.
 priv fn ask(config: Config, token: str, url: str) -> str needs { http.Client } fails { shunt.Source.Error } {
-    let reply = shunt.https.send(http.ClientRequest.get(url))?
+    let reply = shunt.https.send(http.ClientRequest.get(url), config.redirects)?
     google_refusal(reply, config, token)?
     shunt.https.check(reply, 200)?
     std.text.from_utf8_lossy(reply.body)
@@ -117,7 +121,7 @@ priv fn gcs_describe(config: Config, token: str, place: Place) -> shunt.Source.D
         if (std.num.parse_i64(asked) ?? 0) == 0 { fail .Missing }
         question.push("&generation=$asked")
     }
-    let text = ask(config, token, storage_url(config, place.bucket, question))?
+    let text = ask(config, token, storage_url(config, "storage", place.bucket, question))?
     let details = std.json.decode<Details>(text) catch { _ => fail .BadReply("no size and version") }
     not_compressed(details.encoding)?
     let size = std.num.parse_u64(details.size) catch { _ => fail .BadReply("no stated size") }
@@ -131,10 +135,10 @@ priv fn not_compressed(encoding: str) fails { shunt.Source.Error } {
 
 priv fn gcs_fetch(config: Config, token: str, place: Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client } fails { shunt.Source.Error } {
     let (name, _) = versioned(config, place.name)
-    let url = storage_url(config, place.bucket, "o/${encoded(name)}?alt=media&generation=${encoded(known.version ?? "")}")
+    let url = storage_url(config, "download/storage", place.bucket, "o/${encoded(name)}?alt=media&generation=${encoded(known.version ?? "")}")
     // The version is in the address. Google's numbers are no ETags, so `known` goes on without one.
     let unversioned = shunt.Source.Described { size: known.size, version: .None }
-    let reply = shunt.https.ask_for_file(url, unversioned, range)?
+    let reply = shunt.https.ask_for_file(url, unversioned, range, config.redirects)?
     google_refusal(reply, config, token) catch {
         // The file was there with this version.
         why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
@@ -179,7 +183,7 @@ priv fn google_refusal(reply: http.ClientResponse, config: Config, token: str) f
     }
     if reply.status == 404 && message.starts_with("No such object") { fail .Missing }
     if reply.status == 403 && message.contains("does not have storage.objects.") { fail .Forbidden }
-    let safe = shown(message, config.login, token)
+    let safe = shunt.https.without_url_queries(shown(message, config.login, token))
     let why = "status ${reply.status}, ${if safe.is_empty() { "no reason given" } else { safe }}"
     if busy { fail .Busy(why) }
     fail .Refused(why)

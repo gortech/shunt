@@ -1,10 +1,10 @@
 namespace shunt.gcs
 
 const STORAGE: str = "https://storage.googleapis.com/storage/v1/b/"
-const SIGN_IN_URL: str = "https://oauth2.googleapis.com/token"
+const DOWNLOAD: str = "https://storage.googleapis.com/download/storage/v1/b/"
 
-/// What the source needs to ask a Google machine, which these tests never do.
-priv layer NoNetwork = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty }
+/// What the source needs to sign in, which these tests never do.
+priv layer NoNetwork = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup }
 
 priv fn place(address: str, name: str) -> shunt.Source.Place {
     shunt.Source.Place { source: "gcs", address: address.clone(), name: name.clone() }
@@ -49,8 +49,7 @@ priv fn answer(move next: http.StubReply) needs { http.ClientStubCtrl } {
 /// Answers questions about the file and requests for its bytes differently.
 priv fn serve(move about: http.StubReply, move bytes: http.StubReply, version: str) needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.clear_routes()
-    http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN_URL }, new_token("t1")))
-    http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${STORAGE}b/o/f?alt=media&generation=$version" }, move bytes))
+    http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${DOWNLOAD}b/o/f?alt=media&generation=$version" }, move bytes))
     answer(move about)
 }
 
@@ -58,8 +57,8 @@ priv fn asked() -> Vec<str> needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.requests().map { request => "${http.method_name(request.method)} ${request.url}" }
 }
 
-priv fn with_user() -> Config {
-    Config { login: .Some(login(user_file())) }
+priv fn with_token(token: str) -> Config {
+    Config { login: .Some(.Token(std.Redacted.new(token.clone()))) }
 }
 
 test "an address names a bucket, and a folder in it" {
@@ -84,7 +83,7 @@ test "an address names a bucket, and a folder in it" {
 }
 
 /// What a program reads from `/data`, and the last cause.
-priv fn read(folder: shunt.Folder, config: Config, name: str) -> (str, str) needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+priv fn read(folder: shunt.Folder, config: Config, name: str) -> (str, str) needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     provide { shunt.Folders([folder.clone()]), Source("gcs", config), shunt.Remote } {
         let got = std.sys.Fs.read_text("/data/$name") catch {
             std.sys.IoError { kind, .. } => "$kind",
@@ -103,7 +102,7 @@ test "bytes are asked for at one version, and compared with their checksum" {
         provide { std.sys.MemFs } {
             serve(details(5, "7"), whole("hello", "7"), "7")
             assert read(data(), Config {}, "f").0 == "hello"
-            assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding", "GET ${STORAGE}b/o/f?alt=media&generation=7"]
+            assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding", "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"]
             assert http.ClientStubCtrl.requests()[1].headers.get("If-Match") == .None
             serve(details(0, "7"), whole("", "7"), "7")
             assert read(data(), Config {}, "f").0 == ""
@@ -158,7 +157,7 @@ test "a file replaced while it is read in pieces is read to its end, or not at a
 }
 
 /// What the three questions to a source give when Google answers like this.
-priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error> needs { http.Client, http.ClientStubCtrl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error> needs { http.Client, http.ClientStubCtrl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
     let out: Vec<shunt.Source.Error> = []
     provide { shunt.Folders([]), Source("gcs", config) } {
         answer(next.clone())
@@ -199,53 +198,14 @@ test "only two answers of Google are about the file" {
     }
 }
 
-test "nothing from a login is shown" {
-    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig { routes: [http.StubRoute.any(.Url { url: SIGN_IN_URL }, new_token("t1-secret"))] }) } {
-        for message in said(403, "Token t1-secret of reader@p.iam.gserviceaccount.com, key key-7, has no billing.") {
-            for why in failures(Config { login: .Some(login(key_file())) }, message) { assert why == .Refused("status 403, Token ... of ..., key ..., has no billing.") }
-        }
-        let line_break = Config { login: .Some(.Token(std.Redacted.new("sec\nret"))) }
-        for why in failures(line_break, details(5, "7")) {
-            let told = "$why"
-            assert told.contains("Authorization") && !told.contains("sec") && !told.contains("ret")
-        }
-    }
-}
-
-test "the project that pays is named to storage only, and only when it is given" {
+test "the project that pays is named only when it is given" {
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
         for bill_to in [Option<str>.None, .Some("my project")] {
-            http.ClientStubCtrl.clear_routes()
-            http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN_URL }, new_token("t1")))
-            let _ = failures(Config { bill_to: bill_to.clone(), ..with_user() }, said(400, "no")[0].clone())
+            let _ = failures(Config { bill_to: bill_to.clone(), ..with_token("t1") }, said(400, "no")[0].clone())
             let sent = asked()
-            assert sent.len() == 4
-            for one in sent { assert one.ends_with("&userProject=my%20project") == (bill_to is .Some(_) && !one.ends_with("/token")) }
+            assert sent.len() == 3
+            for one in sent { assert one.ends_with("&userProject=my%20project") == (bill_to is .Some(_)) }
         }
-    }
-}
-
-test "a login that is refused is not left out" {
-    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig { routes: [http.StubRoute.text(.Post, .Url { url: SIGN_IN_URL }, 400, "{\"error\":\"invalid_grant\"}")] }) } {
-        for why in failures(with_user(), details(5, "7")) { assert why is .Refused(text) && text.contains("invalid_grant") }
-        assert asked() == ["POST $SIGN_IN_URL"]
-    }
-}
-
-test "a token that ends while many files are fetched is renewed" {
-    provide { NoNetwork, std.tasks.PoolTasks, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
-        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN_URL }, reply(200, [], "{\"access_token\":\"t1\",\"expires_in\":300}")))
-        for i in 0..100 { http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${STORAGE}b/o/$i?alt=media&generation=7" }, whole("hello", "7"))) }
-        answer(details(5, "7"))
-        // Every look at the clock takes a second.
-        std.sys.Clock.TestControl.set_step(std.time.seconds(1))
-        provide { shunt.Folders([data()]), Source("gcs", with_user()), shunt.Remote } {
-            let paths: Vec<str> = []
-            for i in 0..100 { paths.push("/data/$i") }
-            for cause in shunt.fetch_all(paths) { assert "$cause" == "" }
-        }
-        let signed_in = asked().filter { one => one == "POST $SIGN_IN_URL" }.len()
-        assert signed_in >= 2 && signed_in < 20
     }
 }
 
@@ -255,7 +215,7 @@ test "each source sends only its own token, and no other server gets it" {
         shunt.Folder { path: "/open", source: "open", address: "gs://b", listing: true },
         shunt.Folder { path: "/site", source: "site", address: "https://site.test" },
     ]
-    provide { NoNetwork, std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), http.Client.Redirects(http.RedirectConfig {}), shunt.Folders(folders), Source("mine", Config { login: .Some(.Token(std.Redacted.new("mine"))) }), Source("open", Config {}), shunt.https.Source("site", shunt.https.Config {}), shunt.Remote } {
+    provide { NoNetwork, std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), http.Client.Redirects(http.RedirectConfig {}), shunt.Folders(folders), Source("mine", with_token("mine")), Source("open", Config {}), shunt.https.Source("site", shunt.https.Config {}), shunt.Remote } {
         for (path, want) in [("/mine", "Bearer mine"), ("/open", "none"), ("/site", "none")] {
             answer(details(5, "7"))
             let _ = try std.sys.Fs.exists("$path/f")
@@ -276,6 +236,27 @@ test "each source sends only its own token, and no other server gets it" {
         http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "https://elsewhere.test/f" }, details(5, "7")))
         assert std.sys.Fs.exists("/mine/f")?
         assert http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" } == ["Bearer mine", "none"]
+    }
+}
+
+test "a redirect is followed without the token when the source allows it" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
+        for redirects in [false, true] {
+            let config = Config { redirects, ..with_token("mine") }
+            for (next, good) in [(details(5, "7"), true), (said(404, GONE)[0].clone(), false), (said(503, "try https://elsewhere.test/f?sig=s3cret")[1].clone(), false)] {
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "https://elsewhere.test/f" }, next.clone()))
+                answer(reply(302, [("Location", "https://elsewhere.test/f")], ""))
+                provide { shunt.Folders([]), Source("gcs", config) } {
+                    match try shunt.Source.describe(place("gs://b", "f")) {
+                        .Ok(known) => assert redirects && good && known.size == 5,
+                        .Err(why) => assert !(redirects && good) && why is .BadReply(text) | .Busy(text) && text.contains("https://elsewhere.test/f") && !text.contains("s3cret"),
+                    }
+                }
+                let sent = http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" }
+                assert sent == (if redirects { ["Bearer mine", "none"] } else { ["Bearer mine"] })
+            }
+        }
     }
 }
 
@@ -314,10 +295,10 @@ test "a locked run gets the recorded version back while the bucket has it" {
             serve(details(5, "7"), whole("hello", "7"), "7")
             assert read(recording, Config {}, "f").0 == "hello"
             serve(details(5, now.1), now.0.clone(), now.1)
-            http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${STORAGE}b/o/f?alt=media&generation=7" }, old.clone()))
+            http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${DOWNLOAD}b/o/f?alt=media&generation=7" }, old.clone()))
             let (got, told) = read(locked, Config {}, "f")
             assert got == want
-            assert asked()[0] == "GET ${STORAGE}b/o/f?alt=media&generation=7"
+            assert asked()[0] == "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"
             if want != "hello" { assert told.contains("Changed") }
         }
     }
@@ -330,7 +311,7 @@ test "an old version is opened by its number, if the source allows it" {
             provide { std.sys.MemFs } {
                 serve(details(5, "7"), whole("older", "7"), "7")
                 assert read(shunt.Folder { data: keeping.clone(), ..data() }, on, "f#7").0 == "older"
-                assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding&generation=7", "GET ${STORAGE}b/o/f?alt=media&generation=7"]
+                assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding&generation=7", "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"]
             }
         }
         provide { shunt.Folders([]), Source("gcs", on) } {

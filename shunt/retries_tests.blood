@@ -1,0 +1,224 @@
+namespace shunt
+
+priv enum Meanwhile {
+    Nothing
+    Replaced(str)
+    Removed
+}
+
+pub struct Trouble {
+    times: u64 = 0
+    why: Source.Error = .Busy("busy")
+    failed: u64 = 0
+    asked: u64 = 0
+    meanwhile: Meanwhile = .Nothing
+}
+
+priv layer Source.Troubled(trouble: Shared<Mutex<Trouble>>, server: Shared<Mutex<Server>>): Source needs { Source } {
+    fn describe(file: Source.Place) -> Source.Described fails { Source.Error } {
+        hold_up(trouble, server)?
+        Source.describe(file)?
+    }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+        hold_up(trouble, server)?
+        Source.fetch(file, known, range)?
+    }
+    fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } {
+        hold_up(trouble, server)?
+        Source.list(folder, enough)?
+    }
+    ..
+}
+
+priv fn hold_up(trouble: Shared<Mutex<Trouble>>, server: Shared<Mutex<Server>>) fails { Source.Error } {
+    let meanwhile = Shared.with_mutex(trouble) { mut t => t.meanwhile.clone() }
+    match meanwhile {
+        .Nothing => (),
+        .Replaced(text) => change(server, "f", text, "v2"),
+        .Removed => remove(server, "f"),
+    }
+    Shared.with_mutex(trouble) { mut t =>
+        t.asked += 1
+        if t.failed == t.times {
+            t.failed = 0
+            return
+        }
+        t.failed += 1
+        fail t.why.clone()
+    }
+}
+
+priv layer Waits(waits: Shared<Mutex<Vec<i64>>>): std.sys.Clock needs { std.sys.Clock } {
+    fn sleep(d: std.time.Duration) { Shared.with_mutex(waits) { mut w => w.push(d.ns / 1_000_000) } }
+    ..
+}
+
+priv fn asked_and_waited(folder: Folder, move plan: Trouble) -> (u64, Vec<i64>) needs { std.sys.Fs, std.sys.Clock } fails { Folder.Error } {
+    let server = serving("f", "abcdef")
+    defer Shared.release_mutex<Server>(move server)
+    let trouble = Shared.new_mutex<Trouble>(move plan)
+    defer Shared.release_mutex<Trouble>(move trouble)
+    let waits = Shared.new_mutex<Vec<i64>>([])
+    defer Shared.release_mutex<Vec<i64>>(move waits)
+    provide { Waits(waits), Folders([folder.clone()]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
+        let failed = (try std.sys.Fs.exists("/data/f")).is_err()
+        assert Control.last_causes(9).len() == (if failed { 1 } else { 0 })
+    }
+    (Shared.with_mutex(trouble) { mut t => t.asked }, Shared.with_mutex(waits) { mut w => w.clone() })
+}
+
+test "a program does not notice a short problem" {
+    for why in [Source.Error.Busy("busy"), .Unreachable("gone")] {
+        for (op, folder) in [("read", data()), ("exists", data()), ("stat", data()), ("list", with_listing()), ("exists sub", with_listing()), ("part", in_pieces()), ("fetch_all", data())] {
+            let server = serving("f", "abcdef")
+            defer Shared.release_mutex<Server>(move server)
+            change(server, "sub/g", "g", "v1")
+            let trouble = Shared.new_mutex<Trouble>(Trouble { times: 2, why: why.clone() })
+            defer Shared.release_mutex<Trouble>(move trouble)
+            provide { std.tasks.Tasks.Deterministic, std.sys.Clock.Fixed, std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
+                match op {
+                    "read" => assert std.sys.Fs.read_text("/data/f")? == "abcdef",
+                    "exists" => assert std.sys.Fs.exists("/data/f")?,
+                    "stat" => assert std.sys.Fs.stat("/data/f")?.len == 6,
+                    "list" => assert std.sys.Fs.list("/data")?.len() == 2,
+                    "exists sub" => assert std.sys.Fs.exists("/data/sub")?,
+                    "part" => {
+                        let fd = std.sys.Fs.open("/data/f", .Read)?
+                        defer std.sys.Fs.close_quiet(move fd)
+                        assert part(fd, 2, 3)? == "cde"
+                    },
+                    _ => assert fetch_all(["/data/f"]) == [],
+                }
+                assert last() is .None
+            }
+            assert Shared.with_mutex(trouble) { mut t => t.asked % 3 == 0 && t.asked > 0 }
+        }
+    }
+}
+
+test "a noted file whose version is gone is found again in spite of a short problem" {
+    let server = serving("f", "abcdef")
+    defer Shared.release_mutex<Server>(move server)
+    let trouble = Shared.new_mutex<Trouble>(Trouble { times: 2 })
+    defer Shared.release_mutex<Trouble>(move trouble)
+    let folder = kept_in("/kept", .Whole)
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        assert read_once(folder, server) == .Ok("abcdef")
+        for entry in std.sys.Fs.list("/kept")? {
+            if "/kept/${entry.name}" != entry_path("/kept", note_entry(at_far("f"))) { std.sys.Fs.remove("/kept/${entry.name}")? }
+        }
+        change(server, "f", "abcdef", "v2")
+        provide { Folders([folder]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
+            assert std.sys.Fs.read_text("/data/f")? == "abcdef"
+        }
+    }
+}
+
+test "shunt waits twice as long each time, and gives up after the last try" {
+    let retries = Folder.Retries { tries: 4, first_wait_ms: 100 }
+    let cases: Vec<(Folder, u64, u64, Vec<i64>)> = [
+        (data(), 9, 3, [500, 1000]),
+        (data(), 1, 2, [500]),
+        (data(), 0, 1, []),
+        (Folder { retries, ..data() }, 9, 4, [100, 200, 400]),
+        (Folder { retries: Folder.Retries { tries: 1 }, ..data() }, 9, 1, []),
+    ]
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        for (folder, times, asked, waits) in cases {
+            assert asked_and_waited(folder, Trouble { times })? == (asked, waits.clone())
+        }
+    }
+}
+
+test "any other failure is not asked about again" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        for why in [Source.Error.Forbidden, .Changed, .NoSource, .BadAddress("x"), .BadReply("x"), .Refused("x"), .CannotList("x")] {
+            assert asked_and_waited(data(), Trouble { times: 9, why: why.clone() })? == (1, [])
+        }
+    }
+}
+
+test "a number of tries that makes no sense stops the start" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        for (tries, good) in [(0u32, false), (1, true), (10, true), (11, false)] {
+            let got = try asked_and_waited(Folder { retries: Folder.Retries { tries }, ..data() }, Trouble {})
+            if good { assert got.is_ok() } else { assert got is .Err(error) && error.path == "/data" && error.why.contains("retries.tries") }
+        }
+    }
+}
+
+test "a file that is replaced or removed between two tries is not mixed up" {
+    for (fetch, meanwhile, want) in [
+        (Folder.Fetch.Pieces, Meanwhile.Replaced("ABCDEF"), "Changed"), (.Pieces, .Removed, "Changed"),
+        (.Whole, .Replaced("ABCDEF"), "Changed"), (.Whole, .Removed, "Changed"),
+    ] {
+        let server = serving("f", "abcdef")
+        defer Shared.release_mutex<Server>(move server)
+        let trouble = Shared.new_mutex<Trouble>(Trouble {})
+        defer Shared.release_mutex<Trouble>(move trouble)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        let folders = checked_folders([Folder { fetch, ..data() }])?
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Source.Troubled(trouble, server) } {
+            let .File(found) = look(folders, log, state, "read", "/data/f")? else { assert false; return }
+            Shared.with_mutex(trouble) { mut t => t = Trouble { times: 1, meanwhile: meanwhile.clone() } }
+            let opened = begin(folders, log, state, "read", "/data/f", move found)?
+            let into = std.bytes.Bytes.new()
+            assert kind_of(try read_range(folders, log, state, "read", opened, 0, 6, 0, mut into)) is .Some(.Other { .. })
+            assert "${last_in(log, 1)}".contains(want) && into.is_empty()
+        }
+    }
+}
+
+test "a file that is missing at the second try is missing" {
+    let server = serving("f", "abcdef")
+    defer Shared.release_mutex<Server>(move server)
+    let trouble = Shared.new_mutex<Trouble>(Trouble { times: 1, meanwhile: .Removed })
+    defer Shared.release_mutex<Trouble>(move trouble)
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([data()]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
+        assert !std.sys.Fs.exists("/data/f")?
+    }
+}
+
+priv layer Source.Slow(done: Shared<Mutex<Vec<str>>>, when: str): Source, std.sys.Clock needs { Source, std.sys.Clock } {
+    fn describe(_file: Source.Place) -> Source.Described fails { Source.Error } {
+        take_part(done, "asked", when)
+        fail .Busy("busy")
+    }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { Source.fetch(file, known, range)? }
+    fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { Source.list(folder, enough)? }
+    fn abilities(source: str) -> Abilities fails { Source.Error } { Source.abilities(source)? }
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.sys.Clock.wall() }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(_d: std.time.Duration) { take_part(done, "waited", when) }
+}
+
+priv fn take_part(done: Shared<Mutex<Vec<str>>>, what: str, when: str) needs { std.sys.Clock } {
+    Shared.with_mutex(done) { mut d => d.push(what.clone()) }
+    if what == when { while !std.tasks.scope_cancelled() { std.sys.Clock.sleep(std.time.millis(1)) } }
+}
+
+test "a cancelled task neither waits nor asks again" {
+    let server = serving("f", "abcdef")
+    defer Shared.release_mutex<Server>(move server)
+    for (when, want) in [("asked", "asked"), ("waited", "asked waited"), ("never", "asked waited asked waited asked")] {
+        let done = Shared.new_mutex<Vec<str>>([])
+        defer Shared.release_mutex<Vec<str>>(move done)
+        provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs, Folders([data()]), Source.Scripted(server) } {
+            scope {
+                let reading: std.tasks.Task<bool, std.tasks.NoError> = fork {
+                    provide { Source.Slow(done, when), Remote } { (try std.sys.Fs.exists("/data/f")).is_err() } catch { Folder.Error { .. } => false }
+                }
+                if when != "never" {
+                    while (Shared.with_mutex(done) { mut d => d.is_empty() || d[d.len() - 1] != when }) { std.sys.Clock.sleep(std.time.millis(1)) }
+                    std.tasks.CancelToken.cancel(std.tasks.scope_token())
+                }
+                assert std.tasks.Task.join_ok(move reading)
+            }
+        }
+        assert std.text.join(Shared.with_mutex(done) { mut d => d.clone() }, " ") == want
+    }
+}

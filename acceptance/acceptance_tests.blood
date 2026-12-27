@@ -419,7 +419,7 @@ test "no more files are fetched at once than the program allows" {
     }
 }
 
-priv fn reads_right(folder: shunt.Folder, from: u64, to: u64) -> bool needs { std.sys.Fs } {
+priv fn reads_right(folder: shunt.Folder, from: u64, to: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
     provide { shunt.Folders([folder.clone()]), Disk("disk") } {
         provide { shunt.Remote } {
             for i in from..to {
@@ -510,6 +510,42 @@ test "a database replaced under an open connection is never mixed with the new o
                         let fresh = bsqlite.Database.open("/data/items.db")?
                         defer bsqlite.Database.close(move fresh)
                         assert query(mut fresh, sql) == "0 \n"
+                    }
+                }
+            }
+        }
+    }
+}
+
+@timeout(ms: 60_000)
+test "a file is read whole although the connection breaks once" {
+    provide { Here } {
+        let site = Shared.new_mutex<Site>(Site {})
+        defer Shared.release_mutex<Site>(move site)
+        let bytes = numbers(200_000)
+        Shared.with_mutex(site) { mut s => { let _ = s.files.insert("/f", bytes.clone()) } }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server: std.tasks.Task<(), std.tasks.NoError> = fork { serve(listener, site) }
+            defer {
+                stop(port)
+                let _ = std.tasks.Task.join(move server)
+            }
+            for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+                for (cuts, good) in [(1u64, true), (3, false)] {
+                    let folder = shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", fetch, retries: shunt.Folder.Retries { first_wait_ms: 1 } }
+                    // The two clients report a broken connection differently.
+                    provide { shunt.Folders([folder.clone()]), http.ClientFetch(local()), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
+                        Shared.with_mutex(site) { mut s => s.cuts = cuts }
+                        assert ((std.sys.Fs.read("/data/f") ?? []) == bytes) == good
+                        if !good { assert shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.Unreachable(_)), .. }) }
+                    }
+                    provide { shunt.Folders([folder]), http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
+                        Shared.with_mutex(site) { mut s => s.cuts = cuts }
+                        assert ((std.sys.Fs.read("/data/f") ?? []) == bytes) == good
+                        if !good { assert shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.Unreachable(_)), .. }) }
                     }
                 }
             }

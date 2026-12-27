@@ -1,6 +1,6 @@
 namespace acceptance
 
-priv layer NoNetwork = { std.sys.Clock.Fixed, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty }
+priv layer NoNetwork = { std.sys.Clock.Fixed, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup }
 
 test "each source says what it can do, without a request or a good key" {
     let no_key = std.Redacted.new("")
@@ -93,6 +93,7 @@ priv layer Scripted(server: Shared<Mutex<Server>>): http.Client needs { http.Cli
 
 priv fn reply_of(kind: str, now: Situation, req: http.ClientRequest) -> http.StubReply {
     if now is .NoConnection { return .Err { kind: .Transport { detail: "cut" } } }
+    if now is .BreaksOff { return .BodyErr { status: 200, kind: .BodyRead { detail: "cut" } } }
     if now is .Busy(status) { return said(status, [], "") }
     match kind {
         "web" => web_reply(now, req),
@@ -244,7 +245,7 @@ priv fn bring(server: Shared<Mutex<Server>>, now: Situation, later: bool) -> boo
 test "a website, with a token or without, follows the rules for every source" {
     let server = Shared.new_mutex<Server>(Server { kind: "web" })
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
         provide { Scripted(server), shunt.Folders([]), Lister, shunt.https.Source("web", shunt.https.Config {}), shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new("t")) }) } {
             for source in ["web", "private"] {
                 assert broken_rules(source, "https://h.test", "s3://b") { now, later => bring(server, now, later) } == "not produced: listings\nnot produced: Situation.OldVersionKept"
@@ -286,3 +287,88 @@ test "Hugging Face follows the rules for every source" {
     }
 }
 
+const OTHER: str = "https://elsewhere.test"
+
+priv fn all_sources() -> Vec<(str, str)> { [("web", "https://h.test"), ("s3", "s3://b"), ("gcs", "gs://b"), ("hf", "hf://datasets/o/n")] }
+
+priv layer Redirecting(kind: str, status: u16): http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        http.ClientStubCtrl.set_default_reply(.Some(if !req.url.starts_with(OTHER) {
+            said(307, [("Location", "$OTHER/${std.text.join(req.url.split("/")[3..].to_vec(), "/")}")], "")
+        } else if status == 200 { reply_of(kind, .Fine, req) } else { said(status, [], "") }))
+        http.Client.open(req)?
+    }
+    ..
+}
+
+priv fn redirected(redirects: bool, status: u16, op: str) -> Vec<(str, str, Vec<str>)> needs { NoNetwork, http.Client, http.ClientStubCtrl, std.sys.Fs } {
+    let secrets = ["t0ken", "keyid", "s3cret", "s3ssion", "Signature"]
+    let keys = shunt.s3.Keys { id: "keyid", secret: std.Redacted.new("s3cret"), session_token: .Some(std.Redacted.new("s3ssion")) }
+    let token = std.Redacted.new("t0ken")
+    let out: Vec<(str, str, Vec<str>)> = []
+    for (kind, address) in all_sources() {
+        http.ClientStubCtrl.clear_requests()
+        let folder = shunt.Folder { path: "/data", source: kind.clone(), address: address.clone(), forbidden_is_missing: true, retries: shunt.Folder.Retries { tries: 1 } }
+        let got = provide {
+            Redirecting(kind, status), shunt.Folders([folder])
+            shunt.https.Source("web", shunt.https.Config { token: .Some(token.clone()), redirects })
+            shunt.s3.Source("s3", shunt.s3.Config { keys: .Some(keys.clone()), redirects })
+            shunt.gcs.Source("gcs", shunt.gcs.Config { login: .Some(.Token(token.clone())), redirects })
+            shunt.hf.Source("hf", shunt.hf.Config { token: .Some(token.clone()) })
+            shunt.Remote
+        } { "${seen_by_program(op)}${if "${shunt.Control.why("/data/f")}".contains("$OTHER/") { ", with the address" } else { "" }}" } catch { shunt.Folder.Error { why, .. } => why }
+        let leaked: Set<str> = Set.new()
+        for request in http.ClientStubCtrl.requests() {
+            if !request.url.starts_with(OTHER) { continue }
+            for header in request.headers.entries() {
+                let value = std.text.from_utf8_lossy(header.value)
+                for secret in secrets { if value.contains(secret) || request.url.contains(secret) { let _ = leaked.insert(secret.clone()) } }
+            }
+        }
+        out.push((kind.clone(), got, leaked.items()))
+    }
+    out
+}
+
+test "another server that a source is redirected to gets no key, and decides nothing about the file" {
+    provide { NoNetwork, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
+        for (op, good) in [("read", "old bytes"), ("exists", "true")] {
+            for status in [200u16, 401, 403, 404] {
+                for (kind, got, leaked) in redirected(true, status, op) {
+                    let want = if status == 200 { good } else { "BadReply, with the address" }
+                    assert "$kind $status: $got $leaked" == "$kind $status: $want []"
+                }
+                // Hugging Face has no such setting.
+                for (kind, got, leaked) in redirected(false, status, op) {
+                    let want = if status == 200 && kind == "hf" { good } else { "BadReply, with the address" }
+                    assert "$kind $status: $got $leaked" == "$kind $status: $want []"
+                }
+                provide { http.Client.Redirects(http.RedirectConfig {}) } {
+                    for (kind, _, leaked) in redirected(false, status, op) {
+                        let known = if kind == "s3" { "[s3ssion]" } else { "[]" }
+                        assert "$kind $status: $leaked" == "$kind $status: $known"
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a busy server gets as many requests as the folder has tries" {
+    provide { NoNetwork, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
+        for tries in [1u32, 3] {
+            for (kind, address) in all_sources() {
+                http.ClientStubCtrl.set_default_reply(.Some(said(503, [], "")))
+                http.ClientStubCtrl.clear_requests()
+                let folder = shunt.Folder { path: "/data", source: kind.clone(), address: address.clone(), retries: shunt.Folder.Retries { tries } }
+                provide {
+                    shunt.Folders([folder]), shunt.https.Source("web", shunt.https.Config { redirects: true }), shunt.s3.Source("s3", shunt.s3.Config {})
+                    shunt.gcs.Source("gcs", shunt.gcs.Config {}), shunt.hf.Source("hf", shunt.hf.Config {}), shunt.Remote
+                } {
+                    assert seen_by_program("exists") == "Busy 503"
+                    assert "$kind ${http.ClientStubCtrl.request_count()}" == "$kind $tries"
+                }
+            }
+        }
+    }
+}

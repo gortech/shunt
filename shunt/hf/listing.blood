@@ -66,7 +66,7 @@ priv fn entries_of(items: Vec<Item>) -> Vec<shunt.Source.Entry> {
 /// answers for most folders everything that is asked later.
 ///
 /// No lock is held while Hugging Face answers, so tasks that start together may ask the same.
-priv fn look_up(token: str, held: std.sync.Mutex<Seen>, place: Place) -> Named needs { http.Client, std.sys.Clock } fails { shunt.Source.Error } {
+priv fn look_up(token: str, held: std.sync.Mutex<Seen>, place: Place) -> Named needs { http.Client } fails { shunt.Source.Error } {
     if recall(held, place) is .Some(named) { return named }
     let folder = folder_of(place)
     let folder_key = key_of(folder)
@@ -117,7 +117,7 @@ priv fn read_folder(token: str, folder: Place, want: Option<u64>) -> (Vec<Item>,
     url.push("?limit=${std.num.min(want ?? PAGE, PAGE)}")
     let items: Vec<Item> = []
     loop {
-        let reply = shunt.https.send(http.ClientRequest.get(url))?
+        let reply = shunt.https.send(http.ClientRequest.get(url), true)?
         hf_refusal(reply, token, ["EntryNotFound"], .Missing)?
         shunt.https.check(reply, 200)?
         let page = std.json.decode<Vec<Item>>(std.text.from_utf8_lossy(reply.body)) catch { _ => fail .BadReply("the reply is not a whole listing") }

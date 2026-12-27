@@ -58,4 +58,4 @@ hf repos create --type dataset --private "$repo"
 
 cd "$(dirname "$0")/.."
 HF_TOKEN="$writer" SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" SHUNT_HF_REPO="$repo" SHUNT_HF_TOOL="$tool" \
-    blood test acceptance --tag huggingface
+    blood test "acceptance.a private Hugging Face repository is like a local folder, for a token that may read it"

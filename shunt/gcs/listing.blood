@@ -24,7 +24,7 @@ priv fn gcs_list(config: Config, token: str, folder: Place, enough: Option<u64>)
     let there = start.is_empty()
     let more = ""
     while true {
-        let text = ask(config, token, storage_url(config, folder.bucket, "$question$more"))?
+        let text = ask(config, token, storage_url(config, "storage", folder.bucket, "$question$more"))?
         let page = std.json.decode<Page>(text) catch { _ => fail .BadReply("the reply is not a whole listing") }
         if page.kind != "storage#objects" { fail .BadReply("the reply is not a listing of a bucket") }
         let names = page.items.map { item => item.name.clone() }

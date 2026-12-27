@@ -6,14 +6,14 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
         let (bucket, key) = s3_place(config, file)?
-        provide { Signed(config) } { s3_describe(shunt.https.file_url(bucket, key)?)? }
+        provide { Signed(config) } { s3_describe(shunt.https.file_url(bucket, key)?, config.redirects)? }
     }
 
     fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
         let (bucket, key) = s3_place(config, file)?
         provide { Signed(config) } {
-            let reply = shunt.https.ask_for_file(shunt.https.file_url(bucket, key)?, known, range)?
+            let reply = shunt.https.ask_for_file(shunt.https.file_url(bucket, key)?, known, range, config.redirects)?
             s3_refusal(reply)?
             shunt.https.fetched(move reply, known, range)?
         }
@@ -22,7 +22,7 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         let (bucket, key) = s3_place(config, folder)?
-        provide { Signed(config) } { s3_list(bucket, if key.is_empty() { "" } else { "$key/" }, enough)? }
+        provide { Signed(config) } { s3_list(bucket, if key.is_empty() { "" } else { "$key/" }, enough, config.redirects)? }
     }
 
     fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
@@ -43,33 +43,21 @@ priv fn s3_place(config: Config, place: shunt.Source.Place) -> (str, str) fails 
         .Err(_) => (whole.clone(), ""),
     }
     if bucket.is_empty() { fail .BadAddress("no bucket in $address") }
-    let host = match config.endpoint {
+    ("${service(config)}/$bucket", key)
+}
+
+priv fn service(config: Config) -> str {
+    match config.endpoint {
         .Some(endpoint) => std.text.strip_suffix(endpoint, "/") ?? endpoint.clone(),
         .None => "https://s3.${config.region_name}.amazonaws.com",
     }
-    ("$host/$bucket", key)
 }
 
-priv fn s3_describe(url: str) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
-    let question = http.ClientRequest.get(url)
+priv fn s3_describe(url: str, redirects: bool) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
     // A refused HEAD gives no reason. The first byte costs the same, and its reply gives one.
-    question.headers.set("Range", "bytes=0-0") catch { _ => fail .BadReply("cannot send Range") }
-    question.max_response_bytes = 65_536
-    let reply = shunt.https.send(question.clone())?
+    let reply = shunt.https.ask_for_byte(url, redirects)?
     s3_refusal(reply)?
-    // An empty file has no first byte.
-    if reply.status == 416 || reply.status == 200 {
-        let whole = shunt.https.send(http.ClientRequest.head(url))?
-        // Either the file or the whole bucket went away in between, and only the first question tells.
-        if whole.status == 404 { whole = shunt.https.send(question)? }
-        s3_refusal(whole)?
-        return shunt.https.described(whole)?
-    }
-    shunt.https.check(reply, 206)?
-    let total = std.text.strip_prefix(reply.headers.get("Content-Range") ?? "", "bytes 0-0/") ?? ""
-    let size = std.num.parse_u64(total) catch { _ => fail .BadReply("no stated size") }
-    if size == 0 { fail .BadReply("a first byte of an empty file") }
-    shunt.Source.Described { size, version: shunt.https.version(reply) }
+    shunt.https.described_by_byte(reply)?
 }
 
 /// Fails when an S3 service is busy or refuses a request. Only `NoSuchKey` and `AccessDenied` are about the file.
@@ -77,6 +65,8 @@ priv fn s3_describe(url: str) -> shunt.Source.Described needs { http.Client } fa
 priv fn s3_refusal(reply: http.ClientResponse) fails { shunt.Source.Error } {
     // The body is the file itself.
     if reply.status < 300 { return }
+    // [[Signed]] leaves the address out when the bucket is in another region.
+    if http.is_redirect(reply.status) && reply.headers.contains("Location") { return }
     let text = std.text.from_utf8_lossy(reply.body)
     let reason = between(text, "Code").get(0) ?? "no reason given"
     if http.is_retryable_status(reply.status) || reason == "RequestTimeout" || reason == "SlowDown" { fail .Busy("status ${reply.status}, $reason") }

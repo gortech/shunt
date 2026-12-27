@@ -22,6 +22,9 @@ pub enum Situation {
     Shorter
     Busy(u16)
     NoConnection
+    /// The connection breaks in the middle of the reply.
+    BreaksOff
+    /// The reply is complete, but a byte is missing.
     CutShort
     /// The bytes have the right length, but one is wrong.
     WrongByte
@@ -38,7 +41,7 @@ pub const OLD: str = "older text"
 ///
 /// `put` brings the server into a situation, at once or right after it has answered one more question,
 /// and returns false when it cannot. [[Lister]] must be installed below the source.
-pub fn broken_rules(source: str, address: str, bad_address: str, put: (Situation, bool) -> bool) -> str needs { shunt.Source, std.sys.Fs } {
+pub fn broken_rules(source: str, address: str, bad_address: str, put: (Situation, bool) -> bool) -> str needs { std.sys.Clock, shunt.Source, std.sys.Fs } {
     let can = shunt.Source.abilities(source) catch { why => return "abilities: $why" }
     let lines: Vec<str> = []
     let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), listing: can.listing }
@@ -70,7 +73,7 @@ pub fn broken_rules(source: str, address: str, bad_address: str, put: (Situation
                     }
                     let how = "$now${if later { " later" } else { "" }}, $op, ${if fetch == .Whole { "whole" } else { "in pieces" }}, ${data_name(which)}${if forbidden_is_missing { ", forbidden is missing" } else { "" }}"
                     if got != want { lines.push("$how: $got, not $want") }
-                    if now is .Refused | .Busy(_) | .NoConnection | .CutShort && after != "old bytes" { lines.push("$how, and then all is fine again: $after") }
+                    if now is .Refused | .Busy(_) | .NoConnection | .BreaksOff | .CutShort && after != "old bytes" { lines.push("$how, and then all is fine again: $after") }
                 }
             }
         }
@@ -88,7 +91,7 @@ priv fn expected(can: shunt.Abilities, whole: bool, locked: bool, forbidden_is_m
     let out: Vec<(str, Situation, bool, str)> = []
     let hidden = if forbidden_is_missing { "not found" } else { "Forbidden" }
     let gone = if forbidden_is_missing { "Changed" } else { "Forbidden" }
-    let passing: Vec<(Situation, str)> = [(.Refused, "Refused"), (.NoConnection, "Unreachable")]
+    let passing: Vec<(Situation, str)> = [(.Refused, "Refused"), (.NoConnection, "Unreachable"), (.BreaksOff, "Unreachable")]
     for status in [408u16, 425, 429, 500, 502, 503, 504] { passing.push((.Busy(status), "Busy $status")) }
     for (now, want) in passing {
         out.push(("read", now, true, want.clone()))
@@ -116,7 +119,7 @@ priv fn expected(can: shunt.Abilities, whole: bool, locked: bool, forbidden_is_m
 
 /// What the operation gives in this situation, in an empty local folder, and what reading gives when
 /// the server is fine again.
-priv fn tried(folder: shunt.Folder, op: str, now: Situation, later: bool, put: (Situation, bool) -> bool) -> (str, str) needs { shunt.Source, std.sys.Fs } {
+priv fn tried(folder: shunt.Folder, op: str, now: Situation, later: bool, put: (Situation, bool) -> bool) -> (str, str) needs { std.sys.Clock, shunt.Source, std.sys.Fs } {
     provide { std.sys.MemFs } {
         let _ = put(.Fine, false)
         if folder.data is .Locked(lockfile) {

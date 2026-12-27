@@ -2,7 +2,7 @@ namespace shunt.s3
 
 /// Lists what is directly in a folder of the bucket at this web address. `start` is what all names in
 /// the folder begin with, such as `csv/`.
-priv fn s3_list(bucket: str, start: str, enough: Option<u64>) -> Vec<shunt.Source.Entry> needs { http.Client } fails { shunt.Source.Error } {
+priv fn s3_list(bucket: str, start: str, enough: Option<u64>, redirects: bool) -> Vec<shunt.Source.Entry> needs { http.Client } fails { shunt.Source.Error } {
     let query = "$bucket/?list-type=2&delimiter=%2F&encoding-type=url&prefix="
     std.url.encode_component(mut query, start)
     if enough is .Some(n) { query.push("&max-keys=$n") }
@@ -11,7 +11,7 @@ priv fn s3_list(bucket: str, start: str, enough: Option<u64>) -> Vec<shunt.Sourc
     let there = start.is_empty()
     let more = ""
     while true {
-        let page = listing_page(ask_for_listing("$query$more")?)?
+        let page = listing_page(ask_for_listing("$query$more", redirects)?)?
         for name in page.names {
             let .Ok(rest) = try std.text.strip_prefix(name, start) else { fail .BadReply("`$name` is not in the folder that was asked for") }
             there = true
@@ -30,8 +30,8 @@ priv fn s3_list(bucket: str, start: str, enough: Option<u64>) -> Vec<shunt.Sourc
     entries
 }
 
-priv fn ask_for_listing(url: str) -> str needs { http.Client } fails { shunt.Source.Error } {
-    let reply = shunt.https.send(http.ClientRequest.get(url))?
+priv fn ask_for_listing(url: str, redirects: bool) -> str needs { http.Client } fails { shunt.Source.Error } {
+    let reply = shunt.https.send(http.ClientRequest.get(url), redirects)?
     s3_refusal(reply)?
     // Any other refusal of the request itself comes from a server that is not a bucket.
     if reply.status >= 400 && reply.status < 500 { fail .BadReply("status ${reply.status}, not a bucket listing") }

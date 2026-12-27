@@ -89,17 +89,18 @@ test "a refusal stops a walk, and is not recorded" {
 test "recorded files hold no login, and a locked run needs none" {
     let recording = shunt.Folder { keep: .Folder("/kept"), data: .Recording("/data.lock"), listing: true, ..data() }
     let locked = shunt.Folder { data: .Locked("/data.lock"), ..recording.clone() }
-    let nothing = Config { login: .Some(.File(std.Redacted.new(""))) }
-    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
-        for (used, access, online) in [(recording, Config { login: .Some(login(key_file())) }, true), (locked, nothing, false)] {
+    let nothing = Login.File(std.Redacted.new(""))
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+        for (used, access, online) in [(recording, login(key_file()), true), (locked, nothing, false)] {
             if online {
                 serve(details(5, "7"), whole("hello", "7"), "7")
+                http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN }, new_token("t1")))
                 http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: page_url("", "") }, page(",\"items\":[{\"name\":\"f\"}]")))
             } else {
                 http.ClientStubCtrl.clear_routes()
                 http.ClientStubCtrl.clear_requests()
             }
-            provide { shunt.Folders([used.clone()]), Source("gcs", access), shunt.Remote } {
+            provide { ScriptedLogin(500, "", ""), shunt.Folders([used.clone()]), SignedIn(access), shunt.Remote } {
                 assert std.sys.Fs.list("/data")? == [std.sys.DirEntry { name: "f", kind: .File }]
                 assert std.sys.Fs.read_text("/data/f")? == "hello"
             }
