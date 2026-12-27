@@ -94,7 +94,7 @@ priv fn read(folder: shunt.Folder, access: Access, name: str) -> (str, str) need
             std.Malformed { .. } => "not text",
         }
         (got, Shared.with_mutex(log) { mut l => "${l.last}" })
-    }
+    } catch { shunt.BadFolder { why, .. } => (why, "") }
 }
 
 priv fn data() -> shunt.Folder {
@@ -195,8 +195,11 @@ test "only two answers of Google are about the file" {
             }
         }
         for why in failures(Access {}, reply(403, [], "")) { assert why == .Refused("status 403, no reason given") }
-        for status in [302u16, 429, 500, 503] {
-            for why in failures(Access {}, reply(status, [], GONE)) { assert why is .BadReply(_) }
+        for why in failures(Access {}, reply(302, [], GONE)) { assert why is .BadReply(_) }
+        for status in [429u16, 500, 503] {
+            for next in said(status, GONE) {
+                for why in failures(Access {}, next) { assert why == .Busy("status $status, $GONE") }
+            }
         }
         for why in failures(Access {}, .Err { kind: .Transport { detail: "cut" } }) { assert why is .Unreachable(_) }
     }

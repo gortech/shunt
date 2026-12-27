@@ -196,7 +196,7 @@ priv fn offline(folder: Folder) -> str needs { std.sys.Fs } {
             (.Err(a), .Err(b)) if a.kind is .NotFound && b.kind is .NotFound => "not found",
             _ => "${last(log)}",
         }
-    }
+    } catch { BadFolder { why, .. } => why }
 }
 
 /// Just after the first download, the file changes and another thread reads it.
@@ -208,6 +208,7 @@ priv layer Source.Behind(folders: Folders, log: Shared<Mutex<Log>>, state: Share
         let _ = read_file(folders, log, state, "read", "/data/f") catch { _ => fail .BadReply("the other thread failed") }
         fetched
     }
+    ..
 }
 
 test "a thread that finishes its first read second does not return another version" {
@@ -366,5 +367,92 @@ test "folders that keep their files apart have separate notes" {
         change(server, "f", "two", "v2")
         assert std.sys.Fs.read_text("/other/f")? == "two"
         assert std.sys.Fs.read_text("/data/f")? == "one"
+    }
+}
+
+/// The file changes in `how` after shunt asked about it, and its bytes then fail with `why`.
+priv layer Source.Between(server: Shared<Mutex<Server>>, how: str, why: Failure): Source needs { Source } {
+    fn fetch(_file: Place, _known: Described, _range: Option<Range>) -> Fetched fails { Failure } {
+        match how {
+            "gone" => Shared.with_mutex(server) { mut s => { let _ = s.files.remove("f") } },
+            "other version" => change(server, "f", "older", "v2"),
+            "other size" => change(server, "f", "newer!", ""),
+            "lost" => break_with(server, .Some(.Unreachable("lost"))),
+            _ => (),
+        }
+        fail why.clone()
+    }
+    ..
+}
+
+priv fn read_twice(folder: Folder, server: Shared<Mutex<Server>>, how: str, failure: Failure) -> [str; 2] needs { std.sys.Fs } {
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([folder.clone()]) catch { BadFolder { why, .. } => return [why, ""] }
+    provide { Source.End, Source.Scripted(server), Source.Between(server, how, failure), Remote(folders, log) } {
+        let got = ["", ""]
+        for i in 0..2 {
+            got[i] = match kind_of(try std.sys.Fs.read("/data/f")) {
+                .Some(.NotFound) => "not found",
+                .Some(kind) => if last(log) is .Some(Cause { why: .Source(told), .. }) { "$kind: $told" } else { "$kind" },
+                .None => "read",
+            }
+        }
+        got
+    } catch { BadFolder { why, .. } => [why, ""] }
+}
+
+test "a file that goes away after shunt asked about it has changed" {
+    for fetch in [Fetch.Whole, .Pieces] {
+        for which in [Data.Newest, .Kept, .Recording("/data.lock"), .Locked("/data.lock")] {
+            for (why, forbidden_is_missing, want) in [
+                (Failure.Missing, false, "Changed"),
+                (.Missing, true, "Changed"),
+                (.Forbidden, true, "Changed"),
+                (.Forbidden, false, "Permission denied: Failure.Forbidden"),
+            ] {
+                for version in ["v1", ""] {
+                    // Without a version, only whole files can be read.
+                    if version.is_empty() && fetch is .Pieces { continue }
+                    let server = serving("f", "older")
+                    defer Shared.release_mutex<Server>(move server)
+                    change(server, "f", "older", version)
+                    let folder = Folder { fetch, data: which.clone(), forbidden_is_missing, ..data() }
+                    provide { std.sys.MemFs } {
+                        if which is .Locked(_) { assert read_once(Folder { data: .Recording("/data.lock"), ..folder.clone() }, server) == .Ok("older") }
+                        let noted = which is .Locked(_) || (which is .Recording(_) && fetch is .Pieces)
+                        let got = read_twice(folder, server, "gone", why)
+                        assert got[0].contains(want)
+                        // Only a file without a note, or without a version, is asked about again.
+                        assert got[1].contains(if !noted { "not found" } else if version.is_empty() { "Changed" } else { want })
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "after a bad reply, shunt asks once whether the file has changed" {
+    for (how, old_versions, want, questions) in [
+        ("nothing", Often.Never, "BadReply", 2u64),
+        ("gone", .Never, "Changed", 2),
+        ("other version", .Never, "Changed", 2),
+        ("other size", .Never, "Changed", 2),
+        ("lost", .Never, "BadReply", 2),
+        // The version that was asked for may still be there, so a newer one explains nothing.
+        ("other version", .Depends, "BadReply", 1),
+    ] {
+        let server = serving("f", "older")
+        defer Shared.release_mutex<Server>(move server)
+        Shared.with_mutex(server) { mut s => s.abilities = .Ok(Abilities { listing: false, versions: .Depends, old_versions, checksums: false }) }
+        if how == "other size" { change(server, "f", "older", "") }
+        let log = Log.new()
+        defer Shared.release_mutex<Log>(move log)
+        let folders = Folders.new([data()])?
+        provide { std.sys.MemFs, Source.End, Source.Scripted(server), Source.Between(server, how, .BadReply("odd")), Remote(folders, log) } {
+            assert kind_of(try std.sys.Fs.read("/data/f")) is .Some(.Other { .. })
+            assert last(log) is .Some(Cause { why: .Source(told), .. }) && "$told".contains(want)
+            assert requests(server) == questions
+        }
     }
 }

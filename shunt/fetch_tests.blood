@@ -47,7 +47,7 @@ test "fetched files are opened and read without downloading them again" {
                 let folders = Folders.new([Folder { data: which.clone(), fetch, keep: keep.clone(), ..data() }])?
                 // One by one, because tests with simulated tasks may use little memory.
                 provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
-                    for name in ["large", "small", "empty"] { assert Fetcher.fetch_one("/data/$name") is .None }
+                    for name in ["large", "small", "empty"] { assert Control.fetch_one("/data/$name") is .None }
                     let asked = requests(server)
                     let fetched = fetches(server).len()
                     assert std.sys.Fs.read_text("/data/large")? == large
@@ -55,7 +55,7 @@ test "fetched files are opened and read without downloading them again" {
                     assert std.sys.Fs.read_text("/data/empty")? == ""
                     assert fetches(server).len() == fetched
                     assert requests(server) == asked + if which is .Newest { 3 } else { 0 }
-                    for name in ["large", "small", "empty"] { assert Fetcher.fetch_one("/data/$name") is .None }
+                    for name in ["large", "small", "empty"] { assert Control.fetch_one("/data/$name") is .None }
                     assert fetches(server).len() == fetched
                 }
             }
@@ -111,7 +111,7 @@ test "a large file in pieces is fetched 4 MiB at a time" {
     defer Shared.release_mutex<Log>(move log)
     let folders = Folders.new([in_pieces()])?
     provide { std.sys.MemFs, Source.End, Source.Scripted(server), Remote(folders, log) } {
-        assert Fetcher.fetch_one("/data/f") is .None
+        assert Control.fetch_one("/data/f") is .None
         assert fetches(server) == ["f 0+4194304", "f 4194304+4194304", "f 8388608+2097152"]
     }
 }

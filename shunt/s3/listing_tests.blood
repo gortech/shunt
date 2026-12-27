@@ -69,8 +69,8 @@ test "a listing that breaks off gives no names" {
         let whole = "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>c</Key></Contents></ListBucketResult>"
         assert listed([plain(200, whole)], place("s3://b", ""), .None).0 == "c"
         for (last, why) in [
-            (plain(503, ""), "BadReply"),
-            (plain(429, ""), "BadReply"),
+            (plain(503, ""), "Busy"),
+            (plain(429, ""), "Busy"),
             (plain(301, ""), "Refused"),
             (plain(403, "<Error><Code>AccessDenied</Code></Error>"), "Forbidden"),
             (http.StubReply.Err { kind: .Transport { detail: "gone" } }, "Unreachable"),
@@ -102,7 +102,7 @@ test "only a bucket can say that it has no such folder" {
             plain(200, "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>in/a+b</Key></Contents></ListBucketResult>"),
             plain(404, "<Error><Code>NoSuchKey</Code></Error>"), plain(405, ""), plain(412, ""),
         ] {
-            assert listed([reply.clone()], folder, .None).0.contains("CannotList")
+            assert listed([reply.clone()], folder, .None).0.contains("BadReply")
         }
     }
 }

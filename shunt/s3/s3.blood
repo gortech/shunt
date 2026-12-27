@@ -24,6 +24,11 @@ pub layer S3(name: str, service: Service): shunt.Source needs { shunt.Source, ht
         let (bucket, key) = s3_place(service, folder)?
         provide { Signed(service) } { s3_list(bucket, if key.is_empty() { "" } else { "$key/" }, enough)? }
     }
+
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+        if source != name { return shunt.Source.abilities(source)? }
+        shunt.Abilities { listing: true, versions: .Depends, old_versions: .Never, checksums: false }
+    }
 }
 
 /// The web address of the bucket, and the name in the whole bucket.
@@ -42,15 +47,17 @@ priv fn s3_place(service: Service, place: shunt.Place) -> (str, str) fails { shu
 }
 
 priv fn s3_describe(url: str) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
-    let request = http.ClientRequest.get(url)
+    let question = http.ClientRequest.get(url)
     // A refused HEAD gives no reason. The first byte costs the same, and its reply gives one.
-    request.headers.set("Range", "bytes=0-0") catch { _ => fail .BadReply("cannot send Range") }
-    request.max_response_bytes = 65_536
-    let reply = shunt.https.send(move request)?
+    question.headers.set("Range", "bytes=0-0") catch { _ => fail .BadReply("cannot send Range") }
+    question.max_response_bytes = 65_536
+    let reply = shunt.https.send(question.clone())?
     s3_refusal(reply)?
     // An empty file has no first byte.
     if reply.status == 416 || reply.status == 200 {
         let whole = shunt.https.send(http.ClientRequest.head(url))?
+        // Either the file or the whole bucket went away in between, and only the first question tells.
+        if whole.status == 404 { whole = shunt.https.send(question)? }
         s3_refusal(whole)?
         return shunt.https.described(whole)?
     }
@@ -61,13 +68,15 @@ priv fn s3_describe(url: str) -> shunt.Described needs { http.Client } fails { s
     shunt.Described { size, version: shunt.https.version(reply) }
 }
 
-/// Fails when an S3 service refuses a request. Only `NoSuchKey` and `AccessDenied` are about the file.
+/// Fails when an S3 service is busy or refuses a request. Only `NoSuchKey` and `AccessDenied` are about the file.
 /// "No such bucket" can mean a wrong region, and a 404 without a reason another server.
 priv fn s3_refusal(reply: http.ClientResponse) fails { shunt.Failure } {
-    let refused = (reply.status >= 300 && reply.status <= 401) || reply.status == 403 || reply.status == 404
-    if !refused { return }
+    // The body is the file itself.
+    if reply.status < 300 { return }
     let text = std.text.from_utf8_lossy(reply.body)
     let reason = between(text, "Code").get(0) ?? "no reason given"
+    if http.is_retryable_status(reply.status) || reason == "RequestTimeout" || reason == "SlowDown" { fail .Busy("status ${reply.status}, $reason") }
+    if !(reply.status <= 401 || reply.status == 403 || reply.status == 404) { return }
     if reason == "NoSuchKey" { return }
     if reason == "AccessDenied" { fail .Forbidden }
     let bucket_region = reply.headers.get("x-amz-bucket-region") ?? between(text, "Region").get(0) ?? return fail .Refused(reason)

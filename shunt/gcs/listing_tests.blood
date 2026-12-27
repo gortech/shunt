@@ -55,7 +55,7 @@ test "a listing that is not whole, or not Google's, fails" {
         ] {
             answer(next.clone())
             let got = try shunt.Source.list(place("gs://b", "csv"), .None)
-            assert got is .Err(.BadReply(_)) || got is .Err(.CannotList(_))
+            assert got is .Err(.BadReply(_))
         }
     }
 }

@@ -44,16 +44,42 @@ pub struct Entry {
     pub is_folder: bool
 }
 
+@derive(Copy, Eq, Show)
+pub enum Often {
+    Always
+    /// The server or its settings decide.
+    Depends
+    Never
+}
+
+/// What a source can do.
+@derive(Copy, Eq, Show)
+pub struct Abilities {
+    /// It can list folders.
+    pub listing: bool
+    /// It gives a version for a file.
+    pub versions: Often
+    /// It can still give the bytes of a version after the file was replaced.
+    pub old_versions: Often
+    /// It compares whole files with a checksum that the service publishes.
+    pub checksums: bool
+}
+
 /// Why a source could not answer.
 @derive(Eq, Show)
 pub enum Failure {
     /// The source says the file does not exist. Never use it for anything else.
     Missing
+    /// The key is good, but may not read this file or list this folder.
     Forbidden
     /// The file no longer has the version that was asked for. shunt also reports this when the file
     /// is not what it noted earlier, or not what the lockfile says.
     Changed
+    /// There was no answer.
     Unreachable(str)
+    /// The server has too much to do, or a problem of its own that should pass. It says nothing about
+    /// the file.
+    Busy(str)
     /// The reply was incomplete, or not what was asked for.
     BadReply(str)
     /// The source cannot use this address.
@@ -61,8 +87,7 @@ pub enum Failure {
     /// The source cannot list this folder, or a local folder could not hold what is in it.
     CannotList(str)
     /// The source refuses access as such, for this reason: the key or token is wrong, expired or
-    /// missing, for example. This says nothing about the file, so use [[Forbidden]] only when the key
-    /// is good and may not read this one.
+    /// missing, for example. This says nothing about the file.
     Refused(str)
     /// No installed source has the name the folder gives.
     NoSource
@@ -81,8 +106,11 @@ pub shareable service Source {
 
     /// Everything directly in a folder, in any order, or `Missing` when there is no such folder.
     /// With `enough`, that many entries will do: shunt then only wants to know whether the folder
-    /// is there. A source that leaves this out does not pass it to the `Source` below it either.
-    fn list(_folder: Place, _enough: Option<u64>) -> Vec<Entry> fails { Failure } { fail .CannotList("the source has no listings") }
+    /// is there. A source without listings answers `CannotList`.
+    fn list(folder: Place, enough: Option<u64>) -> Vec<Entry> fails { Failure };
+
+    /// What the source with this name can do. It asks no server and needs no key.
+    fn abilities(source: str) -> Abilities fails { Failure };
 }
 
 /// The end of every chain of sources: it has no files.
@@ -92,4 +120,6 @@ pub layer Source.End: Source {
     fn fetch(_file: Place, _known: Described, _range: Option<Range>) -> Fetched fails { Failure } { fail .NoSource }
 
     fn list(_folder: Place, _enough: Option<u64>) -> Vec<Entry> fails { Failure } { fail .NoSource }
+
+    fn abilities(_source: str) -> Abilities fails { Failure } { fail .NoSource }
 }

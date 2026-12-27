@@ -9,6 +9,7 @@ layer Other(text: str): shunt.Source needs { shunt.Source } {
         if file.source != "other" { return shunt.Source.fetch(file, known, range)? }
         shunt.Fetched { bytes: std.bytes.of_str(text), version: .None }
     }
+    ..
 }
 
 test "two packages, two sources that accept the same address, one file layer" {

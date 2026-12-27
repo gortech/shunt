@@ -71,8 +71,8 @@ priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
     let known = opened.known.clone()
     let bytes: Vec<u8> = if known.size == 0 { [] } else {
         try {
-            if noted { fetch_noted(folder, opened.file, known, .None)? } else { fetch_checked(opened.file, known, .None, known.size)? }
-        } catch { failure => fail source_failed(log, op, opened.path, folder, failure) }
+            if noted { fetch_noted(opened.file, known, .None)? } else { fetch_checked(opened.file, known, .None, known.size)? }
+        } catch { failure => fail source_failed(log, op, opened.path, folder, gone(folder, failure)) }
     }
     fix_bytes(mut opened, sha256_of(bytes))
     if known.size > 0 { keep(state, keep_dir(folder, opened), .Whole, piece_key(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
@@ -130,8 +130,8 @@ priv fn copy_next(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<S
             stop = next
         }
         let range: Option<Range> = if folder.fetch is .Pieces { .Some(Range { from: start, len: stop - start }) } else { .None }
-        let bytes = fetch_for(folder, opened, range, stop - start) catch {
-            failure => fail source_failed(log, op, opened.path, folder, failure)
+        let bytes = fetch_for(opened, range, stop - start) catch {
+            failure => fail source_failed(log, op, opened.path, folder, gone(folder, failure))
         }
         to = std.num.min(end, stop)
         into.push_bytes(bytes.view_of()[pos - start..to - start])
@@ -157,29 +157,28 @@ priv fn copy_piece(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
     }
 }
 
-priv fn fetch_for(folder: Folder, opened: Opened, range: Option<Range>, want: u64) -> Vec<u8> needs { Source } fails { Failure } {
-    if folder.data is .Newest { return fetch_checked(opened.file, opened.known, range, want)? }
-    if opened.sha256 is .Some(_) { return fetch_noted(folder, opened.file, opened.known, opened.sha256)? }
-    fetch_checked(opened.file, opened.known, range, want) catch { failure => fail gone(folder, failure) }
+priv fn fetch_for(opened: Opened, range: Option<Range>, want: u64) -> Vec<u8> needs { Source } fails { Failure } {
+    if opened.sha256 is .Some(_) { return fetch_noted(opened.file, opened.known, opened.sha256)? }
+    fetch_checked(opened.file, opened.known, range, want)?
 }
 
 /// Fetches a whole file that has a note. When the noted version is gone, the current one will do
 /// if the fingerprint shows that its bytes are the same.
-priv fn fetch_noted(folder: Folder, file: Place, known: Described, sha256: Option<str>) -> Vec<u8> needs { Source } fails { Failure } {
-    if known.version is .None { return fetch_current(folder, file, known, sha256)? }
+priv fn fetch_noted(file: Place, known: Described, sha256: Option<str>) -> Vec<u8> needs { Source } fails { Failure } {
+    if known.version is .None { return fetch_current(file, known, sha256)? }
     let bytes = fetch_checked(file, known, .None, known.size) catch {
         failure => {
-            if failure is .Changed && sha256 is .Some(_) { return fetch_current(folder, file, known, sha256)? }
-            fail gone(folder, failure)
+            if failure is .Changed && sha256 is .Some(_) { return fetch_current(file, known, sha256)? }
+            fail failure
         }
     }
     expected(move bytes, sha256)?
 }
 
-priv fn fetch_current(folder: Folder, file: Place, known: Described, sha256: Option<str>) -> Vec<u8> needs { Source } fails { Failure } {
-    let now = Source.describe(file) catch { failure => fail gone(folder, failure) }
+priv fn fetch_current(file: Place, known: Described, sha256: Option<str>) -> Vec<u8> needs { Source } fails { Failure } {
+    let now = Source.describe(file)?
     if now.size != known.size { fail .Changed }
-    let bytes = fetch_checked(file, now, .None, now.size) catch { failure => fail gone(folder, failure) }
+    let bytes = fetch_checked(file, now, .None, now.size)?
     expected(move bytes, sha256)?
 }
 
@@ -221,10 +220,22 @@ priv fn lockfile_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Fol
 
 /// Sources come from anyone, so their answers are compared with what was asked for.
 priv fn fetch_checked(file: Place, known: Described, range: Option<Range>, want: u64) -> Vec<u8> needs { Source } fails { Failure } {
-    let Fetched { bytes, version } = Source.fetch(file, known, range)?
+    let Fetched { bytes, version } = Source.fetch(file, known, range) catch { failure => fail if replaced(file, known, failure) { Failure.Changed } else { failure } }
     if known.version is .Some(_) && version != known.version { fail .Changed }
     if bytes.len() != want { fail .BadReply("${bytes.len()} bytes instead of $want") }
     bytes
+}
+
+/// A server that ignores the version it is asked for gives bytes that look damaged when the file was
+/// replaced. So the source is asked about the file once more. Where old versions can be fetched, the
+/// version is in the request, and a newer one explains nothing.
+priv fn replaced(file: Place, known: Described, failure: Failure) -> bool needs { Source } {
+    if !(failure is .BadReply(_)) { return false }
+    if !((try Source.abilities(file.source)) is .Ok(can) && can.old_versions is .Never) { return false }
+    match try Source.describe(file) {
+        .Ok(now) => now != known,
+        .Err(why) => why is .Missing,
+    }
 }
 
 priv fn register(state: Shared<Mutex<State>>, move opened: Opened) -> i32 {

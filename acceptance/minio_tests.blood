@@ -14,8 +14,8 @@ priv fn reader() -> shunt.s3.Keys needs { std.sys.Env } {
 priv fn ask_private(folder: shunt.Folder, service: shunt.s3.Service) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [], folders: [] } }
-    provide { shunt.Source.End, shunt.s3.S3("private", service), shunt.Remote(folders, log) } { answers_in("/data", true) }
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return not_started(why) }
+    provide { shunt.Source.End, shunt.s3.S3("private", service), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.BadFolder { why, .. } => not_started(why) }
 }
 
 @tag("minio")
@@ -65,7 +65,7 @@ priv fn read_private(path: str, keys: Option<shunt.s3.Keys>) -> str needs { std.
     ]) catch { shunt.BadFolder { why, .. } => return why }
     provide { shunt.Source.End, shunt.s3.S3("private", shunt.s3.Service { address: setting("SERVICE"), keys: keys.clone() }), shunt.Remote(folders, log) } {
         std.sys.Fs.read_text(path) catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
-    }
+    } catch { shunt.BadFolder { why, .. } => why }
 }
 
 @tag("minio")

@@ -40,6 +40,11 @@ pub layer Hf(name: str, access: Access): shunt.Source needs { shunt.Source, http
             hf_list(token, held, place, enough) catch { why => fail cleaned(why) }
         }
     }
+
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+        if source != name { return shunt.Source.abilities(source)? }
+        shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }
+    }
 }
 
 priv fn token_of(access: Access) -> str fails { shunt.Failure } {
@@ -65,6 +70,7 @@ priv layer WithToken(token: str): http.Client needs { http.Client } {
 priv fn cleaned(why: shunt.Failure) -> shunt.Failure {
     match why {
         .Unreachable(text) => .Unreachable(without_url_queries(text)),
+        .Busy(text) => .Busy(without_url_queries(text)),
         .BadReply(text) => .BadReply(without_url_queries(text)),
         .BadAddress(text) => .BadAddress(without_url_queries(text)),
         .CannotList(text) => .CannotList(without_url_queries(text)),
@@ -266,16 +272,19 @@ priv fn has_hash(bytes: [u8], hash: str) -> bool {
     std.enc.hex_str(sum.finish()) == hash
 }
 
-/// Fails when a request is refused. Only the error codes in `gone` are about the file, and they mean
-/// `meaning`. All others are about the token, the repository, the branch or the number of requests,
-/// and must not look like a missing or forbidden file.
+/// Fails when the site is busy or refuses a request. Only the error codes in `gone` are about the
+/// file, and they mean `meaning`. All others are about the token, the repository or the branch, and
+/// must not look like a missing or forbidden file.
 priv fn hf_refusal(reply: http.ClientResponse, token: str, gone: [str], meaning: shunt.Failure) fails { shunt.Failure } {
-    if reply.status < 400 || reply.status >= 500 || reply.status == 416 { return }
+    let busy = http.is_retryable_status(reply.status)
+    if !busy && (reply.status < 400 || reply.status >= 500 || reply.status == 416) { return }
     let code = reply.headers.get("X-Error-Code") ?? ""
     if reply.status == 404 && (gone.any { one => one == code }) { fail meaning.clone() }
     let message = std.text.trim(reply.headers.get("X-Error-Message") ?? "").split("\n")[0].clone()
     if !token.is_empty() { message = std.text.replace(message, token, "...") }
     message = message[..std.text.floor_char_boundary(message, 300)].clone()
     let told = if code.is_empty() || message.is_empty() { "$code$message" } else { "$code: $message" }
-    fail .Refused("status ${reply.status}, ${if told.is_empty() { "no reason given" } else { told }}")
+    let why = "status ${reply.status}, ${if told.is_empty() { "no reason given" } else { told }}"
+    if busy { fail .Busy(why) }
+    fail .Refused(why)
 }

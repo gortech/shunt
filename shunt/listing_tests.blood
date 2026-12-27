@@ -209,26 +209,6 @@ test "a walk only skips a folder that is forbidden or gone" {
     }
 }
 
-/// A source written before there were listings.
-priv layer Source.Old: Source needs { Source } {
-    fn describe(file: Place) -> Described fails { Failure } { Source.describe(file)? }
-    fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } { Source.fetch(file, known, range)? }
-}
-
-test "a source without listings still gives its files" {
-    let server = holding(["a"])
-    defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    let folders = Folders.new([with_listing()])?
-    provide { std.sys.MemFs, Source.End, Source.Scripted(server), Source.Old, Remote(folders, log) } {
-        assert std.sys.Fs.read_text("/data/a")? == "a"
-        assert kind_of(try std.sys.Fs.list("/data")) is .Some(.Other { .. })
-        assert last(log) is .Some(Cause { why: .Source(.CannotList(_)), .. })
-        assert kind_of(try std.sys.Fs.exists("/data/no")) is .Some(.Other { .. })
-    }
-}
-
 /// One answer of a program that uses `folder`, or the error and its cause.
 priv fn asked_in(folder: Folder, server: Shared<Mutex<Server>>, op: str, path: str) -> str needs { std.sys.Fs } {
     let log = Log.new()
@@ -236,7 +216,7 @@ priv fn asked_in(folder: Folder, server: Shared<Mutex<Server>>, op: str, path: s
     let folders = Folders.new([folder.clone()]) catch { BadFolder { why, .. } => return why }
     provide { Source.End, Source.Scripted(server), Remote(folders, log) } {
         match try asked(op, path) { .Ok(answer) => answer, .Err(e) => "${e.kind}: ${why(log)}" }
-    }
+    } catch { BadFolder { why, .. } => why }
 }
 
 priv fn asked(op: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -496,6 +476,7 @@ priv layer Source.Lost: Source {
     fn describe(_file: Place) -> Described fails { Failure } { fail .Unreachable("lost") }
     fn fetch(_file: Place, _known: Described, _range: Option<Range>) -> Fetched fails { Failure } { fail .Unreachable("lost") }
     fn list(_folder: Place, _enough: Option<u64>) -> Vec<Entry> fails { Failure } { fail .Missing }
+    fn abilities(_source: str) -> Abilities fails { Failure } { fail .NoSource }
 }
 
 test "a connection lost while asking what a path is does not decide it" {

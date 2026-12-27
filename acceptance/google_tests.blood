@@ -28,8 +28,8 @@ priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse need
 priv fn ask_google(folder: shunt.Folder, access: shunt.gcs.Access) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let log = shunt.Log.new()
     defer Shared.release_mutex<shunt.Log>(move log)
-    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return Answers { contract: [why], queries: [], folders: [] } }
-    provide { shunt.Source.End, shunt.gcs.Gcs("google", access), shunt.Remote(folders, log) } { answers_in("/data", true) }
+    let folders = shunt.Folders.new([folder.clone()]) catch { shunt.BadFolder { why, .. } => return not_started(why) }
+    provide { shunt.Source.End, shunt.gcs.Gcs("google", access), shunt.Remote(folders, log) } { answers_in("/data", true) } catch { shunt.BadFolder { why, .. } => not_started(why) }
 }
 
 @tag("google")
@@ -76,7 +76,7 @@ priv fn read_google(path: str, access: shunt.gcs.Access, data: shunt.Data) -> st
     ]) catch { shunt.BadFolder { why, .. } => return why }
     provide { shunt.Source.End, shunt.gcs.Gcs("google", access), shunt.Remote(folders, log) } {
         std.sys.Fs.read_text(path) catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
-    }
+    } catch { shunt.BadFolder { why, .. } => why }
 }
 
 /// The kind of failure in `got`, or all of it, so that a failed test shows what Google said.

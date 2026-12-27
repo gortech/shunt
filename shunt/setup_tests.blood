@@ -9,6 +9,7 @@ layer Source.Fixed(name: str, text: str): Source needs { Source } {
         if file.source != name { return Source.fetch(file, known, range)? }
         Fetched { bytes: std.bytes.of_str(text), version: .Some("1") }
     }
+    ..
 }
 
 priv fn listed(path: str, source: str) -> Folder {
@@ -40,4 +41,74 @@ test "a folder whose source is not installed fails, and the program can read why
     assert cause.why == Why.Source(.NoSource)
     assert cause.path == "/a/f"
     assert cause.source == "nobody"
+}
+
+priv fn can(change: Abilities) -> Result<Abilities, Failure> { .Ok(change) }
+
+priv fn refused_start(folder: Folder, abilities: Result<Abilities, Failure>) -> Option<BadFolder> needs { std.sys.Fs } fails { BadFolder } {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    Shared.with_mutex(server) { mut s => s.abilities = abilities.clone() }
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([folder.clone()])?
+    provide { Source.End, Source.Scripted(server) } {
+        let why = try { provide { Remote(folders, log) } {} }
+        assert requests(server) == 0
+        if why is .Err(bad) { .Some(bad.clone()) } else { .None }
+    }
+}
+
+test "a folder that asks for more than its source can do stops the start" {
+    let most = Abilities { listing: true, versions: .Always, old_versions: .Always, checksums: true }
+    provide { std.sys.MemFs } {
+        for (folder, abilities, words) in [
+            (Folder { listing: true, ..data() }, can(Abilities { listing: false, ..most }), ["listing: true", "cannot list"]),
+            (Folder { fetch: .Pieces, ..data() }, can(Abilities { versions: .Never, ..most }), ["fetch: .Pieces", "never gives versions"]),
+            (data(), .Err(.Refused("odd")), ["does not say", "odd"]),
+        ] {
+            for (path, told) in [("/data/", "/data"), ("/", "/")] {
+                let .Some(bad) = refused_start(Folder { path: path.clone(), ..folder.clone() }, abilities)? else { fail std.NotFound {} }
+                assert bad.path == told
+                for word in words { assert bad.why.contains(word) }
+            }
+        }
+        for (folder, abilities) in [
+            (Folder { listing: true, fetch: .Pieces, ..data() }, can(Abilities { versions: .Depends, ..most })),
+            (data(), can(Abilities { listing: false, versions: .Never, old_versions: .Never, checksums: false })),
+            (Folder { listing: true, fetch: .Pieces, ..data() }, .Err(.NoSource)),
+        ] {
+            assert refused_start(folder, abilities)? == .None
+        }
+    }
+}
+
+test "a program can ask what can be done in a folder, by any path in it" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    let most = Abilities { listing: true, versions: .Always, old_versions: .Always, checksums: true }
+    Shared.with_mutex(server) { mut s => s.abilities = can(most) }
+    let log = Log.new()
+    defer Shared.release_mutex<Log>(move log)
+    let folders = Folders.new([
+        data(),
+        Folder { path: "/all", listing: true, ..data() },
+        Folder { path: "/parts", fetch: .Pieces, ..data() },
+    ])?
+    provide { std.sys.MemFs, Source.End } {
+        provide { Source.Scripted(server), Remote(folders, log) } {
+            for path in ["/data", "/data/", "/data/.", "/data/a.csv", "/data/a/b/"] {
+                assert Control.abilities(path)? == Abilities { listing: false, ..most }
+            }
+            assert Control.abilities("/all/a")? == most
+            assert Control.abilities("/parts")? == Abilities { listing: false, checksums: false, ..most }
+            for path in ["/datax", "data/a", "/data/../data", "/", ""] {
+                assert (try Control.abilities(path)) == .Err(BadFolder { path: path.clone(), why: "no listed folder has this path" })
+            }
+            assert requests(server) == 0
+        }
+        provide { Remote(folders, log) } {
+            assert (try Control.abilities("/data/a")) is .Err(bad) && bad.path == "/data" && bad.why.contains("no source named")
+        }
+    }
 }

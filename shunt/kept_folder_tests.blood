@@ -13,7 +13,7 @@ priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, 
             .Ok(bytes) => .Ok(std.text.from_utf8(bytes) catch { _ => return .Err("not text") }),
             .Err(e) => .Err(if e.kind is .NotFound { "not found" } else { "${last(log)}" }),
         }
-    }
+    } catch { BadFolder { why, .. } => .Err(why) }
 }
 
 /// With `changed`, the source no longer has the bytes that an earlier run may have kept. Pieces of a
@@ -200,6 +200,7 @@ priv layer Source.Meanwhile(folder: Folder, server: Shared<Mutex<Server>>): Sour
         if read_once(folder, server) != .Ok("same") { fail .BadReply("the second program failed") }
         Source.fetch(file, known, range)?
     }
+    ..
 }
 
 test "two programs that save the same file at the same time both succeed" {

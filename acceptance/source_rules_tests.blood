@@ -1,0 +1,249 @@
+namespace acceptance
+
+priv layer NoNetwork = { std.sys.Clock.Fixed, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty }
+
+test "each source says what it can do, without a request or a good key" {
+    let no_key = std.Redacted.new("")
+    provide { NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide {
+            shunt.Source.End
+            shunt.https.Https("web")
+            shunt.https.HttpsWithToken("private", no_key.clone())
+            shunt.s3.S3("s3", shunt.s3.Service {})
+            shunt.gcs.Gcs("gcs", shunt.gcs.Access { login: .Some(.Token(no_key.clone())) })
+            shunt.hf.Hf("hf", shunt.hf.Access { token: .Some(no_key.clone()) })
+        } {
+            for name in ["web", "private"] {
+                assert shunt.Source.abilities(name)? == shunt.Abilities { listing: false, versions: .Depends, old_versions: .Never, checksums: false }
+            }
+            assert shunt.Source.abilities("s3")? == shunt.Abilities { listing: true, versions: .Depends, old_versions: .Never, checksums: false }
+            for name in ["gcs", "hf"] {
+                assert shunt.Source.abilities(name)? == shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }
+            }
+            assert (try shunt.Source.abilities("other")) == .Err(.NoSource)
+            assert http.ClientStubCtrl.request_count() == 0
+        }
+    }
+}
+
+/// The text that takes the place of [[OLD]].
+const NEW: str = "newer text"
+
+priv struct Server {
+    kind: str
+    now: Situation = .Fine
+    /// The situation after one more question.
+    next: Option<Situation> = .None
+}
+
+priv layer Scripted(server: Shared<Mutex<Server>>): http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let reply = Shared.with_mutex(server) { mut s =>
+            let reply = reply_of(s.kind, s.now, req)
+            if s.next is .Some(next) {
+                s.now = next
+                s.next = .None
+            }
+            reply
+        }
+        http.ClientStubCtrl.set_default_reply(.Some(move reply))
+        http.Client.open(req)?
+    }
+    ..
+}
+
+priv fn reply_of(kind: str, now: Situation, req: http.ClientRequest) -> http.StubReply {
+    if now is .NoConnection { return .Err { kind: .Transport { detail: "cut" } } }
+    if now is .Busy(status) { return said(status, [], "") }
+    match kind {
+        "web" => web_reply(now, req),
+        "s3" => s3_reply(now, req),
+        "gcs" => gcs_reply(now, req),
+        _ => hf_reply(now, req),
+    }
+}
+
+priv fn said(status: u16, pairs: Vec<(str, str)>, body: str) -> http.StubReply {
+    let headers = http.ClientHeaders.new()
+    for (name, value) in pairs { headers.set(name, value) catch { _ => assert false } }
+    .Ok { status, headers, body: std.bytes.of_str(body) }
+}
+
+priv fn text_in(now: Situation) -> str {
+    match now {
+        .Replaced | .SameSize | .OldVersionKept => NEW,
+        .Longer => "newer".repeat(14_000),
+        .Shorter => "new",
+        _ => OLD,
+    }
+}
+
+priv fn damaged(now: Situation, text: str) -> str {
+    match now {
+        .CutShort => text[..text.len() - 1].clone(),
+        .WrongByte => "${text[..text.len() - 1]}!",
+        _ => text.clone(),
+    }
+}
+
+priv fn file_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
+    let text = text_in(now)
+    let etag = "\"${if text == OLD { "1" } else { "2" }}\""
+    if now is .Replaced && req.headers.get("If-Match") is .Some(asked) && asked != etag { return said(412, [], "") }
+    if http.method_name(req.method) == "HEAD" { return said(200, [("ETag", etag), ("Content-Length", "${text.len()}")], "") }
+    bytes_reply(now, req, [("ETag", etag)], text)
+}
+
+priv fn bytes_reply(now: Situation, req: http.ClientRequest, pairs: Vec<(str, str)>, text: str) -> http.StubReply {
+    let range = req.headers.get("Range") ?? return said(200, pairs, damaged(now, text))
+    let (from, last) = ends(range)
+    let end = std.num.min(last + 1, text.len())
+    let headers = pairs.clone()
+    headers.push(("Content-Range", "bytes $from-${end - 1}/${text.len()}"))
+    // S3 is asked about a file by its first byte.
+    said(206, headers, if end == 1 { text[..1].clone() } else { damaged(now, text[from..end].clone()) })
+}
+
+priv fn web_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
+    match now {
+        .NoFile => said(404, [], ""),
+        .NotAllowed | .GoneAndHidden => said(403, [], ""),
+        .Refused => said(401, [], ""),
+        _ => file_reply(now, req),
+    }
+}
+
+priv fn s3_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
+    let of_folder = req.url.contains("?list-type=2")
+    let in_f = req.url.contains("prefix=f")
+    let refusal: (u16, str) = match now {
+        .Refused => (403, "InvalidAccessKeyId"),
+        .NoFile if !of_folder => (404, "NoSuchKey"),
+        .GoneAndHidden if !of_folder => (403, "AccessDenied"),
+        .NotAllowed if !in_f => (403, "AccessDenied"),
+        _ => (0, ""),
+    }
+    if refusal.0 != 0 { return said(refusal.0, [], "<Error><Code>${refusal.1}</Code></Error>") }
+    if !of_folder { return file_reply(now, req) }
+    if now is .WebPage { return said(200, [], "<html>hello</html>") }
+    let names = if in_f { "" } else { "<Contents><Key>f</Key></Contents><CommonPrefixes><Prefix>${if now is .OddName { "f" } else { "sub" }}/</Prefix></CommonPrefixes>" }
+    said(200, [], "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated>$names</ListBucketResult>")
+}
+
+priv fn version_of_f(now: Situation, old_one: bool) -> Option<str> {
+    if !old_one { return .Some(text_in(now)) }
+    if now is .NoFile | .Replaced { .None } else { .Some(OLD) }
+}
+
+priv fn gcs_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
+    let url: view str = req.url
+    let of_folder = url.contains("/o?")
+    let in_f = url.contains("prefix=f")
+    let refusal: (u16, str) = match now {
+        .Refused => (401, "Invalid Credentials"),
+        .NotAllowed | .GoneAndHidden if !in_f => (403, "x does not have storage.objects.get access to the object."),
+        .NoFile if !of_folder => (404, "No such object: b/f"),
+        _ => (0, ""),
+    }
+    if refusal.0 != 0 { return said(refusal.0, [], "{\"error\":{\"message\":\"${refusal.1}\"}}") }
+    if of_folder {
+        if now is .WebPage { return said(200, [], "<html>hello</html>") }
+        let names = if in_f { "" } else { ",\"items\":[{\"name\":\"f\"}],\"prefixes\":[\"${if now is .OddName { "f" } else { "sub" }}/\"]" }
+        return said(200, [], "{\"kind\":\"storage#objects\"$names}")
+    }
+    if !url.contains("alt=media") {
+        let text = text_in(now)
+        return said(200, [], "{\"size\":\"${text.len()}\",\"generation\":\"${if text == OLD { "1" } else { "2" }}\"}")
+    }
+    let old_one = url.contains("generation=1")
+    let .Some(text) = version_of_f(now, old_one) else { return said(404, [], "No such object: b/f") }
+    let sum: Vec<u8> = []
+    sum.push_u32_be(std.hash.crc32c(std.bytes.of_str(if old_one { OLD } else { text })))
+    bytes_reply(now, req, [("x-goog-generation", if old_one { "1" } else { "2" }), ("x-goog-hash", "crc32c=${std.enc.base64_str(sum, .Standard)}")], text)
+}
+
+priv fn hf_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
+    let url: view str = req.url
+    if now is .Refused { return said(401, [], "") }
+    let (old_commit, new_commit) = ("1".repeat(40), "2".repeat(40))
+    if url.contains("/tree/") {
+        if url.contains("/main/f") { return said(404, [("X-Error-Code", "EntryNotFound")], "") }
+        if now is .WebPage { return said(200, [], "<html>hello</html>") }
+        return said(200, [], "[{\"type\":\"file\",\"path\":\"f\",\"size\":1,\"oid\":\"$old_commit\"},{\"type\":\"directory\",\"path\":\"${if now is .OddName { "f" } else { "sub" }}\"}]")
+    }
+    if url.contains("/paths-info/") {
+        if now is .NoFile { return said(200, [], "[]") }
+        let text = text_in(now)
+        let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))
+        return said(200, [], "[{\"type\":\"file\",\"path\":\"f\",\"lfs\":{\"oid\":\"$hash\",\"size\":${text.len()}},\"lastCommit\":{\"id\":\"${if text == OLD { old_commit } else { new_commit }}\"}}]")
+    }
+    let .Some(text) = version_of_f(now, url.contains(old_commit)) else { return said(404, [("X-Error-Code", "EntryNotFound")], "") }
+    bytes_reply(now, req, [], text)
+}
+
+/// Google and Hugging Face have the version in the address, so they cannot ignore it. Hugging Face
+/// refuses whole repositories, and never single files.
+priv fn can_be(kind: str, now: Situation) -> bool {
+    match now {
+        .NotAllowed | .GoneAndHidden => kind != "hf",
+        .OldVersionKept => kind is "gcs" | "hf",
+        .SameSize | .Longer | .Shorter => kind is "web" | "s3",
+        .WebPage | .OddName => kind != "web",
+        _ => true,
+    }
+}
+
+priv fn bring(server: Shared<Mutex<Server>>, now: Situation, later: bool) -> bool {
+    Shared.with_mutex(server) { mut s =>
+        if !can_be(s.kind, now) { return false }
+        s.now = if later { Situation.Fine } else { now }
+        s.next = if later { .Some(now) } else { .None }
+        true
+    }
+}
+
+test "a website, with a token or without, follows the rules for every source" {
+    let server = Shared.new_mutex<Server>(Server { kind: "web" })
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { Scripted(server), shunt.Source.End, Lister, shunt.https.Https("web"), shunt.https.HttpsWithToken("private", std.Redacted.new("t")) } {
+            for source in ["web", "private"] {
+                assert broken_rules(source, "https://h.test", "s3://b") { now, later => bring(server, now, later) } == "not produced: listings\nnot produced: Situation.OldVersionKept"
+            }
+        }
+    }
+}
+
+test "S3 follows the rules for every source" {
+    assert NEW.len() == OLD.len()
+    let server = Shared.new_mutex<Server>(Server { kind: "s3" })
+    defer Shared.release_mutex<Server>(move server)
+    let service = shunt.s3.Service { keys: .Some(shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }) }
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { Scripted(server), shunt.Source.End, Lister, shunt.s3.S3("s3", service) } {
+            assert broken_rules("s3", "s3://b", "https://h.test") { now, later => bring(server, now, later) } == "not produced: Situation.OldVersionKept"
+        }
+    }
+}
+
+test "Google follows the rules for every source" {
+    let server = Shared.new_mutex<Server>(Server { kind: "gcs" })
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { Scripted(server), shunt.Source.End, Lister, shunt.gcs.Gcs("gcs", shunt.gcs.Access { login: .Some(.Token(std.Redacted.new("t"))) }) } {
+            assert broken_rules("gcs", "gs://b", "s3://b") { now, later => bring(server, now, later) } == "not produced: Situation.Longer\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
+        }
+    }
+}
+
+test "Hugging Face follows the rules for every source" {
+    let server = Shared.new_mutex<Server>(Server { kind: "hf" })
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { Scripted(server), shunt.Source.End, Lister, shunt.hf.Hf("hf", shunt.hf.Access { token: .Some(std.Redacted.new("t")) }) } {
+            let none = "not produced: Situation.GoneAndHidden\nnot produced: Situation.Longer\nnot produced: Situation.NotAllowed\nnot produced: Situation.NotAllowed in a listing\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
+            assert broken_rules("hf", "hf://datasets/o/n", "s3://b") { now, later => bring(server, now, later) } == none
+        }
+    }
+}
+

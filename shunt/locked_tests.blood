@@ -32,7 +32,7 @@ priv fn answers_in(folder: Folder, server: Shared<Mutex<Server>>) -> str needs {
     let log = Log.new()
     defer Shared.release_mutex<Log>(move log)
     let folders = Folders.new([folder.clone()]) catch { BadFolder { why, .. } => return why }
-    provide { Source.End, Source.Scripted(server), Remote(folders, log) } { answers() }
+    provide { Source.End, Source.Scripted(server), Remote(folders, log) } { answers() } catch { BadFolder { why, .. } => why }
 }
 
 priv fn size_in(folder: Folder, server: Shared<Mutex<Server>>) -> Result<u64, str> needs { std.sys.Fs } {
@@ -44,7 +44,7 @@ priv fn size_in(folder: Folder, server: Shared<Mutex<Server>>) -> Result<u64, st
             .Ok(s) => .Ok(s.len),
             .Err(e) => .Err(if e.kind is .NotFound { "not found" } else { "${last(log)}" }),
         }
-    }
+    } catch { BadFolder { why, .. } => .Err(why) }
 }
 
 priv fn fails_with(got: Result<str, str>, why: str) -> bool {
@@ -60,6 +60,7 @@ test "a locked run without a source answers as the recorded run did" {
             assert before.starts_with("true 100000 ") && before.contains("\nfalse No such file")
             assert before.contains(sha256_of(std.bytes.of_str(pattern(100_000))))
             break_with(server, .Some(.NoSource))
+            Shared.with_mutex(server) { mut s => s.abilities = .Err(.NoSource) }
             let asked = requests(server)
             assert answers_in(locked(fetch), server) == before
             assert requests(server) == asked
@@ -340,6 +341,7 @@ priv layer Source.Outrun(folders: Folders, log: Shared<Mutex<Log>>, state: Share
         known
     }
     fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } { Source.fetch(file, known, range)? }
+    ..
 }
 
 test "a recording never reads another version than it writes down" {

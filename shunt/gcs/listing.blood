@@ -26,7 +26,7 @@ priv fn gcs_list(access: Access, token: str, folder: Place, enough: Option<u64>)
     while true {
         let text = ask(access, token, storage_url(access, folder.bucket, "$question$more"))?
         let page = std.json.decode<Page>(text) catch { _ => fail .BadReply("the reply is not a whole listing") }
-        if page.kind != "storage#objects" { fail .CannotList("the reply is not a listing of a bucket") }
+        if page.kind != "storage#objects" { fail .BadReply("the reply is not a listing of a bucket") }
         let names = page.items.map { item => item.name.clone() }
         names.append_cloned(page.prefixes)
         for name in names {

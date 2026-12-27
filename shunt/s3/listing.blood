@@ -34,7 +34,7 @@ priv fn ask_for_listing(url: str) -> str needs { http.Client } fails { shunt.Fai
     let reply = shunt.https.send(http.ClientRequest.get(url))?
     s3_refusal(reply)?
     // Any other refusal of the request itself comes from a server that is not a bucket.
-    if reply.status >= 400 && reply.status < 500 && reply.status != 429 { fail .CannotList("status ${reply.status}, not a bucket listing") }
+    if reply.status >= 400 && reply.status < 500 { fail .BadReply("status ${reply.status}, not a bucket listing") }
     shunt.https.check(reply, 200)?
     std.text.from_utf8_lossy(reply.body)
 }
@@ -47,7 +47,7 @@ priv struct Page {
 
 /// Reads one reply. The names in it are URL-encoded, so none of them holds XML of its own.
 priv fn listing_page(text: str) -> Page fails { shunt.Failure } {
-    if !text.contains("<ListBucketResult") || between(text, "EncodingType") != ["url"] { fail .CannotList("the reply is not a bucket listing") }
+    if !text.contains("<ListBucketResult") || between(text, "EncodingType") != ["url"] { fail .BadReply("the reply is not a bucket listing") }
     if !text.contains("</ListBucketResult>") { fail .BadReply("the listing is cut short") }
     let goes_on = between(text, "IsTruncated")
     if goes_on != ["true"] && goes_on != ["false"] { fail .BadReply("the listing does not say whether it is complete") }
