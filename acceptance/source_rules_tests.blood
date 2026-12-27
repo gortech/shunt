@@ -291,7 +291,6 @@ const OTHER: str = "https://elsewhere.test"
 
 priv fn all_sources() -> Vec<(str, str)> { [("web", "https://h.test"), ("s3", "s3://b"), ("gcs", "gs://b"), ("hf", "hf://datasets/o/n")] }
 
-/// Every server redirects every request to [[OTHER]], which has the file or answers with `status`.
 priv layer Redirecting(kind: str, status: u16): http.Client needs { http.Client, http.ClientStubCtrl } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
         http.ClientStubCtrl.set_default_reply(.Some(if !req.url.starts_with(OTHER) {
@@ -302,7 +301,6 @@ priv layer Redirecting(kind: str, status: u16): http.Client needs { http.Client,
     ..
 }
 
-/// What the program gets from each source, and what the other server gets that it must not have.
 priv fn redirected(redirects: bool, status: u16, op: str) -> Vec<(str, str, Vec<str>)> needs { NoNetwork, http.Client, http.ClientStubCtrl, std.sys.Fs } {
     let secrets = ["t0ken", "keyid", "s3cret", "s3ssion", "Signature"]
     let keys = shunt.s3.Keys { id: "keyid", secret: std.Redacted.new("s3cret"), session_token: .Some(std.Redacted.new("s3ssion")) }

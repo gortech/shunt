@@ -33,7 +33,7 @@ priv fn sent_form() -> str needs { http.ClientStubCtrl } {
 /// sign-in service.
 priv layer ScriptedLogin(status: u16, flavor: str, body: str): LoginConnection needs { http.Client } {
     fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
-        if request.method is .Post { return ask_once(request)? }
+        if request.method is .Post { return ask_without_redirects(request)? }
         assert request.url == "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"
         assert request.headers.get("Metadata-Flavor") == .Some("Google")
         let headers = http.ClientHeaders.new()
@@ -44,7 +44,6 @@ priv layer ScriptedLogin(status: u16, flavor: str, body: str): LoginConnection n
 
 priv fn with_login(login: Login) -> Config { Config { login: .Some(login.clone()) } }
 
-/// [[Source]] with a scripted sign-in.
 priv layer SignedIn(login: Login): shunt.Source needs { shunt.Source, http.Client, std.sys.Clock, LoginConnection } {
     let held: std.sync.Mutex<Held> = nobody_signed_in()
     defer forget(move held)
@@ -133,33 +132,28 @@ test "a login that is refused is not sent again for 10 seconds" {
     }
 }
 
-/// Google's sign-in service cannot be reached, and it takes a moment to notice.
-priv layer LostLogin(asked: Shared<Mutex<u64>>): LoginConnection needs { std.sys.Clock } {
-    fn ask(_request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
+priv layer LostLookup(asked: Shared<Mutex<u64>>): http.HostLookup needs { std.sys.Clock } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
         Shared.with_mutex(asked) { mut n => n += 1 }
         std.sys.Clock.sleep(std.time.millis(200))
-        fail .Unreachable("gone")
+        fail http.FetchError.NoAddress { host: host.clone() }
     }
 }
 
 test "files that wait for the same sign-in share its failure" {
     let asked = Shared.new_mutex<u64>(0)
     defer Shared.release_mutex<u64>(move asked)
-    provide { std.sys.Clock.Live, std.tasks.PoolTasks, LostLogin(asked) } {
-        let held = nobody_signed_in()
-        defer forget(move held)
-        let user = login(user_file())
-        let failed = std.tasks.for_n_bounded(8, 8) { _ => (try token(user, held)).is_err() }
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig {}), LostLookup(asked), shunt.Folders([]), Source("gcs", with_login(login(user_file()))) } {
+        let failed = std.tasks.for_n_bounded(8, 8) { _ => (try shunt.Source.describe(place("gs://b", "f"))).is_err() }
         assert !failed.contains(false)
         // How many wait together depends on the computer.
         assert Shared.with_mutex(asked) { mut n => n } < 8
     }
 }
 
-/// The sign-in service is busy the first time.
 priv layer BusyOnce: LoginConnection needs { http.Client, http.ClientStubCtrl } {
     fn ask(request: http.ClientRequest) -> http.ClientResponse fails { shunt.Source.Error } {
-        let got = ask_once(request)?
+        let got = ask_without_redirects(request)?
         serve(details(5, "7"), whole("hello", "7"), "7")
         http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: SIGN_IN }, new_token("t1")))
         got

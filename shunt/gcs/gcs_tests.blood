@@ -242,7 +242,7 @@ test "each source sends only its own token, and no other server gets it" {
 test "a redirect is followed without the token when the source allows it" {
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
         for redirects in [false, true] {
-            let config = Config { login: .Some(.Token(std.Redacted.new("mine"))), redirects }
+            let config = Config { redirects, ..with_token("mine") }
             for (next, good) in [(details(5, "7"), true), (said(404, GONE)[0].clone(), false), (said(503, "try https://elsewhere.test/f?sig=s3cret")[1].clone(), false)] {
                 http.ClientStubCtrl.clear_routes()
                 http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "https://elsewhere.test/f" }, next.clone()))

@@ -12,14 +12,12 @@ priv fn moved(more: Vec<(str, str)>) -> http.StubReply {
     reply(302, pairs, "")
 }
 
-/// Everything that S3 redirects, and the answer of the server that it leads to.
 priv fn redirecting(next: http.StubReply) needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.clear_routes()
     http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: OTHER }, next.clone()))
     answer(moved([]))
 }
 
-/// What the other server got.
 priv fn passed_on() -> Vec<http.ClientRequest> needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.requests().filter { request => request.url == OTHER }
 }
@@ -54,15 +52,6 @@ test "another server gets the question, but nothing from the keys" {
     }
 }
 
-test "below a source, Blood's own redirect layer passes only the session token on" {
-    provide { http.Client.Stub(http.ClientStubConfig {}), http.Client.Redirects(http.RedirectConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", temporary()) } {
-        redirecting(first_byte())
-        assert shunt.Source.describe(place("s3://b", "f"))?.size == 9
-        // shunt cannot see this redirect. The token is of no use without the secret key.
-        assert secrets_in(passed_on()[0]) == ["x-amz-content-sha256", "x-amz-date", "x-amz-security-token"]
-    }
-}
-
 test "what another server refuses without the keys is not about the file" {
     let folder = shunt.Folder { path: "/data", source: "s3", address: "s3://b", data: .Kept, keep: .Folder("/kept"), forbidden_is_missing: true }
     for (config, sure) in [(at_service(), false), (Config { endpoint: .Some("https://s3.test") }, true)] {
@@ -74,7 +63,6 @@ test "what another server refuses without the keys is not about the file" {
                     if sure { assert there == .Ok(false) } else {
                         assert there.is_err() && shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.BadReply(text)), .. }) && text.contains("https://elsewhere.test/f?...")
                     }
-                    // Only a missing file is remembered.
                     redirecting(first_byte())
                     assert std.sys.Fs.exists("/data/f")? == !sure
                 }

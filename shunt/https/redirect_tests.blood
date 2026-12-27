@@ -3,7 +3,6 @@ namespace shunt.https
 const OWN: str = "https://h.test/data/f"
 const OTHER: str = "https://elsewhere.test/f?sig=s3cret"
 
-/// The site redirects to `location`. What answers there depends on the kind of question.
 priv fn site(location: str, head: http.StubReply, get: http.StubReply) -> http.ClientStubConfig fails { http.InvalidHeader } {
     http.ClientStubConfig {
         routes: [
@@ -56,14 +55,12 @@ test "a server that answers only GET after a redirect is asked for the first byt
     provide { http.Client.Stub(site(OTHER, refusal, refusal)?), shunt.Folders([]), Source("https", Config { redirects: true }) } {
         assert (try shunt.Source.describe(place("f"))) == .Err(.Forbidden)
     }
-    // Without redirects, a refusal is the answer.
     provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(refusal) }), shunt.Folders([]), Source("https", Config {}) } {
         assert (try shunt.Source.describe(place("f"))) == .Err(.Forbidden)
         assert http.ClientStubCtrl.request_count() == 1
     }
 }
 
-/// Answers a question for the first byte of an empty file.
 priv layer Empty: http.Client needs { http.Client } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
         let (status, headers, body) = http.OpenedResponse.into_parts(http.Client.open(req)?)
@@ -92,7 +89,6 @@ test "what another server says without the token is not about the file" {
                         assert !told.contains("s3cret") && !told.contains("secret")
                         if config.token is .Some(_) { assert told.contains("elsewhere.test") && told.contains("does not get the key or token") }
                     }
-                    // Only what is really missing is remembered.
                     http.ClientStubCtrl.clear_requests()
                     let _ = try std.sys.Fs.exists("/data/f")
                     assert (http.ClientStubCtrl.request_count() == 0) == hidden

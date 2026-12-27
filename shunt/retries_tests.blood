@@ -1,13 +1,17 @@
 namespace shunt
 
-/// A source that fails `times` times before each answer.
+priv enum Meanwhile {
+    Nothing
+    Replaced(str)
+    Removed
+}
+
 pub struct Trouble {
     times: u64 = 0
     why: Source.Error = .Busy("busy")
     failed: u64 = 0
     asked: u64 = 0
-    /// The file gets these bytes while the source is in trouble. Without any, it is removed.
-    becomes: Option<Option<str>> = .None
+    meanwhile: Meanwhile = .Nothing
 }
 
 priv layer Source.Troubled(trouble: Shared<Mutex<Trouble>>, server: Shared<Mutex<Server>>): Source needs { Source } {
@@ -27,11 +31,11 @@ priv layer Source.Troubled(trouble: Shared<Mutex<Trouble>>, server: Shared<Mutex
 }
 
 priv fn hold_up(trouble: Shared<Mutex<Trouble>>, server: Shared<Mutex<Server>>) fails { Source.Error } {
-    let becomes = Shared.with_mutex(trouble) { mut t => t.becomes.clone() }
-    match becomes {
-        .Some(.Some(text)) => change(server, "f", text, "v2"),
-        .Some(.None) => Shared.with_mutex(server) { mut s => { let _ = s.files.remove("f") } },
-        .None => (),
+    let meanwhile = Shared.with_mutex(trouble) { mut t => t.meanwhile.clone() }
+    match meanwhile {
+        .Nothing => (),
+        .Replaced(text) => change(server, "f", text, "v2"),
+        .Removed => remove(server, "f"),
     }
     Shared.with_mutex(trouble) { mut t =>
         t.asked += 1
@@ -44,14 +48,11 @@ priv fn hold_up(trouble: Shared<Mutex<Trouble>>, server: Shared<Mutex<Server>>) 
     }
 }
 
-/// Writes down the waits, in milliseconds.
 priv layer Waits(waits: Shared<Mutex<Vec<i64>>>): std.sys.Clock needs { std.sys.Clock } {
     fn sleep(d: std.time.Duration) { Shared.with_mutex(waits) { mut w => w.push(d.ns / 1_000_000) } }
     ..
 }
 
-/// How often the source was asked and how long shunt waited, when a program asks once about a file
-/// that is there.
 priv fn asked_and_waited(folder: Folder, move plan: Trouble) -> (u64, Vec<i64>) needs { std.sys.Fs, std.sys.Clock } fails { Folder.Error } {
     let server = serving("f", "abcdef")
     defer Shared.release_mutex<Server>(move server)
@@ -147,9 +148,9 @@ test "a number of tries that makes no sense stops the start" {
 }
 
 test "a file that is replaced or removed between two tries is not mixed up" {
-    for (fetch, becomes, want) in [
-        (Folder.Fetch.Pieces, Option<str>.Some("ABCDEF"), "Changed"), (.Pieces, .None, "Changed"),
-        (.Whole, .Some("ABCDEF"), "Changed"), (.Whole, .None, "Changed"),
+    for (fetch, meanwhile, want) in [
+        (Folder.Fetch.Pieces, Meanwhile.Replaced("ABCDEF"), "Changed"), (.Pieces, .Removed, "Changed"),
+        (.Whole, .Replaced("ABCDEF"), "Changed"), (.Whole, .Removed, "Changed"),
     ] {
         let server = serving("f", "abcdef")
         defer Shared.release_mutex<Server>(move server)
@@ -162,7 +163,7 @@ test "a file that is replaced or removed between two tries is not mixed up" {
         let folders = checked_folders([Folder { fetch, ..data() }])?
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Source.Troubled(trouble, server) } {
             let .File(found) = look(folders, log, state, "read", "/data/f")? else { assert false; return }
-            Shared.with_mutex(trouble) { mut t => t = Trouble { times: 1, becomes: .Some(becomes.clone()) } }
+            Shared.with_mutex(trouble) { mut t => t = Trouble { times: 1, meanwhile: meanwhile.clone() } }
             let opened = begin(folders, log, state, "read", "/data/f", move found)?
             let into = std.bytes.Bytes.new()
             assert kind_of(try read_range(folders, log, state, "read", opened, 0, 6, 0, mut into)) is .Some(.Other { .. })
@@ -174,14 +175,13 @@ test "a file that is replaced or removed between two tries is not mixed up" {
 test "a file that is missing at the second try is missing" {
     let server = serving("f", "abcdef")
     defer Shared.release_mutex<Server>(move server)
-    let trouble = Shared.new_mutex<Trouble>(Trouble { times: 1, becomes: .Some(.None) })
+    let trouble = Shared.new_mutex<Trouble>(Trouble { times: 1, meanwhile: .Removed })
     defer Shared.release_mutex<Trouble>(move trouble)
     provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([data()]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
         assert !std.sys.Fs.exists("/data/f")?
     }
 }
 
-/// Asking and waiting both take until the program cancels its tasks, if it does so at `when`.
 priv layer Source.Slow(done: Shared<Mutex<Vec<str>>>, when: str): Source, std.sys.Clock needs { Source, std.sys.Clock } {
     fn describe(_file: Source.Place) -> Source.Described fails { Source.Error } {
         take_part(done, "asked", when)
