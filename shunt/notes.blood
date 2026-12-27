@@ -179,10 +179,8 @@ priv fn is_sha256(text: str) -> bool {
     text.len() == 64 && std.enc.is_lower_hex(text)
 }
 
-/// Notes are entries of the local folder too. A file's own entries never have this name, because
-/// their keys start with a number.
-priv fn note_entry(file: Source.Place) -> str {
-    "note ${place_key(file)}"
+priv fn note_entry(file: Source.Place) -> Entry {
+    Entry { file_name: "${short_hash(place_key(file))}.note", key: "note ${place_key(file)}" }
 }
 
 priv fn store_note(dir: str, file: Source.Place, note: Note) -> Note needs { std.sys.Fs } fails { std.sys.IoError } {

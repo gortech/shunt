@@ -204,7 +204,7 @@ test "bytes with another hash are not used, and not kept" {
             serve(about(5, hash, OLD), reply(200, [], "hellO"), OLD)
             let (got, told) = read(shunt.Folder { keep: .Folder("/kept"), ..data() }, Config {}, "f")
             assert got == "Input/output error" && told.contains("do not have the hash")
-            assert !std.sys.Fs.exists("/kept")? || std.sys.Fs.list("/kept")?.is_empty()
+            assert std.sys.Fs.list("/kept")?.all { entry => entry.name == "in_use.lock" }
         }
     }
 }

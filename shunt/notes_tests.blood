@@ -200,10 +200,10 @@ test "a thread that finishes its first read second does not return another versi
     }
 }
 
-/// Another program reads the file just before the first lock, after the file changed if `newer`.
+/// Another program reads the file just before the first note is saved, after the file changed if `newer`.
 priv layer Beaten(folder: Folder, server: Shared<Mutex<Server>>, newer: bool, done: Shared<Mutex<bool>>): std.sys.Fs needs { std.sys.Clock, std.sys.Fs } {
     fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
-        let before = Shared.with_mutex(done) { mut d => std.mem.replace(mut d, true) }
+        let before = !(how is .Exclusive) || Shared.with_mutex(done) { mut d => std.mem.replace(mut d, true) }
         if !before {
             if newer { change(server, "f", "newer", "v2") }
             let _ = read_once(folder, server)

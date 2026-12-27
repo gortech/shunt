@@ -131,7 +131,7 @@ test "bytes are asked for at one version, and compared with their checksum" {
                 serve(details(5, "7"), wrong.clone(), "7")
                 let (got, told) = read(shunt.Folder { keep: .Folder("/kept"), ..data() }, Config {}, "f")
                 assert got == "Input/output error" && told.contains(why)
-                assert !std.sys.Fs.exists("/kept")? || std.sys.Fs.list("/kept")?.is_empty()
+                assert std.sys.Fs.list("/kept")?.all { entry => entry.name == "in_use.lock" }
             }
         }
         provide { std.sys.MemFs } {
