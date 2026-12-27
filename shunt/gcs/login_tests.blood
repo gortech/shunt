@@ -49,21 +49,9 @@ priv layer SignedIn(login: Login): shunt.Source needs { shunt.Source, http.Clien
     let held: std.sync.Mutex<Held> = nobody_signed_in()
     defer forget(move held)
 
-    fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
-        let token = token(login, held)?
-        provide { shunt.https.WithToken(SITE, token) } { gcs_describe(with_login(login), token, gcs_place(file)?)? }
-    }
-
-    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
-        let token = token(login, held)?
-        provide { shunt.https.WithToken(SITE, token) } { gcs_fetch(with_login(login), token, gcs_place(file)?, known, range)? }
-    }
-
-    fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
-        let token = token(login, held)?
-        provide { shunt.https.WithToken(SITE, token) } { gcs_list(with_login(login), token, gcs_place(folder)?, enough)? }
-    }
-
+    fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } { describe_for(with_login(login), held, file)? }
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } { fetch_for(with_login(login), held, file, known, range)? }
+    fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } { list_for(with_login(login), held, folder, enough)? }
     fn abilities(_source: str) -> shunt.Abilities fails { shunt.Source.Error } {
         shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }
     }
@@ -181,7 +169,7 @@ priv layer BusyOnce: LoginConnection needs { http.Client, http.ClientStubCtrl } 
 test "a file is read although the sign-in service is busy for a moment" {
     for (tries, want) in [(2u32, "hello"), (1, "Input/output error")] {
         provide { std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(503, [], "")) }), BusyOnce, shunt.Folders([shunt.Folder { retries: shunt.Folder.Retries { tries }, ..data() }]), SignedIn(login(user_file())), shunt.Remote } {
-            let got = std.sys.Fs.read_text("/data/f") catch { std.sys.IoError { kind, .. } => kind.message().clone(), std.Malformed { .. } => "" }
+            let got = std.sys.Fs.read_text("/data/f") catch { std.sys.IoError { kind, .. } => kind.message().clone(), std.Malformed { .. } => "not text" }
             assert got == want
             assert (shunt.Control.why("/data/f") is .None) == (want == "hello")
         }

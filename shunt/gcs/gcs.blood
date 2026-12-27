@@ -8,23 +8,17 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
 
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
-        let place = gcs_place(file)?
-        let token = token_for(config, held)?
-        provide { shunt.https.WithToken(SITE, token) } { gcs_describe(config, token, place)? }
+        provide { LiveLogin } { describe_for(config, held, file)? }
     }
 
     fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
-        let place = gcs_place(file)?
-        let token = token_for(config, held)?
-        provide { shunt.https.WithToken(SITE, token) } { gcs_fetch(config, token, place, known, range)? }
+        provide { LiveLogin } { fetch_for(config, held, file, known, range)? }
     }
 
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
-        let place = gcs_place(folder)?
-        let token = token_for(config, held)?
-        provide { shunt.https.WithToken(SITE, token) } { gcs_list(config, token, place, enough)? }
+        provide { LiveLogin } { list_for(config, held, folder, enough)? }
     }
 
     fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
@@ -33,11 +27,29 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
     }
 }
 
+priv fn describe_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Source.Place) -> shunt.Source.Described needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+    let place = gcs_place(file)?
+    let token = token_for(config, held)?
+    provide { shunt.https.WithToken(SITE, token) } { gcs_describe(config, token, place)? }
+}
+
+priv fn fetch_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+    let place = gcs_place(file)?
+    let token = token_for(config, held)?
+    provide { shunt.https.WithToken(SITE, token) } { gcs_fetch(config, token, place, known, range)? }
+}
+
+priv fn list_for(config: Config, held: std.sync.Mutex<Held>, folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+    let place = gcs_place(folder)?
+    let token = token_for(config, held)?
+    provide { shunt.https.WithToken(SITE, token) } { gcs_list(config, token, place, enough)? }
+}
+
 /// Without a login, the token is empty and is not sent.
-priv fn token_for(config: Config, held: std.sync.Mutex<Held>) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { shunt.Source.Error } {
+priv fn token_for(config: Config, held: std.sync.Mutex<Held>) -> str needs { std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
     if config.bill_to == .Some("") { fail .Refused("the setting `bill_to` is empty") }
     let .Some(login) = config.login else { return "" }
-    let got = provide { LiveLogin } { token(login, held)? }
+    let got = token(login, held)?
     if got.is_empty() { fail .Refused("the access token is empty") }
     got
 }

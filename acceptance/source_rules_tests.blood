@@ -295,7 +295,6 @@ priv fn all_sources() -> Vec<(str, str)> { [("web", "https://h.test"), ("s3", "s
 priv layer Redirecting(kind: str, status: u16): http.Client needs { http.Client, http.ClientStubCtrl } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
         http.ClientStubCtrl.set_default_reply(.Some(if !req.url.starts_with(OTHER) {
-            // After the third slash.
             said(307, [("Location", "$OTHER/${std.text.join(req.url.split("/")[3..].to_vec(), "/")}")], "")
         } else if status == 200 { reply_of(kind, .Fine, req) } else { said(status, [], "") }))
         http.Client.open(req)?

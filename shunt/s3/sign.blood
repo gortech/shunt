@@ -43,8 +43,7 @@ priv layer Signed(config: Config): http.Client needs { http.Client, std.sys.Cloc
         if config.keys is .Some(keys) { sign(keys, config.region_name, mut signed) catch { kind => fail .Request { method: req.method, url: req.url.clone(), kind } } }
         let (status, headers, body) = http.OpenedResponse.into_parts(http.Client.open(signed)?)
         // The server there would refuse the request without the keys. The program has to correct the region.
-        let region_name = headers.get("x-amz-bucket-region") ?? config.region_name.clone()
-        if http.is_redirect(status) && region_name != config.region_name { headers.remove("Location") }
+        if http.is_redirect(status) && headers.get("x-amz-bucket-region") is .Some(actual) && actual != config.region_name { headers.remove("Location") }
         http.OpenedResponse.new(status, move headers, move body)
     }
     ..

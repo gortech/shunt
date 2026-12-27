@@ -219,8 +219,8 @@ priv fn lockfile_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Fol
 }
 
 /// Asks a source, and asks again when it is busy or cannot be reached.
-/// shortcut: a listing that fails starts again at its first part; go on from the last part when folders are so large that they never get through.
 priv fn ask_again<T>(folder: Folder, question: () -> Result<T, Source.Error>) -> T needs { std.sys.Clock } fails { Source.Error } {
+    // shortcut: a listing starts again at its first part, go on from the last one when large folders never get through
     let wait = folder.retries.first_wait_ms.to_i64()
     let tries_left = folder.retries.tries
     loop {

@@ -26,17 +26,16 @@ pub enum Login {
 /// Google's libraries renew a token this long before its end. A Google machine gives out the same
 /// token until 5 minutes before its end.
 const RENEW_BEFORE: i64 = 225
-/// Files that wait for a sign-in that fails do not all repeat it.
-const REMEMBER_FAILURE: i64 = 10
+/// Files that wait for a sign-in that fails do not all repeat it. In nanoseconds.
+const REMEMBER_FAILURE: u64 = 10_000_000_000
 
-/// The token that all files of a source share. Times are seconds since 1970.
+/// The token that all files of a source share. It ends at a time in seconds since 1970.
 priv struct Held {
     token: str = ""
     ends: i64 = 0
     failure: Option<shunt.Source.Error> = .None
-    failed: i64 = 0
-    /// The same moment, on the clock that never jumps.
-    failed_at: u64 = 0
+    /// On the clock that never jumps.
+    failed: u64 = 0
 }
 
 priv fn nobody_signed_in() -> std.sync.Mutex<Held> { std.sync.Mutex.new<Held>(Held {}) }
@@ -54,7 +53,7 @@ priv fn token(login: Login, held: std.sync.Mutex<Held>) -> str needs { std.sys.C
         if now < h.ends - RENEW_BEFORE { return h.token.clone() }
         // A short problem can be over already, so only those who waited for this sign-in share its failure.
         // The old token bridges it as long as it works.
-        let shared = if h.failure is .Some(.Busy(_) | .Unreachable(_)) && now >= h.ends { arrived < h.failed_at } else { now < h.failed + REMEMBER_FAILURE }
+        let shared = if h.failure is .Some(.Busy(_) | .Unreachable(_)) && now >= h.ends { arrived < h.failed } else { std.sys.Clock.now() < h.failed + REMEMBER_FAILURE }
         let recent: Option<shunt.Source.Error> = if shared { h.failure.clone() } else { .None }
         let why = recent ?? match try sign_in(login, now) {
             .Ok(got) => {
@@ -64,8 +63,7 @@ priv fn token(login: Login, held: std.sync.Mutex<Held>) -> str needs { std.sys.C
             .Err(new) => {
                 h.failure = .Some(new.clone())
                 // Signing in can take longer than the failure is remembered.
-                h.failed = seconds()
-                h.failed_at = std.sys.Clock.now()
+                h.failed = std.sys.Clock.now()
                 new.clone()
             },
         }
