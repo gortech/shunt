@@ -276,6 +276,42 @@ test "unchanged code finds the same files in a local folder and in every kind of
 }
 
 @timeout(ms: 60_000)
+test "a file that was replaced has changed, also when the server ignores the version" {
+    provide { Here } {
+        let site = Shared.new_mutex<Site>(Site { fault: .IgnoreVersion })
+        defer Shared.release_mutex<Site>(move site)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server: std.tasks.Task<(), std.tasks.NoError> = fork { serve(listener, site) }
+            defer {
+                stop(port)
+                let _ = std.tasks.Task.join(move server)
+            }
+            for (source, address) in [("web", "http://127.0.0.1:$port/files"), ("s3", "s3://files")] {
+                for fetch in [shunt.Fetch.Whole, .Pieces] {
+                    // The HTTP client stops at 65,536 bytes, or at the old size when that is more.
+                    for (before, after) in [(100_000u64, 200_000u64), (10, 65_537), (100_000, 90_000), (10, 10)] {
+                        let log = shunt.Log.new()
+                        defer Shared.release_mutex<shunt.Log>(move log)
+                        let folders = shunt.Folders.new([shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), fetch }])?
+                        Shared.with_mutex(site) { mut s => {
+                            s.files.insert("/f", numbers(before))
+                            s.replace_by = .Some(numbers(after))
+                        } }
+                        provide { http.ClientFetch(local()), shunt.Source.End, shunt.https.Https("web"), shunt.s3.S3("s3", shunt.s3.Service { address: "http://127.0.0.1:$port" }), shunt.Remote(folders, log) } {
+                            assert (try std.sys.Fs.read("/data/f")).is_err()
+                            assert Shared.with_mutex(log) { mut l => "${l.last}" }.contains("Changed")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@timeout(ms: 60_000)
 test "a query that is asked again sends no requests when local copies come first" {
     provide { Here } {
         let tmp = std.r#test.TempDir.new()?

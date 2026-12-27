@@ -14,6 +14,8 @@ pub struct Site {
     pub files: Map<str, Vec<u8>> = Map.new()
     pub version: u64 = 1
     pub fault: Fault = .None
+    /// Takes the place of the file that the next request is about, right after the answer.
+    pub replace_by: Option<Vec<u8>> = .None
     /// Answer "forbidden" for a file that is not there, as some buckets do.
     pub hides_missing: bool = false
     pub downloads: u64 = 0
@@ -76,6 +78,11 @@ priv fn answer(mut site: Site, head: str) -> Vec<u8> {
         return reply(if site.hides_missing { "403 Forbidden" } else { "404 Not Found" }, [], missing, false)
     }
     let etag = "\"v${site.version}\""
+    if site.replace_by is .Some(bytes) {
+        site.files.insert(path.clone(), bytes.clone())
+        site.version += 1
+        site.replace_by = .None
+    }
     if site.fault != .IgnoreVersion && header(head, "If-Match") is .Some(asked) && asked != etag {
         return reply("412 Precondition Failed", [], [], false)
     }
@@ -95,7 +102,7 @@ priv fn answer(mut site: Site, head: str) -> Vec<u8> {
         if from >= file.len() { return reply("416 Range Not Satisfiable", [], [], false) }
         status = "206 Partial Content"
         headers.push("Content-Range: bytes $from-$last/${file.len()}")
-        body = file[from..last + 1].to_vec()
+        body = file[from..std.num.min(last + 1, file.len())].to_vec()
     }
     headers.push("Content-Length: ${body.len()}")
     reply(status, headers, body, site.fault == .Cut)
