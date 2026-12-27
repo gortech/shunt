@@ -148,10 +148,9 @@ priv fn decoded(text: str) -> str fails { std.Malformed } {
 /// Whether `text` is a whole commit or hash: 40 digits in a repository that uses SHA-1, and 64 in one
 /// that uses SHA-256.
 priv fn is_whole(text: str) -> bool {
-    (text.len() == 40 || text.len() == 64) && std.bytes.of_str(text).all { b => std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') }
+    (text.len() == 40 || text.len() == 64) && std.enc.is_lower_hex(text)
 }
 
-/// The address of a question about the repository, up to the branch.
 priv fn api_url(place: Place, question: str) -> str fails { shunt.Failure } {
     let url = shunt.https.file_url(SITE, "api/${place.kind}/${place.repo}/$question")?
     url.push("/")
@@ -196,7 +195,6 @@ priv fn hf_describe(token: str, held: std.sync.Mutex<Seen>, place: Place) -> shu
     known
 }
 
-/// Asks what has the name `place.path`, now.
 priv fn ask_about(token: str, place: Place) -> Named needs { http.Client, std.sys.Clock } fails { shunt.Failure } {
     let request = http.ClientRequest.post(api_url(place, "paths-info")?).with_json(Question { paths: [place.path.clone()], expand: !is_fixed(place) })
     // The program's own `Retry` never repeats a POST, and this one only asks.
@@ -260,13 +258,11 @@ priv fn has_hash(bytes: [u8], hash: str) -> bool {
         sum.update(bytes)
         return std.enc.hex_str(sum.finish()) == hash
     }
+    if std.enc.hex_32(std.crypto.sha256(bytes)) == hash { return true }
     let sum = std.crypto.Sha256.new()
+    sum.update(start)
     sum.update(bytes)
-    if std.enc.hex_str(sum.finish()) == hash { return true }
-    let git = std.crypto.Sha256.new()
-    git.update(start)
-    git.update(bytes)
-    std.enc.hex_str(git.finish()) == hash
+    std.enc.hex_str(sum.finish()) == hash
 }
 
 /// Fails when a request is refused. Only the error codes in `gone` are about the file, and they mean

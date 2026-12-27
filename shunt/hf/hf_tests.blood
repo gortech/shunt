@@ -43,11 +43,15 @@ priv fn on(url: str, move next: http.StubReply) needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: url.clone() }, move next))
 }
 
-/// Answers the question about `f` in the dataset `o/n`, and requests for its bytes at `commit`.
-priv fn serve(move question: http.StubReply, move bytes: http.StubReply, commit: str) needs { http.ClientStubCtrl } {
+priv fn clean() needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.clear_routes()
     http.ClientStubCtrl.set_default_reply(.None)
     http.ClientStubCtrl.clear_requests()
+}
+
+/// Answers the question about `f` in the dataset `o/n`, and requests for its bytes at `commit`.
+priv fn serve(move question: http.StubReply, move bytes: http.StubReply, commit: str) needs { http.ClientStubCtrl } {
+    clean()
     on("${HUB}api/datasets/o/n/paths-info/main", move question)
     on(bytes_url(commit), move bytes)
 }
@@ -55,9 +59,8 @@ priv fn serve(move question: http.StubReply, move bytes: http.StubReply, commit:
 priv fn bytes_url(commit: str) -> str { "${HUB}datasets/o/n/resolve/$commit/f" }
 
 priv fn answer(move next: http.StubReply) needs { http.ClientStubCtrl } {
-    http.ClientStubCtrl.clear_routes()
+    clean()
     http.ClientStubCtrl.set_default_reply(.Some(move next))
-    http.ClientStubCtrl.clear_requests()
 }
 
 priv fn asked() -> Vec<str> needs { http.ClientStubCtrl } {
@@ -254,7 +257,6 @@ test "a locked run gets the recorded version back while the history has it" {
     }
 }
 
-/// Which token each request carried.
 priv fn tokens() -> Vec<str> needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" }
 }

@@ -35,7 +35,6 @@ priv fn folder_of(place: Place) -> Place {
     Place { path: above, ..place.clone() }
 }
 
-/// What is known about a name at a commit.
 priv fn recall(held: std.sync.Mutex<Seen>, place: Place) -> Option<Named> {
     let (name, folder) = (key_of(place), key_of(folder_of(place)))
     held.with { mut seen =>
@@ -120,16 +119,14 @@ priv fn read_folder(token: str, folder: Place, want: Option<u64>) -> (Vec<Item>,
         hf_refusal(reply, token, ["EntryNotFound"], .Missing)?
         shunt.https.check(reply, 200)?
         let page = std.json.decode<Vec<Item>>(std.text.from_utf8_lossy(reply.body)) catch { _ => fail .BadReply("the reply is not a whole listing") }
-        for item in page {
+        for item in move page {
             let name = std.text.strip_prefix(item.path, start) ?? ""
             if name.is_empty() || name.contains("/") { fail .BadReply("`${item.path}` is not directly in the folder that was asked for") }
             if item.kind != "file" && item.kind != "directory" { fail .BadReply("`${item.path}` is neither a file nor a folder") }
-            items.push(item.clone())
+            items.push(move item)
         }
-        let next = next_page(reply)?
-        let enough = if want is .Some(n) { items.len() >= n } else { false }
-        if enough || next is .None { return (items, next is .None) }
-        let there = next ?? ""
+        let .Some(there) = next_page(reply)? else { return (items, true) }
+        if want is .Some(n) && items.len() >= n { return (items, false) }
         if there == url { fail .BadReply("the listing goes on, but always at the same place") }
         url = there
     }

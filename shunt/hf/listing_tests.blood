@@ -16,12 +16,6 @@ priv fn numbered(from: u64, to: u64) -> Vec<str> {
     out
 }
 
-priv fn clean() needs { http.ClientStubCtrl } {
-    http.ClientStubCtrl.clear_routes()
-    http.ClientStubCtrl.set_default_reply(.None)
-    http.ClientStubCtrl.clear_requests()
-}
-
 priv fn file(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_folder: false } }
 
 priv fn folder(name: str) -> shunt.Entry { shunt.Entry { name: name.clone(), is_folder: true } }
