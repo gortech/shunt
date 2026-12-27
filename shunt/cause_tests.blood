@@ -1,0 +1,89 @@
+namespace shunt
+
+priv fn told() -> Vec<str> needs { Control } {
+    Control.last_causes(5).map { cause => "${cause.op} ${cause.path} ${cause.why}" }
+}
+
+test "a program learns why a file failed, and what failed last" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    Shared.with_mutex(server) { mut s => s.refuses.insert("a.db", .Busy("status 503")) }
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
+        assert told().is_empty()
+        assert std.sys.Fs.read_text("/data/f")? == "abc"
+        assert Control.why("/data/f") is .None
+        assert kind_of(try std.sys.Fs.read("/data/a.db")) is .Some(_)
+        assert !std.sys.Fs.exists("/data/a.db-journal")?
+        assert told() == ["exists /data/a.db-journal Why.Source { 0: Error.Missing }", "read /data/a.db Why.Source { 0: Error.Busy { 0: status 503 } }"]
+        assert Control.why("/data/a.db") is .Some(Cause { why: .Source(.Busy(_)), .. })
+        assert Control.last_causes(1).len() == 1
+        assert Control.last_causes(0).is_empty()
+        Shared.with_mutex(server) { mut s => s.refuses.insert("a.db", .Forbidden) }
+        assert kind_of(try std.sys.Fs.read("/data/a.db")) is .Some(_)
+        assert Control.why("/data/a.db") is .Some(Cause { why: .Source(.Forbidden), .. })
+    }
+}
+
+test "the path in a file error finds its cause, however it is written" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
+        let fd = std.sys.Fs.open("/data//f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let into = std.bytes.Bytes.new()
+        for failed in [
+            try std.sys.Fs.write_all(fd, [1]),
+            try { let _ = std.sys.Fs.read("/data//g")? },
+            try { let _ = std.sys.Fs.read("/data/f/")? },
+            try { let _ = std.sys.Fs.list("/")? },
+            try std.sys.Fs.rename("/data/f", "/elsewhere"),
+            try std.sys.Fs.rename("/elsewhere", "/data/f"),
+        ] {
+            let .Err(e) = failed else { fail std.NotFound {} }
+            assert Control.why(e.path) is .Some(cause) && cause.path == e.path
+        }
+        assert Control.why("/data/g") is .None
+        let closed = std.os.from_raw(3)
+        assert kind_of(try std.sys.Fs.read_at(closed, 0, 1, mut into)) is .Some(_)
+        assert last() == .Some(Cause { op: "read_at", path: "", source: .None, why: .NotOpen })
+        assert Control.why("") is .None
+        assert kind_of(try std.sys.Fs.close(move closed)) is .Some(_)
+    }
+}
+
+test "files that fail at the same time keep their own causes" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    Shared.with_mutex(server) { mut s => for i in 0..40 { s.refuses.insert("$i", .Refused("reason $i")) } }
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
+        let right = std.tasks.for_n_bounded(40, 8) { i =>
+            let _ = try std.sys.Fs.read("/data/$i")
+            Control.why("/data/$i") is .Some(Cause { why: .Source(.Refused(text)), .. }) && text == "reason $i"
+        }
+        assert right.all { it => it }
+    }
+}
+
+test "the oldest causes are forgotten, and never mixed up" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
+        for i in 0..REMEMBERED + 1 { assert !std.sys.Fs.exists("/data/$i")? }
+        assert Control.why("/data/0") is .None
+        for i in [1u64, 2, REMEMBERED - 1, REMEMBERED] { assert Control.why("/data/$i") is .Some(cause) && cause.path == "/data/$i" }
+        let all = Control.last_causes(2 * REMEMBERED)
+        assert all.len() == REMEMBERED
+        for i in 0..REMEMBERED { assert all[i].path == "/data/${REMEMBERED - i}" }
+    }
+}
+
+test "one failed operation gives one cause" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([Folder { listing: true, ..data() }]), Source.Scripted(server), Remote } {
+        assert kind_of(try std.sys.Fs.list("/data/none")) is .Some(.NotFound)
+        assert told() == ["list /data/none Why.Source { 0: Error.Missing }"]
+        assert kind_of(try std.sys.Fs.make_dir_all("/data/none")) is .Some(_)
+        assert told() == ["make_dir_all /data/none Why.ReadOnly", "list /data/none Why.Source { 0: Error.Missing }"]
+    }
+}

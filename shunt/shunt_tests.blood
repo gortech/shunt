@@ -106,8 +106,9 @@ priv fn requests(server: Shared<Mutex<Server>>) -> u64 {
     Shared.with_mutex(server) { mut s => s.asked + s.fetches.len() + s.lists.len() }
 }
 
-priv fn last(log: Shared<Mutex<Log>>) -> Option<Cause> {
-    Shared.with_mutex(log) { mut l => l.last.clone() }
+priv fn last() -> Option<Cause> needs { Control } {
+    for cause in Control.last_causes(1) { return .Some(cause.clone()) }
+    .None
 }
 
 priv fn data() -> Folder {
@@ -128,9 +129,7 @@ priv fn part(fd: std.os.Fd, at: u64, len: u64) -> str needs { std.sys.Fs } fails
 test "every way to read a file gives its bytes" {
     let server = serving("a/f", "hello world")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         let path = std.path.OsPath.from_str("/data/a/f")
         assert std.sys.Fs.read("/data/a/f")? == std.bytes.of_str("hello world")
         assert std.sys.Fs.read_text("/data/a/f")? == "hello world"
@@ -162,9 +161,7 @@ test "every way to read a file gives its bytes" {
 test "reading on from the last position ends with nothing" {
     let server = serving("f", "abcdef")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("/data/f"), .ReadNonBlock, 0)?
         defer std.sys.Fs.close_quiet(move fd)
         let into = std.bytes.Bytes.new()
@@ -179,9 +176,7 @@ test "reading on from the last position ends with nothing" {
 test "an empty file has no bytes" {
     let server = serving("f", "")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         assert std.sys.Fs.read_text("/data/f")? == ""
     }
 }
@@ -189,9 +184,7 @@ test "an empty file has no bytes" {
 test "opening again fetches nothing until the version changes" {
     let server = serving("f", "old")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         let before = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move before)
         assert std.sys.Fs.read_text("/data/f")? == "old"
@@ -208,9 +201,7 @@ test "a file without a version is fetched at every open and stays fixed while op
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
     change(server, "f", "one", "")
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         let first = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move first)
         change(server, "f", "two", "")
@@ -228,9 +219,7 @@ test "a file without a version is fetched at every open and stays fixed while op
 test "a file says its size, and the same identity by path and by descriptor" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         let path = std.path.OsPath.from_str("/data/f")
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -254,11 +243,9 @@ test "a file says its size, and the same identity by path and by descriptor" {
 test "only a missing file is not found" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         assert kind_of(try std.sys.Fs.read("/data/g")) is .Some(.NotFound)
-        assert last(log) == .Some(Cause { op: "read", path: "/data/g", source: "far", why: .Source(.Missing) })
+        assert last() == .Some(Cause { op: "read", path: "/data/g", source: .Some("far"), why: .Source(.Missing) })
         let others: Vec<Source.Error> = [.Forbidden, .Changed, .Unreachable("no route"), .BadReply("odd"), .BadAddress("odd"), .NoSource]
         for failure in others {
             break_with(server, .Some(failure.clone()))
@@ -271,7 +258,7 @@ test "only a missing file is not found" {
                 assert kind is .Some(_)
                 assert !(kind is .Some(.NotFound))
             }
-            assert last(log) == .Some(Cause { op: "exists", path: "/data/f", source: "far", why: .Source(failure.clone()) })
+            assert last() == .Some(Cause { op: "exists", path: "/data/f", source: .Some("far"), why: .Source(failure.clone()) })
         }
     }
 }
@@ -280,9 +267,7 @@ test "a folder can treat forbidden as missing" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
     break_with(server, .Some(.Forbidden))
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, ..data() }]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, ..data() }]), Source.Scripted(server), Remote } {
         assert !std.sys.Fs.exists("/data/f")?
         assert kind_of(try std.sys.Fs.read("/data/f")) is .Some(.NotFound)
     }
@@ -291,9 +276,7 @@ test "a folder can treat forbidden as missing" {
 test "an answer that is short or of another version is never served or kept" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         Shared.with_mutex(server) { mut s => s.missing_bytes = 1 }
         assert kind_of(try std.sys.Fs.read("/data/f")) is .Some(_)
         Shared.with_mutex(server) { mut s => s.missing_bytes = 0 }
@@ -305,20 +288,18 @@ test "an answer that is short or of another version is never served or kept" {
         }
         Shared.with_mutex(server) { mut s => s.fetched_version = .None }
         assert std.sys.Fs.read_text("/data/f")? == "abc"
+        assert last() is .Some(Cause { why: .Source(.Changed), .. })
     }
-    assert last(log) is .Some(Cause { why: .Source(.Changed), .. })
 }
 
 test "nothing reaches the disk below, listed or not" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
     provide { std.sys.MemFs, Folders([data()]) } {
         std.sys.Fs.make_dir_all("/data")?
         std.sys.Fs.write("/data/g", std.bytes.of_str("local"))?
         std.sys.Fs.write("/secret", std.bytes.of_str("local"))?
-        provide { Source.Scripted(server), Remote(log) } {
+        provide { Source.Scripted(server), Remote } {
             assert kind_of(try std.sys.Fs.read("/data/g")) is .Some(.NotFound)
             for path in ["/secret", "/data/../secret", "secret"] {
                 assert kind_of(try std.sys.Fs.read(path)) is .Some(.Denied)
@@ -327,7 +308,7 @@ test "nothing reaches the disk below, listed or not" {
                 assert kind_of(try std.sys.Fs.write(path, [])) is .Some(.Denied)
                 assert kind_of(try std.sys.Fs.resolve(path)) is .Some(.Denied)
             }
-            assert last(log) is .Some(Cause { op: "resolve", path: "secret", source: "", why: .NotListed })
+            assert last() is .Some(Cause { op: "resolve", path: "secret", source: .None, why: .NotListed })
         }
         assert std.sys.Fs.read_text("/secret")? == "local"
     }
@@ -339,9 +320,7 @@ test "every change and every listing is refused" {
     let f = "/data/f"
     let path = std.path.OsPath.from_str(f)
     let time = std.sys.FileTime.Omit
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         for kind in [
             kind_of(try std.sys.Fs.write(f, [1])),
             kind_of(try std.sys.Fs.write_os(path, [1])),
@@ -380,8 +359,8 @@ test "every change and every listing is refused" {
         assert kind_of(try std.sys.Fs.read("/data/f/")) is .Some(.NotDir)
         assert kind_of(try std.sys.Fs.read_link("/data/g")) is .Some(.NotFound)
         assert kind_of(try std.sys.Fs.read_link(f)) is .Some(.Invalid)
+        assert last() is .Some(Cause { op: "read_link", source: .Some("far"), why: .NotSupported, .. })
     }
-    assert last(log) is .Some(Cause { op: "read_link", source: "far", why: .NotSupported, .. })
 }
 
 priv fn open_kind(path: str, how: std.sys.OpenHow) -> Option<std.sys.IoKind> needs { std.sys.Fs } {
@@ -394,9 +373,7 @@ priv fn open_kind(path: str, how: std.sys.OpenHow) -> Option<std.sys.IoKind> nee
 test "locks and flushes succeed, because nothing can write" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.lock(fd, .SharedNonBlocking)?
@@ -415,9 +392,7 @@ test "a descriptor from elsewhere is refused by every operation" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
     let time = std.sys.FileTime.Omit
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         let fd = std.os.from_raw(3)
         let into = std.bytes.Bytes.new()
         match try std.sys.Fs.mmap_ro_fd(fd) {
@@ -444,20 +419,18 @@ test "a descriptor from elsewhere is refused by every operation" {
         ] {
             assert kind is .Some(.Other { code }) && code == std.os.EBADF
         }
+        assert last() is .Some(Cause { op: "close", why: .NotOpen, .. })
     }
-    assert last(log) is .Some(Cause { op: "close", why: .NotOpen, .. })
 }
 
 test "a path that is not valid text is refused" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         let bytes = std.bytes.of_str("/data/")
         bytes.push(0xff)
         assert kind_of(try std.sys.Fs.stat_os(std.path.OsPath.from_bytes(bytes))) is .Some(.Denied)
-        assert last(log) is .Some(Cause { op: "stat_os", why: .NotListed, .. })
+        assert last() is .Some(Cause { op: "stat_os", why: .NotListed, .. })
     }
 }
 
@@ -465,9 +438,7 @@ test "two open files without versions never share bytes" {
     let server = serving("long", "a".repeat(234))
     defer Shared.release_mutex<Server>(move server)
     change(server, "short", "b".repeat(34), "")
-    let log = Log.new()
-    defer Shared.release_mutex<Log>(move log)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote(log) } {
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), Remote } {
         let fd = std.sys.Fs.open("/data/long", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         for _ in 0..20 { assert std.sys.Fs.read_text("/data/short")? == "b".repeat(34) }
@@ -487,7 +458,7 @@ priv layer Source.Overtaken(state: Shared<Mutex<State>>, fd: i32): Source needs 
 test "a failed read does not give another thread's bytes again" {
     let server = serving("f", "abcdef")
     defer Shared.release_mutex<Server>(move server)
-    let log = Log.new()
+    let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
     defer Shared.release_mutex<State>(move state)

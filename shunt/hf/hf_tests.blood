@@ -70,14 +70,12 @@ priv fn with_token(token: str) -> Config { Config { token: .Some(std.Redacted.ne
 priv fn data() -> shunt.Folder { shunt.Folder { path: "/data", source: "hf", address: "hf://datasets/o/n" } }
 
 priv fn read(folder: shunt.Folder, access: Config, name: str) -> (str, str) needs { std.sys.Fs, http.Client, std.sys.Clock } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
-    provide { shunt.Folders([folder.clone()]), Source("hf", access), shunt.Remote(log) } {
+    provide { shunt.Folders([folder.clone()]), Source("hf", access), shunt.Remote } {
         let got = std.sys.Fs.read_text("/data/$name") catch {
             std.sys.IoError { kind, .. } => "$kind",
             std.Malformed { .. } => "not text",
         }
-        (got, Shared.with_mutex(log) { mut l => "${l.last}" })
+        (got, "${shunt.Control.last_causes(1)}")
     } catch { shunt.Folder.Error { why, .. } => (why, "") }
 }
 
@@ -205,9 +203,7 @@ test "a file replaced while it is read in pieces is read to its end, or not at a
     let last = reply(206, [("Content-Range", "bytes 65536-65536/65537")], "y")
     for still_there in [true, false] {
         provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
-            let log = shunt.Log.new()
-            defer Shared.release_mutex<shunt.Log>(move log)
-            provide { shunt.Folders([shunt.Folder { fetch: .Pieces, ..data() }]), Source("hf", Config {}), shunt.Remote(log) } {
+            provide { shunt.Folders([shunt.Folder { fetch: .Pieces, ..data() }]), Source("hf", Config {}), shunt.Remote } {
                 serve(about(65_537, HELLO_SHA, OLD), part.clone(), OLD)
                 let file = std.sys.Fs.open("/data/f", .Read)?
                 defer std.sys.Fs.close_quiet(move file)
@@ -218,7 +214,7 @@ test "a file replaced while it is read in pieces is read to its end, or not at a
                 into.clear()
                 let got = try std.sys.Fs.read_at(file, 65_536, 1, mut into)
                 assert got.is_ok() == still_there
-                if still_there { assert into.view_of() == std.bytes.of_str("y") } else { assert Shared.with_mutex(log) { mut l => "${l.last}" }.contains("Changed") }
+                if still_there { assert into.view_of() == std.bytes.of_str("y") } else { assert "${shunt.Control.last_causes(1)}".contains("Changed") }
                 assert asked() == ["GET ${bytes_url(OLD)}"]
             }
         }
@@ -257,14 +253,12 @@ priv fn tokens() -> Vec<str> needs { http.ClientStubCtrl } {
 }
 
 priv fn only_the_site_gets_the_token() needs { http.Client, http.ClientStubCtrl, std.sys.Clock, std.sys.Fs } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
     let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/mine", source: "mine", address: "hf://datasets/o/n", listing: true },
         shunt.Folder { path: "/open", source: "open", address: "hf://datasets/o/n", listing: true },
         shunt.Folder { path: "/site", source: "site", address: "${HUB}datasets/o/n/resolve/main" },
     ]
-    provide { shunt.Folders(folders), Source("mine", with_token("mine")), Source("open", Config {}), shunt.https.Source("site", shunt.https.Config {}), shunt.Remote(log) } {
+    provide { shunt.Folders(folders), Source("mine", with_token("mine")), Source("open", Config {}), shunt.https.Source("site", shunt.https.Config {}), shunt.Remote } {
         for (path, want) in [("/mine", "Bearer mine"), ("/open", "none")] {
             serve(about(5, HELLO_SHA, OLD), reply(302, [("Location", "https://cdn.test/f?sig=s")], ""), OLD)
             on("https://cdn.test/f?sig=s", reply(200, [], "hello"))
@@ -348,9 +342,7 @@ test "only an answer about the file makes it missing or changed" {
 
 test "a question is repeated a few times, without a long wait" {
     provide { std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
-        let log = shunt.Log.new()
-        defer Shared.release_mutex<shunt.Log>(move log)
-        provide { shunt.Folders([data()]), Source("hf", Config {}), shunt.Remote(log) } {
+        provide { shunt.Folders([data()]), Source("hf", Config {}), shunt.Remote } {
             answer(reply(429, [("Retry-After", "50"), ("X-Error-Message", "too many")], ""))
             assert (try std.sys.Fs.exists("/data/f")).is_err()
             assert http.ClientStubCtrl.request_count() == 3

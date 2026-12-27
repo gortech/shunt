@@ -26,26 +26,69 @@ pub enum Cause.Why {
 @derive(Eq, Show)
 pub struct Cause {
     pub op: str
+    /// The path as the program gave it. It is empty when the file is not open.
     pub path: str
-    /// The folder's source, or empty when no listed folder is involved.
-    pub source: str
+    /// The folder's source, if a listed folder is involved.
+    pub source: Option<str>
     pub why: Cause.Why
 }
 
-/// The last [[Cause]], shared between the program and [[Remote]].
-pub struct Log {
-    pub last: Option<Cause> = .None
+/// So many causes are remembered, and older ones are forgotten: a program that looks for a million files
+/// must not fill the memory.
+const REMEMBERED: u64 = 1_000
+
+/// The last causes, in a ring. `next` is where the next one goes. When the ring is full, that is the
+/// place of the oldest.
+priv struct Log {
+    causes: Vec<Cause> = []
+    next: u64 = 0
 }
 
-pub fn Log.new() -> Shared<Mutex<Log>> {
+priv fn new_log() -> Shared<Mutex<Log>> {
     Shared.new_mutex<Log>(Log {})
+}
+
+/// Where the newest cause is, or the one that is `older` places before it.
+priv fn Log.at(log: Log, older: u64) -> u64 {
+    (log.next + log.causes.len() - 1 - older) % log.causes.len()
+}
+
+/// Some operations ask a second question inside, which fails first. So a cause of the same operation and
+/// path takes the place of the newest one.
+priv fn add(log: Shared<Mutex<Log>>, cause: Cause) {
+    Shared.with_mutex(log) { mut l =>
+        if !l.causes.is_empty() {
+            let newest = l.at(0)
+            if l.causes[newest].op == cause.op && l.causes[newest].path == cause.path {
+                l.causes[newest] = cause.clone()
+                return
+            }
+        }
+        if l.causes.len() < REMEMBERED { l.causes.push(cause.clone()) } else { l.causes[l.next] = cause.clone() }
+        l.next = (l.next + 1) % REMEMBERED
+    }
+}
+
+priv fn last_in(log: Shared<Mutex<Log>>, most: u64) -> Vec<Cause> {
+    Shared.with_mutex(log) { mut l => [l.causes[l.at(i)].clone() for i in 0..std.num.min(most, l.causes.len())] }
+}
+
+/// A file that is not open has no path, so without one there is nothing to look for.
+priv fn why_in(log: Shared<Mutex<Log>>, path: str) -> Option<Cause> {
+    if path.is_empty() { return .None }
+    Shared.with_mutex(log) { mut l =>
+        for i in 0..l.causes.len() {
+            let at = l.at(i)
+            if l.causes[at].path == path { return .Some(l.causes[at].clone()) }
+        }
+        .None
+    }
 }
 
 /// Records the cause and returns the error for the caller to fail with. Only a file that is
 /// missing may be reported as "not found": callers such as databases act on that answer.
 priv fn refuse(log: Shared<Mutex<Log>>, op: str, path: str, source: str, move why: Cause.Why, code: i32) -> std.sys.IoError {
-    let cause = Cause { op: op.clone(), path: path.clone(), source: source.clone(), why }
-    Shared.with_mutex(log) { mut l => l.last = .Some(cause.clone()) }
+    add(log, Cause { op: op.clone(), path: path.clone(), source: if source.is_empty() { .None } else { .Some(source.clone()) }, why })
     std.sys.io_of(code, path)
 }
 

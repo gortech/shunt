@@ -26,10 +26,8 @@ priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse need
 }
 
 priv fn ask_google(folder: shunt.Folder, access: shunt.gcs.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
     let folders: Vec<shunt.Folder> = [folder.clone()]
-    provide { shunt.Folders(folders), shunt.gcs.Source("google", access), shunt.Remote(log) } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
+    provide { shunt.Folders(folders), shunt.gcs.Source("google", access), shunt.Remote } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
 
 @tag("google")
@@ -66,16 +64,14 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
 
 /// The text of the file at `path`, or why it cannot be read.
 priv fn read_google(path: str, access: shunt.gcs.Config, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
     let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/files", source: "google", address: "gs://${google("FILES")}", data: data.clone() },
         shunt.Folder { path: "/closed", source: "google", address: "gs://${google("CLOSED")}" },
         shunt.Folder { path: "/none", source: "google", address: "gs://${google("CLOSED")}-none", forbidden_is_missing: true },
         shunt.Folder { path: "/lenient", source: "google", address: "gs://${google("FILES")}", forbidden_is_missing: true },
     ]
-    provide { shunt.Folders(folders), shunt.gcs.Source("google", access), shunt.Remote(log) } {
-        std.sys.Fs.read_text(path) catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
+    provide { shunt.Folders(folders), shunt.gcs.Source("google", access), shunt.Remote } {
+        std.sys.Fs.read_text(path) catch { _ => "${shunt.Control.last_causes(1)}" }
     } catch { shunt.Folder.Error { why, .. } => why }
 }
 

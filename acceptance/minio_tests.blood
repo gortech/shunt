@@ -12,10 +12,8 @@ priv fn reader() -> shunt.s3.Keys needs { std.sys.Env } {
 }
 
 priv fn ask_private(folder: shunt.Folder, config: shunt.s3.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
     let folders: Vec<shunt.Folder> = [folder.clone()]
-    provide { shunt.Folders(folders), shunt.s3.Source("private", config), shunt.Remote(log) } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
+    provide { shunt.Folders(folders), shunt.s3.Source("private", config), shunt.Remote } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
 
 @tag("minio")
@@ -57,14 +55,12 @@ test "unchanged code finds the same files in a private bucket as in a local fold
 
 /// The text of the file at `path`, or why it cannot be read.
 priv fn read_private(path: str, keys: Option<shunt.s3.Keys>) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
     let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/guarded", source: "private", address: "s3://guarded", forbidden_is_missing: true },
         shunt.Folder { path: "/none", source: "private", address: "s3://no-such-bucket", forbidden_is_missing: true },
     ]
-    provide { shunt.Folders(folders), shunt.s3.Source("private", shunt.s3.Config { endpoint: .Some(setting("SERVICE")), keys: keys.clone() }), shunt.Remote(log) } {
-        std.sys.Fs.read_text(path) catch { _ => Shared.with_mutex(log) { mut l => "${l.last}" } }
+    provide { shunt.Folders(folders), shunt.s3.Source("private", shunt.s3.Config { endpoint: .Some(setting("SERVICE")), keys: keys.clone() }), shunt.Remote } {
+        std.sys.Fs.read_text(path) catch { _ => "${shunt.Control.last_causes(1)}" }
     } catch { shunt.Folder.Error { why, .. } => why }
 }
 
@@ -93,10 +89,8 @@ test "a private bucket lets the right keys in and says why it refuses others" {
         assert read_private("/none/open.txt", .Some(keys.clone())).contains("NoSuchBucket")
         assert read_private("/guarded/open.txt", .None).contains("Forbidden")
 
-        let log = shunt.Log.new()
-        defer Shared.release_mutex<shunt.Log>(move log)
         let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "private", address: "s3://guarded" }]
-        provide { shunt.Folders(folders), shunt.s3.Source("private", shunt.s3.Config { endpoint: .Some(setting("SERVICE")), keys: .Some(keys) }), shunt.Remote(log) } {
+        provide { shunt.Folders(folders), shunt.s3.Source("private", shunt.s3.Config { endpoint: .Some(setting("SERVICE")), keys: .Some(keys) }), shunt.Remote } {
             let failed = shunt.fetch_all(["/data/open.txt", "/data/denied.txt", "/data/open.txt"])
             assert failed.len() == 1 && failed[0].path == "/data/denied.txt" && failed[0].why == .Source(.Forbidden)
         }

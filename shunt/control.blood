@@ -5,6 +5,14 @@ pub shareable service Control {
     /// Fetches one file and keeps it. Returns why it could not. [[fetch_all]] does this for many files.
     fn fetch(path: str) -> Option<Cause>;
 
+    /// Why the last operation that failed on this file or folder did so. Give the path exactly as the file
+    /// error has it. `.None` when shunt knows of no failure there, or has forgotten it.
+    fn why(path: str) -> Option<Cause>;
+
+    /// Up to `most` of the last causes, the newest first. A file that was looked for and is not there is
+    /// one of them, although nothing went wrong: only the program knows whether that mattered.
+    fn last_causes(most: u64) -> Vec<Cause>;
+
     /// What can be done in the folder that `path` belongs to: what its source can do, as far as the
     /// folder's options allow it. It sends no request.
     fn abilities(path: str) -> Abilities fails { Folder.Error };

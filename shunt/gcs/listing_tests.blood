@@ -77,9 +77,7 @@ test "a file whose name reads as an old version stops a listing that could mix t
 test "a refusal stops a walk, and is not recorded" {
     for (status, message) in [(403u16, NO_BILLING), (404, NO_BUCKET), (401, "Invalid Credentials"), (403, "Insufficient Permission")] {
         provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
-            let log = shunt.Log.new()
-            defer Shared.release_mutex<shunt.Log>(move log)
-            provide { shunt.Folders([shunt.Folder { data: .Recording("/data.lock"), forbidden_is_missing: true, listing: true, ..data() }]), Source("gcs", Config {}), shunt.Remote(log) } {
+            provide { shunt.Folders([shunt.Folder { data: .Recording("/data.lock"), forbidden_is_missing: true, listing: true, ..data() }]), Source("gcs", Config {}), shunt.Remote } {
                 answer(said(status, message)[0].clone())
                 assert (try std.fs_ops.walk_dir("/data")).is_err()
             }
@@ -101,9 +99,7 @@ test "recorded files hold no login, and a locked run needs none" {
                 http.ClientStubCtrl.clear_routes()
                 http.ClientStubCtrl.clear_requests()
             }
-            let log = shunt.Log.new()
-            defer Shared.release_mutex<shunt.Log>(move log)
-            provide { shunt.Folders([used.clone()]), Source("gcs", access), shunt.Remote(log) } {
+            provide { shunt.Folders([used.clone()]), Source("gcs", access), shunt.Remote } {
                 assert std.sys.Fs.list("/data")? == [std.sys.DirEntry { name: "f", kind: .File }]
                 assert std.sys.Fs.read_text("/data/f")? == "hello"
             }

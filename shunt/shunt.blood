@@ -1,17 +1,20 @@
 namespace shunt
 
 /// Serves the files of the installed [[Folders]] as a read-only file service, from the installed
-/// [[Source]]s. Every other path is refused, the local disk included. `log` holds the reason for the last
-/// refusal or failure, which the caller's own error cannot carry. Installing it fails when a folder has
-/// an option that its source cannot fulfil, or when a source does not say what it can do.
+/// [[Source]]s. Every other path is refused, the local disk included. A file error cannot carry the
+/// reason, so ask [[Control]] for it. Installing it fails when a folder has an option that its source
+/// cannot fulfil, or when a source does not say what it can do.
 ///
 /// Every operation is written out. Forwarding the rest with `..` would send any operation that
 /// is forgotten here, or added to Blood later, to the real disk.
-pub layer Remote(log: Shared<Mutex<Log>>): std.sys.Fs, Control needs { std.sys.Fs, FolderList, Source } fails { Folder.Error } {
+pub layer Remote: std.sys.Fs, Control needs { std.sys.Fs, FolderList, Source } fails { Folder.Error } {
     let folders: CheckedFolders = usable_folders()?
+    let log: Shared<Mutex<Log>> = new_log()
     let state: Shared<Mutex<State>> = new_state()
 
-    fn fetch(path: str) -> Option<Cause> { fetch_path(folders, state, path) }
+    fn fetch(path: str) -> Option<Cause> { fetch_path(folders, log, state, path) }
+    fn why(path: str) -> Option<Cause> { why_in(log, path) }
+    fn last_causes(most: u64) -> Vec<Cause> { last_in(log, most) }
     fn abilities(path: str) -> Abilities fails { Folder.Error } { abilities_at(folders, path)? }
 
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { read_file(folders, log, state, "read", path)? }

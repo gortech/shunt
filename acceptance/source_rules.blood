@@ -117,26 +117,24 @@ priv fn expected(can: shunt.Abilities, whole: bool, locked: bool, forbidden_is_m
 /// What the operation gives in this situation, in an empty local folder, and what reading gives when
 /// the server is fine again.
 priv fn tried(folder: shunt.Folder, op: str, now: Situation, later: bool, put: (Situation, bool) -> bool) -> (str, str) needs { shunt.Source, std.sys.Fs } {
-    let log = shunt.Log.new()
-    defer Shared.release_mutex<shunt.Log>(move log)
     provide { std.sys.MemFs } {
         let _ = put(.Fine, false)
         if folder.data is .Locked(lockfile) {
             let recording = shunt.Folder { data: .Recording(lockfile.clone()), ..folder.clone() }
-            let got = provide { shunt.FolderList = shunt.Folders([recording]), shunt.Remote(log) } { seen_by_program("read", log) }
+            let got = provide { shunt.FolderList = shunt.Folders([recording]), shunt.Remote } { seen_by_program("read") }
             if got != "old bytes" { return ("recording gives $got", "") }
         }
         // Only the list of folders: as a source, it would hide the ones that the caller installed.
-        provide { shunt.FolderList = shunt.Folders([folder.clone()]), shunt.Remote(log) } {
+        provide { shunt.FolderList = shunt.Folders([folder.clone()]), shunt.Remote } {
             if !put(now, later && !(folder.data is .Locked(_))) { return ("not produced", "") }
-            let got = seen_by_program(op, log)
+            let got = seen_by_program(op)
             let _ = put(.Fine, false)
-            (got, seen_by_program("read", log))
+            (got, seen_by_program("read"))
         }
     } catch { shunt.Folder.Error { why, .. } => (why, "") }
 }
 
-priv fn seen_by_program(op: str, log: Shared<Mutex<shunt.Log>>) -> str needs { std.sys.Fs } {
+priv fn seen_by_program(op: str) -> str needs { shunt.Control, std.sys.Fs } {
     let got = try {
         match op {
             "exists" => "${std.sys.Fs.exists("/data/f")?}",
@@ -151,8 +149,8 @@ priv fn seen_by_program(op: str, log: Shared<Mutex<shunt.Log>>) -> str needs { s
     match got {
         .Ok(text) => text.clone(),
         .Err(e) if e.kind is .NotFound => "not found",
-        .Err(_) => {
-            let cause = Shared.with_mutex(log) { mut l => l.last.clone() }
+        .Err(e) => {
+            let cause = shunt.Control.why(e.path)
             if cause is .Some(shunt.Cause { why: .Source(failure), .. }) { name_of(failure) } else { "$cause" }
         },
     }
