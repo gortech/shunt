@@ -189,48 +189,53 @@ priv fn same_version(a: Source.Described, b: Source.Described) -> bool { a.versi
 
 priv fn change_note(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, what: Change) needs { std.sys.Fs } fails { std.sys.IoError, LockfileError } {
     let key = note_key(folder, file)
-    // Elsewhere, the note is in memory only.
-    let saved: Option<Option<Note>> = match (folder.data, folder.keep) {
-        (.Recording(path), _) => .Some(change_in_lockfile(path, file, what)?),
-        (_, .Folder(dir)) => .Some(change_stored(dir, file, what)?),
-        _ => .None,
-    }
-    Shared.with_mutex(state) { mut s =>
-        match saved ?? changed(note_with(s.notes, key), what) {
-            .Some(note) => { s.notes.insert(key.clone(), (file.clone(), note.clone())) },
-            .None => { let _ = s.notes.remove(key) },
-        }
+    let known = Shared.with_mutex(state) { mut s => note_with(s.notes, key) }
+    // Most files did not change, and reading a long lockfile for each of them takes a while.
+    if known is .Some(_) && changed(known, what) == known { return }
+    match (folder.data, folder.keep) {
+        (.Recording(path), _) => change_in_lockfile(path, state, key, file, what)?,
+        (_, .Folder(dir)) => change_stored(dir, state, key, file, what)?,
+        _ => Shared.with_mutex(state) { mut s =>
+            let now = changed(note_with(s.notes, key), what)
+            put_note(mut s, key, file, now)
+        },
     }
 }
 
-priv fn change_stored(dir: str, file: Source.Place, what: Change) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn put_note(mut s: State, key: str, file: Source.Place, now: Option<Note>) {
+    match now {
+        .Some(note) => { s.notes.insert(key.clone(), (file.clone(), note.clone())) },
+        .None => { let _ = s.notes.remove(key) },
+    }
+}
+
+// Both of these change the note in memory before they let go of the lock. Otherwise, of two tasks that refresh
+// one file, the first could have the last word there.
+
+priv fn change_stored(dir: str, state: Shared<Mutex<State>>, key: str, file: Source.Place, what: Change) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = own_notes(dir)?
     defer std.sys.Fs.close_quiet(move fd)
-    let old = read_note(dir, file)?
-    let now = changed(old, what)
-    if now == old { return now }
+    let now = changed(read_note(dir, file)?, what)
     match now {
         .Some(note) => store(dir, note_entry(file), std.bytes.of_str(to_line(file, note)))?,
         .None => std.sys.Fs.remove(entry_path(dir, note_entry(file))) catch { e => if !(e.kind is .NotFound) { fail e } },
     }
-    now
+    Shared.with_mutex(state) { mut s => put_note(mut s, key, file, now) }
 }
 
-priv fn change_in_lockfile(path: str, file: Source.Place, what: Change) -> Option<Note> needs { std.sys.Fs } fails { LockfileError } {
+priv fn change_in_lockfile(path: str, state: Shared<Mutex<State>>, key: str, file: Source.Place, what: Change) needs { std.sys.Fs } fails { LockfileError } {
     try {
         let fd = own_lockfile(path)?
         defer std.sys.Fs.close_quiet(move fd)
         let notes = load_lockfile(path, true)?
-        let key = place_key(file)
-        let old = note_with(notes, key)
-        let now = changed(old, what)
-        if now == old { return now }
+        let line = place_key(file)
+        let now = changed(note_with(notes, line), what)
         match now {
-            .Some(note) => { notes.insert(key, (file.clone(), note.clone())) },
-            .None => { let _ = notes.remove(key) },
+            .Some(note) => { notes.insert(line, (file.clone(), note.clone())) },
+            .None => { let _ = notes.remove(line) },
         }
         save_lockfile(path, notes)?
-        now
+        Shared.with_mutex(state) { mut s => put_note(mut s, key, file, now) }
     } catch {
         std.sys.IoError { kind, .. } => fail .Unusable("$path: ${kind.message()}"),
         e => fail e,

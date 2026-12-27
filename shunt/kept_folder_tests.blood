@@ -393,3 +393,23 @@ test "a local folder that may only be read still gives what is in it, and is hel
         }
     }
 }
+
+/// A disk on which no lockfile can be marked, for another reason than missing permissions.
+priv layer NoMarks: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if to.to_str_lossy().ends_with(".lockfile") { fail std.sys.io(.TimedOut, "") }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    ..
+}
+
+test "a program that cannot mark its lockfile fails, and does not keep the local folder locked" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
+        provide { NoMarks, Folders([Folder { data: .Recording("/data.lock"), ..stored_in("/kept") }]), Source.Scripted(server), Remote } {
+            assert (try std.sys.Fs.read("/data/f")).is_err() && Below.is_free("/kept") && requests(server) == 0
+            assert Below.others("/kept") == ["in_use.lock"]
+        }
+    }
+}

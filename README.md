@@ -124,7 +124,7 @@ These reasons come from the source:
 | `Missing` | The server says that there is no such file. The program sees "not found". | Check the name. |
 | `Forbidden` | The key is good, but may not read this file. | Ask for access. |
 | `Refused` | The server refuses the key, or does not know the bucket or repository. Or the key is empty, such as from an environment variable that is not set. | Correct the settings. |
-| `Changed` | The file was replaced or deleted after shunt saw it. | Open it again. With `.Kept` or `.Recording`, [refresh it](#getting-new-data) first. With `.Locked`, record again. |
+| `Changed` | The file was replaced or deleted after shunt saw it. | Open it again. With `.Kept` or `.Recording`, [refresh it](#getting-new-data) first. With `.Locked`, refresh it while recording. |
 | `Unreachable` | There was no complete answer, although shunt [tried again](#access-tokens-retries-and-redirects). | Check the connection, or try later. |
 | `Busy` | The server has too much to do, or a problem of its own, although shunt [tried again](#access-tokens-retries-and-redirects). | Try later, or set more tries. |
 | `BadReply` | The answer is damaged or something else than a file, such as [a redirect](#access-tokens-retries-and-redirects). | Look at the text beside it. |
@@ -454,7 +454,7 @@ let failed_below = shunt.refresh("/data/csv", deep: true)
   is nothing to do.
 - A file that is open keeps its version. So does another program that is running and has seen the file: it gets the new
   one when it starts again.
-- Without a version from the source, only whole files can be refreshed.
+- Without a version from the source, only whole files can be refreshed, and each time they are downloaded again.
 
 ### Removing old copies
 
@@ -465,8 +465,8 @@ when no program uses the folder, and outside of the `provide` with `shunt.Remote
 let freed = shunt.clean("cache", lockfiles: ["data.lock"])?
 ```
 
-It keeps what `.Kept` uses, every version in the lockfiles that you give, and the last copy of every file. Files that are
-not from shunt stay too.
+It keeps what `.Kept` uses, every version in the lockfiles that you give, and the version of every file that was saved
+last. Files that are not from shunt stay too.
 
 - It removes nothing and fails while a program uses the folder, when a lockfile cannot be read, and when a lockfile was
   used with the folder and you did not give it. The error names the lockfile.

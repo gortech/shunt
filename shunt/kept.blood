@@ -148,9 +148,19 @@ priv fn use_local(folder: Folder, state: Shared<Mutex<State>>) needs { std.sys.F
     let used = joined([dir.clone(), (lockfile ?? "").clone()])
     let done = Shared.with_mutex(state) { mut s => s.used.contains(used) }
     if done { return }
-    if share(dir)? is .Some(lock) { Shared.with_mutex(state) { mut s => s.locks.push(lock) } }
-    if lockfile is .Some(path) { try { mark(dir, path)? } catch { e => if !may_not_write(e) { fail e } } }
-    Shared.with_mutex(state) { mut s => let _ = s.used.insert(used.clone()) }
+    let lock = share(dir)?
+    if lockfile is .Some(path) {
+        mark(dir, path) catch {
+            e => if !may_not_write(e) {
+                if lock is .Some(raw) { std.sys.Fs.close_quiet(std.os.from_raw(raw)) }
+                fail e
+            }
+        }
+    }
+    Shared.with_mutex(state) { mut s =>
+        if lock is .Some(raw) { s.locks.push(raw) }
+        let _ = s.used.insert(used.clone())
+    }
 }
 
 priv fn share(dir: str) -> Option<i32> needs { std.sys.Fs } fails { std.sys.IoError } {

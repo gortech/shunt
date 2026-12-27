@@ -10,7 +10,8 @@ pub struct Clean {
 }
 
 /// Removes the copies of older versions from a local folder, the one in `keep: .Folder(dir)`, and returns how
-/// many bytes they had. What a program uses now stays, and so does the last copy of every file.
+/// many bytes they had. What `.Kept` and the lockfiles need stays, and so does the version of every file that
+/// was saved last.
 ///
 /// It removes nothing and fails when a program uses the folder, and when a lockfile was used with it that
 /// is neither in `lockfiles` nor in `forget`: a version that only this lockfile needs could not be downloaded

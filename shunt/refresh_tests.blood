@@ -507,3 +507,80 @@ test "refreshing what did not change writes nothing" {
         }
     }
 }
+
+/// Folders are found, but their names cannot be listed now.
+priv layer Unlisted: Source needs { Source } {
+    fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { Source.fetch(file, known, range)? }
+    fn list(_folder: Source.Place, _enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { fail .Forbidden }
+    fn abilities(source: str) -> Abilities fails { Source.Error } { Source.abilities(source)? }
+}
+
+test "a folder that cannot be listed now stays as it was" {
+    for folder in remembering() {
+        let server = serving("sub/in", "inside")
+        defer Shared.release_mutex<Server>(move server)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        let folders = checked_folders([Folder { listing: true, ..folder.clone() }])?
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+            for path in ["/data", "/data/sub"] { assert list_folder(folders, log, state, "list", path)?.len() == 1 }
+            for path in ["/data", "/data/sub"] {
+                provide { Unlisted } { assert refresh_path(folders, log, state, path) is .Some(cause) && cause.why == .Source(.Forbidden) }
+                assert list_folder(folders, log, state, "list", path)?.len() == 1 && path_exists(folders, log, state, "exists", "/data/sub/in")?
+            }
+        }
+    }
+}
+
+test "everything below a folder is not refreshed when the lockfile is damaged" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([Folder { data: .Recording("/data.lock"), ..data() }]), Source.Scripted(server) } {
+        std.sys.write_text("/data.lock", "damaged")?
+        provide { Remote } {
+            let failed = refresh("/data", deep: true)
+            assert failed.len() == 1 && failed[0].why is .Lockfile(_) && requests(server) == 0
+        }
+        assert std.sys.Fs.read_text("/data.lock")? == "damaged"
+    }
+}
+
+/// As soon as the lock on the notes is free, another task refreshes the file.
+priv layer RefreshedAfterUnlock(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>, saved: Shared<Mutex<bool>>): std.sys.Fs needs { std.sys.Fs, std.sys.Clock, Source } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        std.sys.Fs.rename_os(from, to)?
+        // The next thing that is closed is the lock.
+        let name = to.to_str_lossy()
+        if name.ends_with(".note") || name.ends_with(".lock") { Shared.with_mutex(saved) { mut s => s = true } }
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let is_free = Shared.with_mutex(saved) { mut s => std.mem.replace(mut s, false) }
+        std.sys.Fs.close(move fd)?
+        if is_free { refresh_now(folders, state, server) }
+    }
+    ..
+}
+
+test "of two tasks that refresh one file, the later one has the last word" {
+    for which in [Folder.Data.Kept, .Recording("/data.lock")] {
+        let server = serving("f", "older")
+        defer Shared.release_mutex<Server>(move server)
+        let folder = Folder { data: which.clone(), ..stored_in("/kept") }
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        let saved = Shared.new_mutex<bool>(false)
+        defer Shared.release_mutex<bool>(move saved)
+        let folders = checked_folders([folder])?
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+            assert read_file(folders, log, state, "read", "/data/f")? == std.bytes.of_str("older")
+            change(server, "f", "between", "v1.5")
+            provide { RefreshedAfterUnlock(folders, state, server, saved) } { assert refresh_path(folders, log, state, "/data/f") is .None }
+            assert read_file(folders, log, state, "read", "/data/f")? == std.bytes.of_str("newer")
+        }
+    }
+}
