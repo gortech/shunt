@@ -161,6 +161,24 @@ test "a file is asked for at the commit that last changed it" {
     }
 }
 
+test "a repository can use SHA-256 for its commits and hashes" {
+    let commit = HELLO_SHA
+    // From `git hash-object` in a repository made with `--object-format=sha256`.
+    let hash = "8aec4e4876f854f688d0ebfc8f37598f38e5fd6903cccc850ca36591175aeb60"
+    let question = "[{\"type\":\"file\",\"oid\":\"$hash\",\"size\":5,\"path\":\"f\",\"lastCommit\":{\"id\":\"$commit\"}}]"
+    for (body, want) in [("hello", "hello"), ("hellO", "Input/output error")] {
+        provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+            serve(reply(200, [], question), reply(200, [], body), commit)
+            assert read(data(), Access {}, "f").0 == want
+            // In the address, it is a commit like any other.
+            serve(reply(500, [], ""), reply(200, [], body), commit)
+            on("${HUB}api/datasets/o/n/tree/$commit?limit=1000", reply(200, [], question))
+            let folder = shunt.Folder { address: "hf://datasets/o/n@$commit", ..data() }
+            for _ in 0..2 { assert read(folder, Access {}, "f").0 == want }
+        }
+    }
+}
+
 test "every open gets the newest file, and an unchanged one is not downloaded again" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
         let folder = shunt.Folder { keep: .Folder("/kept"), ..data() }

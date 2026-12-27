@@ -145,8 +145,10 @@ priv fn decoded(text: str) -> str fails { std.Malformed } {
     out
 }
 
-priv fn is_hex(text: str, len: u64) -> bool {
-    text.len() == len && std.bytes.of_str(text).all { b => std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') }
+/// Whether `text` is a whole commit or hash: 40 digits in a repository that uses SHA-1, and 64 in one
+/// that uses SHA-256.
+priv fn is_whole(text: str) -> bool {
+    (text.len() == 40 || text.len() == 64) && std.bytes.of_str(text).all { b => std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') }
 }
 
 /// The address of a question about the repository, up to the branch.
@@ -214,7 +216,7 @@ priv fn ask_about(token: str, place: Place) -> Named needs { http.Client, std.sy
 /// hash to compare its bytes with. A commit in the address takes the first place.
 priv fn described(item: Item, branch: str) -> shunt.Described fails { shunt.Failure } {
     if item.kind != "file" { fail .BadReply("`${item.path}` is neither a file nor a folder") }
-    let commit = if is_hex(branch, 40) { branch.clone() } else if item.last is .Some(last) { last.id.clone() } else { "" }
+    let commit = if is_whole(branch) { branch.clone() } else if item.last is .Some(last) { last.id.clone() } else { "" }
     let (hash, stated) = if item.lfs is .Some(real) { (real.oid.clone(), real.size) } else {
         let .Some(size) = item.size else { fail .BadReply("no stated size") }
         (item.oid.clone(), size)
@@ -227,7 +229,7 @@ priv fn described(item: Item, branch: str) -> shunt.Described fails { shunt.Fail
 /// The commit and the hash in a version, which can come from a lockfile.
 priv fn parts_of(version: str) -> (str, str) fails { shunt.Failure } {
     let (commit, hash) = cut_at(version, "-")
-    if !is_hex(commit, 40) || !(is_hex(hash, 40) || is_hex(hash, 64)) { fail .BadReply("not a version of a Hugging Face file: $version") }
+    if !is_whole(commit) || !is_whole(hash) { fail .BadReply("not a version of a Hugging Face file: $version") }
     (commit, hash)
 }
 
@@ -242,23 +244,29 @@ priv fn hf_fetch(token: str, place: Place, known: shunt.Described, range: Option
     hf_refusal(reply, token, ["EntryNotFound", "RevisionNotFound"], .Changed)?
     let bytes = shunt.https.fetched(move reply, unversioned, range)?.bytes
     // The hash is that of the whole file, so parts cannot be compared with it.
-    if range is .None && hash_like(hash, bytes) != hash { fail .BadReply("the bytes do not have the hash that Hugging Face gives") }
+    if range is .None && !has_hash(bytes, hash) { fail .BadReply("the bytes do not have the hash that Hugging Face gives") }
     // A commit never changes, so these are the bytes of the version that was asked for.
     shunt.Fetched { bytes, version: known.version.clone() }
 }
 
-/// The hash of `bytes`, of the same kind as `hash`: SHA-256, or Git's SHA-1 for a file in the
-/// repository itself.
-priv fn hash_like(hash: str, bytes: [u8]) -> str {
-    if hash.len() == 64 {
-        let sum = std.crypto.Sha256.new()
+/// `hash` is the SHA-256 of a file that is stored apart, or Git's hash of one in the repository.
+// shortcut: Hugging Face is adding a storage for large files that has neither ("Xet V2"). They fail here
+// when they are read whole. Add its hash when public repositories use it.
+priv fn has_hash(bytes: [u8], hash: str) -> bool {
+    let start = std.bytes.of_str("blob ${bytes.len()}\0")
+    if hash.len() == 40 {
+        let sum = std.crypto.Sha1.new()
+        sum.update(start)
         sum.update(bytes)
-        return std.enc.hex_str(sum.finish())
+        return std.enc.hex_str(sum.finish()) == hash
     }
-    let sum = std.crypto.Sha1.new()
-    sum.update(std.bytes.of_str("blob ${bytes.len()}\0"))
+    let sum = std.crypto.Sha256.new()
     sum.update(bytes)
-    std.enc.hex_str(sum.finish())
+    if std.enc.hex_str(sum.finish()) == hash { return true }
+    let git = std.crypto.Sha256.new()
+    git.update(start)
+    git.update(bytes)
+    std.enc.hex_str(git.finish()) == hash
 }
 
 /// Fails when a request is refused. Only the error codes in `gone` are about the file, and they mean

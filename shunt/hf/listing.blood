@@ -23,7 +23,7 @@ priv fn nothing_seen() -> std.sync.Mutex<Seen> { std.sync.Mutex.new<Seen>(Seen {
 priv fn forget(move held: std.sync.Mutex<Seen>) { let _ = std.sync.Mutex.into_inner(move held) }
 
 /// Whether the address names a commit in full.
-priv fn is_fixed(place: Place) -> bool { is_hex(place.branch, 40) }
+priv fn is_fixed(place: Place) -> bool { is_whole(place.branch) }
 
 priv fn key_of(place: Place) -> str { "${place.kind}/${place.repo}/${place.branch}/${place.path}" }
 
