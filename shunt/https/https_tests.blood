@@ -228,6 +228,7 @@ test "a client error says whether the server was reached and keeps the client's 
         .Dns { host: "h.test", detail: "refused here" },
         .Tls { kind: .UnknownCa, detail: "refused here" },
         .Transport { detail: "refused here" },
+        .PrivateAddress { host: "refused here", addr: "10.0.0.1" },
     ]
     for kind in unreachable {
         let got = try describe(.Err { kind: kind.clone() }, place("f"))

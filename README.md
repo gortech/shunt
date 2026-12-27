@@ -34,7 +34,7 @@ shunt is read-only. It is at an early stage, so its API can change at any time.
 
 ## Setup
 
-You need [Blood 0.0.23](https://github.com/anomalyco/blood#get-started). Add this to your `package.blood`, then run
+You need [Blood 0.0.25](https://github.com/anomalyco/blood#get-started). Add this to your `package.blood`, then run
 `blood pkg lock`:
 
 ```blood

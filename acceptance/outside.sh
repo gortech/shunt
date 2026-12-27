@@ -32,7 +32,9 @@ Package {
 PACKAGE
 cp "$repo/examples/read/main.blood" "$project/"
 
+# Without a workspace, Blood would use the default version of this computer.
+BLOOD_TOOLCHAIN=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' "$repo/workspace.blood")
+export BLOOD_TOOLCHAIN BLOOD_PKG_ALLOW_LOCAL=1
 cd "$project"
-export BLOOD_PKG_ALLOW_LOCAL=1
 blood pkg lock
 blood check
