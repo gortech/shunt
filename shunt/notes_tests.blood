@@ -208,6 +208,7 @@ priv layer Source.Behind(folders: Folders, log: Shared<Mutex<Log>>, state: Share
         let _ = read_file(folders, log, state, "read", "/data/f") catch { _ => fail .BadReply("the other thread failed") }
         fetched
     }
+    ..
 }
 
 test "a thread that finishes its first read second does not return another version" {

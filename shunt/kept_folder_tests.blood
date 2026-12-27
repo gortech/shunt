@@ -200,6 +200,7 @@ priv layer Source.Meanwhile(folder: Folder, server: Shared<Mutex<Server>>): Sour
         if read_once(folder, server) != .Ok("same") { fail .BadReply("the second program failed") }
         Source.fetch(file, known, range)?
     }
+    ..
 }
 
 test "two programs that save the same file at the same time both succeed" {

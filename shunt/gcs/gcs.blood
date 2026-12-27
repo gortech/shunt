@@ -26,6 +26,11 @@ pub layer Gcs(name: str, access: Access): shunt.Source needs { shunt.Source, htt
         let token = token_for(access, held)?
         provide { WithToken(token) } { gcs_list(access, token, place, enough)? }
     }
+
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+        if source != name { return shunt.Source.abilities(source)? }
+        shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }
+    }
 }
 
 /// Without a login, the token is empty and is not sent.

@@ -40,6 +40,11 @@ pub layer Hf(name: str, access: Access): shunt.Source needs { shunt.Source, http
             hf_list(token, held, place, enough) catch { why => fail cleaned(why) }
         }
     }
+
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+        if source != name { return shunt.Source.abilities(source)? }
+        shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }
+    }
 }
 
 priv fn token_of(access: Access) -> str fails { shunt.Failure } {

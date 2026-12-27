@@ -370,6 +370,7 @@ priv layer Slow(busy: Shared<Mutex<Busy>>): shunt.Source needs { shunt.Source, s
         std.tasks.sleep(std.time.millis(20)) catch { _ => fail .Unreachable("cancelled") }
         shunt.Source.fetch(file, known, range)?
     }
+    ..
 }
 
 @timeout(ms: 60_000)

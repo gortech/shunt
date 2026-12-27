@@ -21,6 +21,7 @@ pub struct Server {
     /// Folders that cannot be listed, by name.
     closed: Map<str, Failure> = Map.new()
     lists: Vec<str> = []
+    abilities: Result<Abilities, Failure> = .Ok(Abilities { listing: true, versions: .Depends, old_versions: .Never, checksums: false })
 }
 
 pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source } {
@@ -58,6 +59,7 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
             }
         }
     }
+    fn abilities(_source: str) -> Abilities fails { Failure } { Shared.with_mutex(server) { mut s => s.abilities.clone()? } }
 }
 
 priv fn entries_in(files: Map<str, Vec<u8>>, folder: str) -> Vec<Entry> fails { Failure } {
@@ -494,6 +496,7 @@ priv layer Source.Overtaken(state: Shared<Mutex<State>>, fd: i32): Source needs 
         assert move_position(state, fd, 2) == 2
         fail .Unreachable("gone")
     }
+    ..
 }
 
 test "a failed read does not give another thread's bytes again" {

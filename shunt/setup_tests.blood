@@ -9,6 +9,7 @@ layer Source.Fixed(name: str, text: str): Source needs { Source } {
         if file.source != name { return Source.fetch(file, known, range)? }
         Fetched { bytes: std.bytes.of_str(text), version: .Some("1") }
     }
+    ..
 }
 
 priv fn listed(path: str, source: str) -> Folder {

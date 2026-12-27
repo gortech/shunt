@@ -44,6 +44,27 @@ pub struct Entry {
     pub is_folder: bool
 }
 
+@derive(Copy, Eq, Show)
+pub enum Often {
+    Always
+    /// The server or its settings decide.
+    Depends
+    Never
+}
+
+/// What a source can do.
+@derive(Copy, Eq, Show)
+pub struct Abilities {
+    /// It can list folders.
+    pub listing: bool
+    /// It gives a version for a file.
+    pub versions: Often
+    /// It can still give the bytes of a version after the file was replaced.
+    pub old_versions: Often
+    /// It compares whole files with a checksum that the service publishes.
+    pub checksums: bool
+}
+
 /// Why a source could not answer.
 @derive(Eq, Show)
 pub enum Failure {
@@ -81,8 +102,11 @@ pub shareable service Source {
 
     /// Everything directly in a folder, in any order, or `Missing` when there is no such folder.
     /// With `enough`, that many entries will do: shunt then only wants to know whether the folder
-    /// is there. A source that leaves this out does not pass it to the `Source` below it either.
-    fn list(_folder: Place, _enough: Option<u64>) -> Vec<Entry> fails { Failure } { fail .CannotList("the source has no listings") }
+    /// is there. A source without listings answers `CannotList`.
+    fn list(folder: Place, enough: Option<u64>) -> Vec<Entry> fails { Failure };
+
+    /// What the source with this name can do. It asks no server and needs no key.
+    fn abilities(source: str) -> Abilities fails { Failure };
 }
 
 /// The end of every chain of sources: it has no files.
@@ -92,4 +116,6 @@ pub layer Source.End: Source {
     fn fetch(_file: Place, _known: Described, _range: Option<Range>) -> Fetched fails { Failure } { fail .NoSource }
 
     fn list(_folder: Place, _enough: Option<u64>) -> Vec<Entry> fails { Failure } { fail .NoSource }
+
+    fn abilities(_source: str) -> Abilities fails { Failure } { fail .NoSource }
 }

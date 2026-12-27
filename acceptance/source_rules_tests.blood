@@ -1,0 +1,44 @@
+namespace acceptance
+
+priv layer NoNetwork = { std.sys.Clock.Fixed, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty }
+
+test "each source says what it can do, without a request or a good key" {
+    let no_key = std.Redacted.new("")
+    provide { NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide {
+            shunt.Source.End
+            shunt.https.Https("web")
+            shunt.https.HttpsWithToken("private", no_key.clone())
+            shunt.s3.S3("s3", shunt.s3.Service {})
+            shunt.gcs.Gcs("gcs", shunt.gcs.Access { login: .Some(.Token(no_key.clone())) })
+            shunt.hf.Hf("hf", shunt.hf.Access { token: .Some(no_key.clone()) })
+        } {
+            for name in ["web", "private"] {
+                assert shunt.Source.abilities(name)? == shunt.Abilities { listing: false, versions: .Depends, old_versions: .Never, checksums: false }
+                let folder = shunt.Place { source: name.clone(), address: "https://h.test", name: "" }
+                assert (try shunt.Source.list(folder, .None)) is .Err(.CannotList(_))
+            }
+            assert shunt.Source.abilities("s3")? == shunt.Abilities { listing: true, versions: .Depends, old_versions: .Never, checksums: false }
+            for name in ["gcs", "hf"] {
+                assert shunt.Source.abilities(name)? == shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }
+            }
+            assert (try shunt.Source.abilities("other")) == .Err(.NoSource)
+            assert http.ClientStubCtrl.request_count() == 0
+        }
+    }
+}
+
+test "a website never stops the listings of a bucket, in any order" {
+    let listing = "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated><Contents><Key>a</Key></Contents><CommonPrefixes><Prefix>b/</Prefix></CommonPrefixes></ListBucketResult>"
+    let config = http.ClientStubConfig { default_reply: .Some(.Ok { status: 200, body: std.bytes.of_str(listing) }) }
+    let bucket = shunt.Place { source: "s3", address: "s3://b", name: "" }
+    let want = [shunt.Entry { name: "a", is_folder: false }, shunt.Entry { name: "b", is_folder: true }]
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move config) } {
+        provide { shunt.Source.End, shunt.s3.S3("s3", shunt.s3.Service {}), shunt.https.Https("web") } {
+            assert shunt.Source.list(bucket, .None)? == want
+        }
+        provide { shunt.Source.End, shunt.https.Https("web"), shunt.s3.S3("s3", shunt.s3.Service {}) } {
+            assert shunt.Source.list(bucket, .None)? == want
+        }
+    }
+}

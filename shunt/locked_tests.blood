@@ -340,6 +340,7 @@ priv layer Source.Outrun(folders: Folders, log: Shared<Mutex<Log>>, state: Share
         known
     }
     fn fetch(file: Place, known: Described, range: Option<Range>) -> Fetched fails { Failure } { Source.fetch(file, known, range)? }
+    ..
 }
 
 test "a recording never reads another version than it writes down" {

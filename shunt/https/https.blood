@@ -16,6 +16,11 @@ pub layer Https(name: str): shunt.Source needs { shunt.Source, http.Client } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         fail .CannotList(NO_LISTINGS)
     }
+
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+        if source != name { return shunt.Source.abilities(source)? }
+        https_abilities()
+    }
 }
 
 /// The same as [[Https]], and it sends this access token with every request. Other sources do not
@@ -35,9 +40,18 @@ pub layer HttpsWithToken(name: str, token: std.Redacted<str>): shunt.Source need
         if folder.source != name { return shunt.Source.list(folder, enough)? }
         fail .CannotList(NO_LISTINGS)
     }
+
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+        if source != name { return shunt.Source.abilities(source)? }
+        https_abilities()
+    }
 }
 
 const NO_LISTINGS: str = "websites cannot be listed"
+
+priv fn https_abilities() -> shunt.Abilities {
+    shunt.Abilities { listing: false, versions: .Depends, old_versions: .Never, checksums: false }
+}
 
 priv fn https_describe(file: shunt.Place) -> shunt.Described needs { http.Client } fails { shunt.Failure } {
     let url = file_url(file.address, file.name)?

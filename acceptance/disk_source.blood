@@ -19,6 +19,10 @@ pub layer Disk(name: str): shunt.Source needs { std.sys.Fs, shunt.Source } {
         let entries = std.sys.Fs.list("${folder.address}/${folder.name}") catch { e => fail disk_failure(e) }
         entries.map { entry => shunt.Entry { name: entry.name.clone(), is_folder: entry.kind is .Dir } }
     }
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+        if source != name { return shunt.Source.abilities(source)? }
+        shunt.Abilities { listing: true, versions: .Always, old_versions: .Never, checksums: false }
+    }
 }
 
 priv fn disk_failure(e: std.sys.IoError) -> shunt.Failure {

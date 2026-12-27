@@ -24,6 +24,11 @@ pub layer S3(name: str, service: Service): shunt.Source needs { shunt.Source, ht
         let (bucket, key) = s3_place(service, folder)?
         provide { Signed(service) } { s3_list(bucket, if key.is_empty() { "" } else { "$key/" }, enough)? }
     }
+
+    fn abilities(source: str) -> shunt.Abilities fails { shunt.Failure } {
+        if source != name { return shunt.Source.abilities(source)? }
+        shunt.Abilities { listing: true, versions: .Depends, old_versions: .Never, checksums: false }
+    }
 }
 
 /// The web address of the bucket, and the name in the whole bucket.
