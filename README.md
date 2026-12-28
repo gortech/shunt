@@ -311,7 +311,7 @@ Besides [the reasons from the source](#when-something-fails), these can come up:
 | `NeedsChanges` | This cannot be sent as one finished file. | Use a set of changes. |
 | `Changed` | Somebody else changed the file after the program saw it. | Read it again and repeat the work. With `.Kept` or `.Recording`, [refresh it](#getting-new-data) first. |
 | `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Look at the file later, or save it again. |
-| `BothNames` | A renamed file is there under its new name, but the old one could not be deleted. | Look at the old one. If nobody has saved it again, delete it. |
+| `BothNames` | A renamed file is there under its new name, and the old one can still be there, too. | Look at the old one. If it is there and nobody has saved it again, delete it. |
 | `StillOpen` | A changed file was still open for writing, so nothing was sent. | Close it before publishing. |
 | `Held` | The file was not sent, because another one that must come first did not arrive. Or files swapped their names, which cannot be sent safely. | Run the work again. Swap names in two sets. |
 | `SetIsOver` | The set was already published or discarded. | Start a new one. |

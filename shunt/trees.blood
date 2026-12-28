@@ -14,9 +14,9 @@ priv fn sets_seen(s: State, set: u64) -> Vec<u64> {
 
 /// What is in a folder for a program in this set: what the source has, with the changes of the set.
 priv fn list_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    let .Some((i, place)) = place_of(folders, path) else { return list_folder(folders, log, state, op, path)? }
+    let .Some((i, place)) = place_of(folders, path) else { return dir_entries(list_folder(folders, log, state, op, path)?) }
     let folder: view Folder = folders.list[i]
-    if folder.writes is .Nothing || !folder.listing { return list_folder(folders, log, state, op, path)? }
+    if folder.writes is .Nothing || !folder.listing { return dir_entries(list_folder(folders, log, state, op, path)?) }
     let over = Shared.with_mutex(state) { mut s => overlay(s, set, place) }
     match over {
         .Gone => fail failure_as_told(log, op, path, folder, .Missing),
@@ -24,27 +24,21 @@ priv fn list_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
         .Closed => fail set_is_over(log, op, path),
         _ => (),
     }
+    if first_listing(state, set, place) is .Some(first) { return dir_entries(changed_entries(state, set, place, first)) }
     let since = number_now(state)
-    let entries = match first_listing(state, set, place) {
-        .Some(first) => first,
-        .None => {
-            let missing: Option<std.sys.IoError> = .None
-            let listed = list_folder(folders, log, state, op, path) catch {
-                e => {
-                    // At the source, it can still be a file that the set has removed.
-                    if !(e.kind is .NotFound || (e.kind is .NotDir && over is .Folder)) { fail e }
-                    missing = .Some(e)
-                    []
-                }
-            }
-            let own = changed_entries(state, set, place, [])
-            if missing is .Some(e) && !(over is .Folder) && own.is_empty() { fail e.clone() }
-            let entries = listed.map { entry => Source.Entry { name: entry.name.clone(), is_folder: entry.kind is .Dir } }
-            tell_listing(state, set, place, entries, changed_entries(state, set, place, entries), since, !(folder.data is .Newest))
-            entries
-        },
+    let missing: Option<std.sys.IoError> = .None
+    let entries = list_folder(folders, log, state, op, path) catch {
+        e => {
+            // At the source, it can still be a file that the set has removed.
+            if !(e.kind is .NotFound || (e.kind is .NotDir && over is .Folder)) { fail e }
+            missing = .Some(e)
+            []
+        }
     }
-    dir_entries(changed_entries(state, set, place, entries))
+    let shown = changed_entries(state, set, place, entries)
+    if missing is .Some(e) && !(over is .Folder) && shown.is_empty() { fail e.clone() }
+    tell_listing(state, set, place, entries, shown, since, !(folder.data is .Newest))
+    dir_entries(move shown)
 }
 
 /// A set goes on with the listing that it saw first.
@@ -158,7 +152,7 @@ priv fn rename_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
     loop {
         let (files, inner) = everything_below(folder, log, state, set, op, from, old)?
         let nodes: Vec<Node> = []
-        let expected: Vec<(Source.Place, Option<Option<u64>>)> = []
+        let expected: Vec<(Source.Place, Slot)> = []
         for file in files {
             let there = moved_place(file, old, new)
             let (two, unchanged) = moved_nodes(folders, log, state, set, op, "${folder.path}/${file.name}", "${other.path}/${there.name}", i, file, j, there)?
@@ -202,7 +196,6 @@ priv fn make_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     let (i, name) = match find(folders, path) {
         .File { folder: i, name } | .Inner { folder: i, name } if !(folders.list[i].writes is .Nothing) => (i, name.clone()),
         _ => {
-            // Making a folder that is already there changes nothing.
             if !fine_if_there || !is_folder(folders, log, state, set, op, path)? { fail read_only(folders, log, op, path) }
             return
         },

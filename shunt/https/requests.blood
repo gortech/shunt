@@ -120,6 +120,9 @@ pub fn described_by_byte(reply: http.ClientResponse) -> shunt.Source.Described f
     shunt.Source.Described { size, version: version(reply), modified: modified(reply) }
 }
 
+/// For a file that was there: when it is missing now, somebody has changed it.
+pub fn gone_is_changed(move why: shunt.Source.Error) -> shunt.Source.Error { if why is .Missing { .Changed } else { why } }
+
 /// Sends a request that changes something, and gives the reply. It follows no redirect. [[check_change]]
 /// reads the status.
 pub fn send_change(move request: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {

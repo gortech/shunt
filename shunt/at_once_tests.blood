@@ -2,9 +2,6 @@ namespace shunt
 
 priv fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
 
-priv fn os(path: str) -> std.path.OsPath { std.path.OsPath.from_str(path) }
-
-/// Everything that is open in the local folder for unsent content.
 priv fn unsent_files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<str> = []
     if !std.sys.Fs.exists(dir)? { return out }
@@ -68,7 +65,7 @@ test "a file that is written in place needs a set of changes" {
                 assert why_not(path) == .Some(.NeedsChanges)
             }
         }
-        for failed in [kind_of(try std.sys.Fs.remove_tree("/data/x"))] { assert failed == .Some(.Other { code: std.os.EROFS }) }
+        assert kind_of(try std.sys.Fs.remove_tree("/data/x")) == .Some(.Other { code: std.os.EROFS })
         assert done(server).is_empty()
     }
 }
@@ -109,7 +106,7 @@ test "a renamed file is sent under its new name before the old one is deleted" {
         assert at_source(server, "b") == .Some("1") && at_source(server, "c") is .None
 
         // Another task saves the old name between the two steps.
-        writing(server) { mut w => { w.broken = Map.new(); w.then = .Some(("b", .Some("saved meanwhile"))) } }
+        writing(server) { mut w => { w.broken = Map.new(); w.after_next_change = .Some(("b", .Some("saved meanwhile"))) } }
         assert kind_of(try std.sys.Fs.rename("/data/b", "/data/d")) is .Some(_)
         assert why_not("/data/b") == .Some(.BothNames(.Changed))
         assert at_source(server, "b") == .Some("saved meanwhile") && at_source(server, "d") == .Some("1")
@@ -117,18 +114,10 @@ test "a renamed file is sent under its new name before the old one is deleted" {
     }
 }
 
-/// A second source, with one file.
-priv layer Source.Web: Source needs { Source } {
-    fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { if file.source == "web" { Source.Described { size: 3, version: .Some("1") } } else { Source.describe(file)? } }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { if file.source == "web" { Source.Fetched { bytes: std.bytes.of_str("web"), version: .Some("1") } } else { Source.fetch(file, known, range)? } }
-    fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { Source.list(folder, enough)? }
-    fn abilities(source: str) -> Abilities fails { Source.Error } { Source.abilities(source)? }
-}
-
 test "a copy can come from a folder that is only read" {
     let server = serving_all([("a", "1"), ("b", "2")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Replace), Folder { path: "/read", source: "web", address: "w://", ..data() }]), Source.Scripted(server), Writer.Scripted(server), Source.Web, std.sys.Clock.Fixed, Remote } {
+    provide { std.sys.MemFs, Folders([open_to(.Replace), Folder { path: "/read", source: "web", address: "w://", ..data() }]), Source.Scripted(server), Writer.Scripted(server), Source.Fixed("web", "web"), std.sys.Clock.Fixed, Remote } {
         assert std.sys.Fs.copy_file("/read/page", "/data/page")? == 3
         assert std.sys.Fs.copy_file("/data/a", "/data/b")? == 1
         assert at_source(server, "page") == .Some("web") && at_source(server, "b") == .Some("1")
@@ -148,7 +137,7 @@ test "a folder that the program makes is there, and nothing is sent" {
             assert kind_of(try std.sys.Fs.create_dir("/data/a")) is .Some(.Exists)
             assert kind_of(try std.sys.Fs.make_dir_all("/data/f")) is .Some(.Exists)
             assert std.sys.Fs.stat("/data/a/b")?.kind is .Dir
-            std.sys.Fs.sync_dir_os(os("/data/a"))?
+            std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/data/a"))?
             if listing { assert names_in("/data")? == "a/ f" && names_in("/data/a")? == "b/" && names_in("/data/a/b")? == "" }
             assert done(server).is_empty()
         }
@@ -163,5 +152,17 @@ test "cleaning removes what a crash has left of unsent files" {
         for name in ["unsent-notes", "unsent-1-2-mine", "unsent-1-2", "sent-1-2-3"] { std.sys.Fs.make_dir_all("/kept/$name")? }
         assert clean("/kept")? == 5
         assert listed_at("/kept") == "in_use.lock sent-1-2-3/ unsent-1-2-mine/ unsent-1-2/ unsent-notes/"
+    }
+}
+
+test "cleaning knows the name that unsent_dir makes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        let own = unsent_dir(state, "/kept")?
+        std.sys.Fs.write("$own/9", bytes("12345"))?
+        std.sys.Fs.write("/kept/in_use.lock", [])?
+        assert clean("/kept")? == 5
+        assert listed_at("/kept") == "in_use.lock"
     }
 }

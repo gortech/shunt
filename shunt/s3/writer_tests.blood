@@ -147,13 +147,9 @@ test "the details of an empty file are taken too" {
     }
 }
 
-/// What a folder at `s3://b` says about its checks, with these answers in turn.
 priv fn checked(config: Config, level: shunt.Folder.Level, move replies: Vec<http.StubReply>) -> (Result<shunt.Writer.Checks, shunt.Source.Error>, Vec<str>) needs { std.sys.Clock } fails { shunt.Folder.Error } {
     provide { http.Client.Stub(http.ClientStubConfig {}), InTurn(replies), shunt.Folders([]), Source("s3", config) } {
-        let got: Result<shunt.Writer.Checks, shunt.Source.Error> = match try shunt.Writer.checks(place("s3://b/dir", ""), level) {
-            .Ok(checks) => .Ok(checks),
-            .Err(why) => .Err(why.clone()),
-        }
+        let got = try shunt.Writer.checks(place("s3://b/dir", ""), level)
         for request in http.ClientStubCtrl.requests() {
             assert request.headers.get("If-Match") == .Some("\"shunt-check\"") && request.body.len() == 0
         }
@@ -199,13 +195,9 @@ test "Amazon is not asked about its checks" {
     }
 }
 
-/// Whether `s3://b/dir/f` has the bytes `hello`, when the service answers like this.
 priv fn compared(next: http.StubReply) -> Result<Option<bool>, shunt.Source.Error> needs { http.ClientStubCtrl, shunt.Writer } {
     answer(next.clone())
-    let got: Result<Option<bool>, shunt.Source.Error> = match try shunt.Writer.same(place("s3://b/dir", "f"), known("\"v1\""), std.bytes.of_str("hello")) {
-        .Ok(same) => .Ok(same),
-        .Err(why) => .Err(why.clone()),
-    }
+    let got = try shunt.Writer.same(place("s3://b/dir", "f"), known("\"v1\""), std.bytes.of_str("hello"))
     assert asked() == ["HEAD https://s3.test/b/dir/f"]
     assert sent_header(0, "If-Match") == .Some("\"v1\"") && sent_header(0, "x-amz-checksum-mode") == .Some("ENABLED")
     got

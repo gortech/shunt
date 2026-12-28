@@ -132,18 +132,18 @@ test "a folder in a bucket is refreshed, and then its older copies are removed" 
 
 priv fn written_url(name: str) -> str needs { std.sys.Env } { "${setting("SERVICE")}/written/$name" }
 
-/// What anyone sees of a file in the bucket, without shunt.
 priv fn in_bucket(name: str) -> str needs { std.sys.Env, http.Client } fails { http.ClientError } {
     let reply = http.Client.get(written_url(name))?
     if reply.status == 200 { std.text.from_utf8_lossy(reply.body) } else { "${reply.status}" }
 }
 
-priv fn writer() -> shunt.s3.Config needs { std.sys.Env } {
-    shunt.s3.Config { endpoint: .Some(setting("SERVICE")), keys: .Some(shunt.s3.Keys { id: "writer", secret: std.Redacted.new("writer-secret") }) }
+priv fn as_user(id: str, secret: str) -> shunt.s3.Config needs { std.sys.Env } {
+    shunt.s3.Config { endpoint: .Some(setting("SERVICE")), keys: .Some(shunt.s3.Keys { id: id.clone(), secret: std.Redacted.new(secret.clone()) }) }
 }
 
-/// Why a program with this folder does not start.
-priv fn start_with(folder: shunt.Folder, config: shunt.s3.Config) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
+priv fn writer() -> shunt.s3.Config needs { std.sys.Env } { as_user("writer", "writer-secret") }
+
+priv fn why_not_started(folder: shunt.Folder, config: shunt.s3.Config) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
     let folders: Vec<shunt.Folder> = [folder.clone()]
     provide { shunt.Folders(folders), shunt.s3.Source("private", config), shunt.Remote } { "started" } catch { shunt.Folder.Error { why, .. } => why }
 }
@@ -157,8 +157,8 @@ test "files are added, replaced, renamed and deleted in a real bucket" {
         for (name, value) in details { request.headers.set(name, value)? }
         assert http.Client.execute(request)?.status == 200
         let strict = shunt.Folder { path: "/data", source: "private", address: "s3://written/one", writes: .Delete, listing: true }
-        assert start_with(strict, writer()).contains("`strict: false`")
-        assert start_with(shunt.Folder { writes: .Replace, ..strict.clone() }, writer()) == "started"
+        assert why_not_started(strict, writer()).contains("`strict: false`")
+        assert why_not_started(shunt.Folder { writes: .Replace, ..strict.clone() }, writer()) == "started"
 
         provide { shunt.Folders([shunt.Folder { strict: false, ..strict.clone() }]), shunt.s3.Source("private", writer()), shunt.Remote } {
             // The checks at the start have left nothing.
@@ -173,7 +173,6 @@ test "files are added, replaced, renamed and deleted in a real bucket" {
             let reply = http.Client.head(written_url("one/renamed.png"))?
             for (name, value) in details { assert (reply.headers.get(name) ?? "") == value }
 
-            // Somebody else saves the file after this program has read it.
             assert std.sys.Fs.read_text("/data/plain.txt")? == "plain"
             assert http.Client.put(written_url("one/plain.txt"), .Bytes { data: std.bytes.of_str("theirs") })?.status == 200
             assert (try std.sys.write_text("/data/plain.txt", "mine")).is_err()
@@ -246,8 +245,7 @@ test "a set of changes arrives in a real bucket, with a database in it" {
 @timeout(ms: 60_000)
 test "a key that may not read cannot write either, and the program learns why" {
     provide { Here, http.ClientFetch(local()) } {
-        let config = shunt.s3.Config { endpoint: .Some(setting("SERVICE")), keys: .Some(shunt.s3.Keys { id: "blind", secret: std.Redacted.new("blind-secret") }) }
-        provide { shunt.Folders([shunt.Folder { path: "/data", source: "private", address: "s3://dropbox", writes: .Add }]), shunt.s3.Source("private", config), shunt.Remote } {
+        provide { shunt.Folders([shunt.Folder { path: "/data", source: "private", address: "s3://dropbox", writes: .Add }]), shunt.s3.Source("private", as_user("blind", "blind-secret")), shunt.Remote } {
             assert (try std.sys.write_text("/data/new.txt", "1")).is_err()
             assert shunt.Control.why("/data/new.txt") is .Some(shunt.Cause { why: .Source(.Forbidden), .. })
         }

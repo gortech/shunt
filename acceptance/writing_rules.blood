@@ -42,6 +42,8 @@ pub fn broken_writing_rules(source: str, address: str, reset: () -> (), put: (Tr
                     put(.None)
                     let there = now(name) ?? "nothing"
                     if there != left { lines.push("$how: then the server has $there, not $left") }
+                    let moved = now("new name") ?? "nothing"
+                    if op == "rename" && moved != OLD { lines.push("$how: then the server has $moved under the new name, not $OLD") }
                     let read = std.sys.Fs.read_text("/data/$name") catch { _ => "nothing" }
                     if want == "done" && read != left { lines.push("$how: then the program reads $read, not $left") }
                 }
@@ -51,7 +53,6 @@ pub fn broken_writing_rules(source: str, address: str, reset: () -> (), put: (Tr
     std.text.join(lines, "\n")
 }
 
-/// Each change in each trouble, what the program gets, and what the server has then.
 priv fn after_changes() -> Vec<(str, Trouble, str, str)> {
     let out: Vec<(str, Trouble, str, str)> = [
         ("add", .None, "done", MINE), ("add", .Saved, "Changed", THEIRS), ("add", .LostAnswer, "done", MINE),

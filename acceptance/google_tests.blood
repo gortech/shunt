@@ -167,7 +167,6 @@ test "files are added, replaced, renamed and deleted in a Google bucket, also as
             std.sys.Fs.rename("/data/there.txt", "/data/renamed.txt")?
             assert std.sys.Fs.read_text("/data/renamed.txt")? == "replaced" && !std.sys.Fs.exists("/data/there.txt")?
 
-            // Somebody else saves the file after this program has read it.
             assert upload("written/renamed.txt", std.bytes.of_str("theirs"), owner)?.status == 200
             assert (try std.sys.write_text("/data/renamed.txt", "mine")).is_err()
             assert (try std.sys.Fs.remove("/data/renamed.txt")).is_err()

@@ -9,7 +9,6 @@ priv struct Departure {
 /// The changes of a set that was published, deletions last, and the order in which they are sent.
 priv struct Departures {
     list: Vec<Departure>
-    /// The files that are deleted.
     leaving: Set<str>
     /// For each step, the changes that are sent together.
     steps: Vec<Vec<u64>>
@@ -67,7 +66,7 @@ priv fn forget_set(state: Shared<Mutex<State>>, set: u64) needs { std.sys.Fs } {
 priv fn close_changes(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64) -> Departures needs { std.sys.Fs } {
     if !(Shared.with_mutex(state) { mut s => s.sets.contains(set) }) {
         // They were started with another `Remote`.
-        return Departures { list: [], leaving: Set.new(), steps: [], after: [], failed: [cause_of(log, "", "", .SetIsOver)] }
+        return Departures { list: [], leaving: Set.new(), steps: [], after: [], failed: [cause_of(log, "publish", "", "", .SetIsOver)] }
     }
     let unused: Vec<str> = []
     let (list, blocked) = Shared.with_mutex(state) { mut s =>
@@ -93,12 +92,12 @@ priv fn close_changes(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set:
         (list, blocked)
     }
     remove_local(unused)
-    let failed = blocked.map { found => cause_of(log, found.0.path, found.0.file.source, found.1) }
+    let failed = blocked.map { found => cause_of(log, "publish", found.0.path, found.0.file.source, found.1.clone()) }
     list.sort_by_key { change => change.node.draft is .None }
     let after = must_follow(list)
     let steps = steps_of(after)
     if steps.is_empty() && !after.is_empty() {
-        failed = list.map { change => cause_of(log, change.node.path, change.node.file.source, .Held("files changed places, and there is no order in which none of them could get lost")) }
+        failed = list.map { change => cause_of(log, "publish", change.node.path, change.node.file.source, .Held("files changed places, and there is no order in which none of them could get lost")) }
         end_departures(state, list)
         list = []
     }
@@ -106,12 +105,6 @@ priv fn close_changes(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set:
     for change in list { if change.node.draft is .None { let _ = leaving.insert(place_key(change.node.file)) } }
     if !leaving.is_empty() { steps.push([i for i in after.len()..list.len()]) }
     Departures { list, leaving, steps, after, failed }
-}
-
-priv fn cause_of(log: Shared<Mutex<Log>>, path: str, source: str, why: Cause.Why) -> Cause {
-    let cause = Cause { op: "publish", path: path.clone(), source: .Some(source.clone()), why: why.clone() }
-    add(log, cause)
-    cause
 }
 
 priv fn is_changed(s: State, node: Node) -> bool {

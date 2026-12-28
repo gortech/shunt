@@ -4,8 +4,7 @@ namespace acceptance
 /// manuals say, and fails a request that has none.
 pub struct Bucket {
     pub files: Map<str, (Vec<u8>, u64)> = Map.new()
-    /// The number of the last version.
-    pub last: u64 = 1
+    pub last_version: u64 = 1
     pub trouble: Trouble = .None
 }
 
@@ -19,11 +18,10 @@ pub layer Buckets(bucket: Shared<Mutex<Bucket>>): http.Client needs { http.Clien
 }
 
 pub fn save(mut b: Bucket, name: str, bytes: Vec<u8>) {
-    b.last += 1
-    b.files.insert(name.clone(), (bytes.clone(), b.last))
+    b.last_version += 1
+    b.files.insert(name.clone(), (bytes.clone(), b.last_version))
 }
 
-/// What stands in the way of a change. The connection is gone for every request.
 priv fn in_the_way(b: Bucket, forbidden: http.StubReply, refused: http.StubReply) -> Option<http.StubReply> {
     match b.trouble {
         .MayNotWrite => .Some(forbidden.clone()),
@@ -52,7 +50,6 @@ priv fn body_of(req: http.ClientRequest) -> Vec<u8> { if req.body is .Bytes { da
 
 priv fn number_in(text: str) -> u64 { std.num.parse_u64(std.text.trim_matches(text, "\"")) ?? 999 }
 
-/// The names below `prefix`, up to the next `/`.
 priv fn entries_below(b: Bucket, prefix: str) -> Vec<str> {
     let found: Set<str> = Set.new()
     for name in b.files.keys() {
@@ -103,7 +100,7 @@ priv fn from_s3(mut b: Bucket, req: http.ClientRequest) -> http.StubReply {
             _ => return s3_error(400, "NoCondition"),
         }
         if method == "DELETE" { return changed_to(mut b, name, .None, expected, said(204, [], "")) }
-        return changed_to(mut b, name, .Some(body_of(req)), expected, said(200, [("ETag", "\"${b.last + 1}\"")], ""))
+        return changed_to(mut b, name, .Some(body_of(req)), expected, said(200, [("ETag", "\"${b.last_version + 1}\"")], ""))
     }
     let .Some((bytes, version)) = b.files.lookup(name) else { return s3_error(404, "NoSuchKey") }
     let etag = "\"$version\""
@@ -134,7 +131,7 @@ priv fn from_google(mut b: Bucket, req: http.ClientRequest) -> http.StubReply {
         let expected = std.num.parse_u64(std.url.query_param(query, "ifGenerationMatch") ?? "") ?? return google_error(400, "no condition")
         if method == "DELETE" { return changed_to(mut b, google_name(req.url), .None, expected, said(204, [], "")) }
         let (name, bytes) = uploaded(body_of(req)) ?? return google_error(400, "not two parts")
-        let reply = said(200, [], about(bytes, b.last + 1))
+        let reply = said(200, [], about(bytes, b.last_version + 1))
         return changed_to(mut b, name, .Some(bytes), expected, reply)
     }
     if req.url.contains("/o?") {
@@ -164,25 +161,24 @@ priv struct Uploaded {
     name: str
 }
 
-/// The name and the bytes in an upload with two parts. The first line separates them and ends the last one.
 priv fn uploaded(body: Vec<u8>) -> Option<(str, Vec<u8>)> {
-    let find = std.bytes.of_str("\r\n\r\n")
-    let line = body[..std.bytes.find(body, 0, body.len(), std.bytes.of_str("\r\n"))].to_vec()
-    let next = std.bytes.of_str("\r\n")
-    next.append_cloned(line)
-    let end = next.clone()
-    end.append_move(std.bytes.of_str("--\r\n"))
-    if body.len() < end.len() || body[body.len() - end.len()..] != end { return .None }
-    let about = std.bytes.find(body, 0, body.len(), find) + 4
-    let middle = std.bytes.find(body, 0, body.len(), next)
-    let start = std.bytes.find(body, middle + 2, body.len(), find) + 4
-    if about > middle || start > body.len() - end.len() { return .None }
-    let object = std.json.decode<Uploaded>(std.text.from_utf8_lossy(body[about..middle])) catch { _ => return .None }
-    .Some((object.name, body[start..body.len() - end.len()].to_vec()))
+    let blank_line = std.bytes.of_str("\r\n\r\n")
+    let boundary = body[..std.bytes.find(body, 0, body.len(), std.bytes.of_str("\r\n"))].to_vec()
+    let delimiter = std.bytes.of_str("\r\n")
+    delimiter.append_cloned(boundary)
+    let closing = delimiter.clone()
+    closing.append_move(std.bytes.of_str("--\r\n"))
+    if body.len() < closing.len() || body[body.len() - closing.len()..] != closing { return .None }
+    let metadata_start = std.bytes.find(body, 0, body.len(), blank_line) + 4
+    let middle = std.bytes.find(body, 0, body.len(), delimiter)
+    let start = std.bytes.find(body, middle + 2, body.len(), blank_line) + 4
+    if metadata_start > middle || start > body.len() - closing.len() { return .None }
+    // A server that splits on the boundary would cut the content off at one inside it.
+    if std.bytes.find(body, start, body.len() - closing.len(), delimiter) != body.len() - closing.len() { return .None }
+    let object = std.json.decode<Uploaded>(std.text.from_utf8_lossy(body[metadata_start..middle])) catch { _ => return .None }
+    .Some((object.name, body[start..body.len() - closing.len()].to_vec()))
 }
 
 priv fn said(status: u16, pairs: Vec<(str, str)>, body: str) -> http.StubReply {
-    let headers = http.ClientHeaders.new()
-    for (name, value) in pairs { headers.set(name, value) catch { _ => assert false } }
-    .Ok { status, headers, body: std.bytes.of_str(body) }
+    .Ok { status, headers: headers_of(pairs), body: std.bytes.of_str(body) }
 }

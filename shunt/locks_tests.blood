@@ -25,7 +25,6 @@ test "locks keep the parts of a program apart, as on a disk" {
     }
 }
 
-/// What each lock gives, on two descriptors of one file.
 priv fn locking(path: str, steps: Vec<(u8, std.os.FlockMode)>) -> Vec<bool> needs { std.sys.Fs } fails { std.sys.IoError } {
     let one = std.sys.Fs.open(path, .ReadWrite)?
     defer std.sys.Fs.close_quiet(move one)

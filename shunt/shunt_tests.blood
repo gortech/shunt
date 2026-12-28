@@ -3,7 +3,6 @@ namespace shunt
 pub struct Server {
     files: Map<str, Vec<u8>> = Map.new()
     version: str = "v1"
-    /// Files that a program or another writer has changed, with a version of their own.
     versions: Map<str, str> = Map.new()
     modified: Option<std.time.Timestamp> = .None
     broken: Option<Source.Error> = .None
@@ -85,15 +84,18 @@ priv fn given(version: str) -> Option<str> {
     if version.is_empty() { .None } else { .Some(version.clone()) }
 }
 
-priv fn serving(name: str, text: str) -> Shared<Mutex<Server>> {
+priv fn serving_all(files: Vec<(str, str)>) -> Shared<Mutex<Server>> {
     let server = Server {}
-    server.files.insert(name.clone(), std.bytes.of_str(text))
+    for (name, text) in files { server.files.insert(name.clone(), std.bytes.of_str(text)) }
     Shared.new_mutex<Server>(server)
 }
+
+priv fn serving(name: str, text: str) -> Shared<Mutex<Server>> { serving_all([(name.clone(), text.clone())]) }
 
 priv fn change(server: Shared<Mutex<Server>>, name: str, text: str, version: str) {
     Shared.with_mutex(server) { mut s =>
         s.files.insert(name.clone(), std.bytes.of_str(text))
+        let _ = s.versions.remove(name)
         s.version = version.clone()
     }
 }

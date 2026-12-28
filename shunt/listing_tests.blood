@@ -4,11 +4,7 @@ priv fn with_listing() -> Folder {
     Folder { listing: true, ..data() }
 }
 
-priv fn holding(names: Vec<str>) -> Shared<Mutex<Server>> {
-    let server = Server {}
-    for name in names { server.files.insert(name.clone(), std.bytes.of_str(name)) }
-    Shared.new_mutex<Server>(server)
-}
+priv fn holding(names: Vec<str>) -> Shared<Mutex<Server>> { serving_all(names.map { name => (name.clone(), name.clone()) }) }
 
 priv fn lists(server: Shared<Mutex<Server>>) -> Vec<str> {
     Shared.with_mutex(server) { mut s => s.lists.clone() }

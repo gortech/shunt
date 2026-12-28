@@ -25,7 +25,8 @@ priv fn first_token(login: Login) -> str needs { std.sys.Clock, LoginConnection 
 }
 
 priv fn sent_form() -> str needs { http.ClientStubCtrl } {
-    match http.ClientStubCtrl.requests()[0].body {
+    let sent = http.ClientStubCtrl.requests()
+    match sent[sent.len() - 1].body {
         .Text { data } => data.clone(),
         _ => "",
     }

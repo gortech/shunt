@@ -26,13 +26,14 @@ pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Cloc
     fn discard_set(set: u64) { forget_set(state, set) }
     fn close_set(set: u64) -> Departures { close_changes(log, state, set) }
     fn send_change(change: Departure, leaving: Set<str>) -> Option<Cause> { send_departure(folders, log, state, change, leaving) }
-    fn hold(change: Departure, why: str) -> Cause { cause_of(log, change.node.path, change.node.file.source, .Held(why.clone())) }
+    fn hold(change: Departure, why: str) -> Cause { cause_of(log, "publish", change.node.path, change.node.file.source, .Held(why.clone())) }
     fn end_changes(all: Departures) { end_departures(state, all.list) }
 
     fn read_in(set: u64, op: str, path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, set, op, path, mut into)? }
     fn open_in(set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 fails { std.sys.IoError } { open_file(folders, log, state, set, op, path, how)? }
     fn stat_in(set: u64, op: str, path: str) -> std.sys.Stat fails { std.sys.IoError } { stat_path(folders, log, state, set, op, path)? }
     fn exists_in(set: u64, op: str, path: str) -> bool fails { std.sys.IoError } { path_exists(folders, log, state, set, op, path)? }
+    fn read_link_in(set: u64, path: str) -> str fails { std.sys.IoError } { not_a_link(folders, log, state, set, path)? }
     fn list_in(set: u64, op: str, dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { list_path(folders, log, state, set, op, dir)? }
     fn sync_dir_in(set: u64, dir: str) fails { std.sys.IoError } { sync_folder(folders, log, state, set, dir)? }
     fn make_dir_in(set: u64, op: str, path: str, fine_if_there: bool) fails { std.sys.IoError } { make_folder(folders, log, state, set, op, path, fine_if_there)? }
@@ -67,7 +68,7 @@ pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Cloc
     fn exists(path: str) -> bool fails { std.sys.IoError } { path_exists(folders, log, state, 0, "exists", path)? }
     fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } { path_exists(folders, log, state, 0, "exists_os", text(log, "exists_os", path)?)? }
     fn resolve(path: str) -> str fails { std.sys.IoError } { resolve_path(folders, log, path)? }
-    fn read_link(path: str) -> str fails { std.sys.IoError } { not_a_link(folders, log, state, path)? }
+    fn read_link(path: str) -> str fails { std.sys.IoError } { not_a_link(folders, log, state, 0, path)? }
 
     fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { list_path(folders, log, state, 0, "list", dir)? }
     fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } { std.os.DirListing { entries: list_path(folders, log, state, 0, "list_lossless", dir)?, invalid: [] } }
@@ -256,8 +257,8 @@ priv fn resolve_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, path: str
     }
 }
 
-priv fn not_a_link(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) -> str needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    let _ = stat_path(folders, log, state, 0, "read_link", path)?
+priv fn not_a_link(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, path: str) -> str needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let _ = stat_path(folders, log, state, set, "read_link", path)?
     fail refuse_path(folders, log, "read_link", path, .NotSupported, std.os.EINVAL)
 }
 
@@ -278,7 +279,6 @@ priv fn sync_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     if !is_folder(folders, log, state, set, "sync_dir_os", path)? { fail unsupported(folders, log, "sync_dir_os", path) }
 }
 
-/// In a folder that is only read, that is the reason.
 priv fn impossible(folders: CheckedFolders, log: Shared<Mutex<Log>>, op: str, path: str) -> std.sys.IoError {
     match find(folders, path) {
         .Root(i) | .File { folder: i, .. } | .Inner { folder: i, .. } if !(folders.list[i].writes is .Nothing) => unsupported(folders, log, op, path),

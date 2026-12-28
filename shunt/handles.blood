@@ -21,9 +21,7 @@ priv struct Opened {
     /// Where the last read ended, and how many bytes were read in order up to there.
     read_to: u64 = 0
     in_order: u64 = 0
-    /// The set it was opened in.
     set: u64 = 0
-    /// The unsent content that it reads and writes.
     draft: Option<u64> = .None
     may_write: bool = false
     appends: bool = false
@@ -105,9 +103,15 @@ priv fn fetch_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex
             if noted { fetch_noted(folder, opened.file, known, .None)? } else { fetch_checked(folder, opened.file, known, .None, known.size)? }
         } catch { failure => fail source_failed(log, op, opened.path, folder, gone(folder, failure)) }
     }
+    keep_whole(folder, log, state, op, mut opened, move bytes)?
+}
+
+/// Keeps all bytes of a file and returns its note. `opened` then has its fingerprint.
+priv fn keep_whole(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, move bytes: Vec<u8>) -> Note needs { std.sys.Fs } fails { std.sys.IoError } {
     fix_bytes(mut opened, sha256_of(bytes))
+    let known = opened.known.clone()
     if known.size > 0 { keep(state, keep_dir(folder, opened), .Whole, piece_entry(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
-    Note.File { known, sha256: opened.sha256.clone() }
+    .File { known, sha256: opened.sha256.clone() }
 }
 
 priv fn fix_bytes(mut opened: Opened, sha256: str) {
@@ -360,7 +364,8 @@ priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
 /// another thread has read on since: moving back then would give that thread's bytes twice.
 priv fn read_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, max_bytes: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let n = std.num.min(max_bytes, std.sys.READ_SPARE)
-    let size = stat_opened(log, state, op, fd)?.len
+    // An unknown descriptor fails in [[read_fd]].
+    let size = Shared.with_mutex(state) { mut s => size_of(s, fd) }
     let at = move_position(state, fd, n, size)
     read_fd(folders, log, state, op, fd, at, n, mut into) catch {
         e => {
@@ -372,6 +377,11 @@ priv fn read_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
             fail e
         }
     }
+}
+
+priv fn size_of(s: State, fd: i32) -> u64 {
+    let .Some(opened) = s.files.get_view(fd) else { return 0 }
+    if opened.draft is .Some(id) { draft_size(s, id) } else { opened.known.size }
 }
 
 priv fn move_position(state: Shared<Mutex<State>>, fd: i32, n: u64, size: u64) -> u64 {

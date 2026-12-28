@@ -61,7 +61,7 @@ priv fn gcs_change(config: Config, token: str, change: shunt.Writer.Change) -> O
     let reply = shunt.https.send_change(move request)?
     google_refusal(reply, config, token) catch {
         // It was there with this version.
-        why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
+        why => fail shunt.https.gone_is_changed(why)
     }
     if change.bytes is .None {
         shunt.https.check_change(reply, 204)?
@@ -71,7 +71,6 @@ priv fn gcs_change(config: Config, token: str, change: shunt.Writer.Change) -> O
     .Some(described(std.text.from_utf8_lossy(reply.body))?)
 }
 
-/// One request with two parts: what the file is, and its bytes.
 priv fn upload(config: Config, bucket: str, object: Object, condition: str, bytes: [u8]) -> http.ClientRequest fails { shunt.Source.Error } {
     // Google wants the same type in both parts, and takes this one for a file without any.
     let kind = if object.content_type.is_empty() { "application/octet-stream" } else { object.content_type.clone() }
@@ -97,26 +96,22 @@ priv fn separator(about: str, bytes: [u8]) -> str {
     }
 }
 
-/// The details of the version whose bytes are sent.
-priv fn details_of(config: Config, token: str, origin: shunt.Source.Place, known: shunt.Source.Described) -> Object needs { http.Client } fails { shunt.Source.Error } {
-    let place = gcs_place(origin)?
+/// Google's answer about a file that was there.
+priv fn ask_of_known(config: Config, token: str, file: shunt.Source.Place, question: str) -> str needs { http.Client } fails { shunt.Source.Error } {
+    let place = gcs_place(file)?
     let (name, _) = versioned(config, place.name)
-    let question = "o/${encoded(name)}?fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata,metageneration&generation=${encoded(known.version ?? "")}"
-    let text = ask(config, token, storage_url(config, "storage", place.bucket, question)) catch {
-        why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
-    }
+    ask(config, token, storage_url(config, "storage", place.bucket, "o/${encoded(name)}?$question")) catch { why => fail shunt.https.gone_is_changed(why) }
+}
+
+priv fn details_of(config: Config, token: str, origin: shunt.Source.Place, known: shunt.Source.Described) -> Object needs { http.Client } fails { shunt.Source.Error } {
+    let text = ask_of_known(config, token, origin, "fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata,metageneration&generation=${encoded(known.version ?? "")}")?
     std.json.decode<Object>(text) catch { _ => fail .BadReply("no details of the file") }
 }
 
 /// Compares with the MD5 that Google keeps for every file that was sent in one piece. Its CRC32C is too short to
 /// rely on when a wrong yes would lose a change.
 priv fn gcs_same(config: Config, token: str, file: shunt.Source.Place, known: shunt.Source.Described, bytes: [u8]) -> Option<bool> needs { http.Client } fails { shunt.Source.Error } {
-    let place = gcs_place(file)?
-    let (name, _) = versioned(config, place.name)
-    let question = "o/${encoded(name)}?fields=size,md5Hash&ifGenerationMatch=${encoded(known.version ?? "")}"
-    let text = ask(config, token, storage_url(config, "storage", place.bucket, question)) catch {
-        why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
-    }
+    let text = ask_of_known(config, token, file, "fields=size,md5Hash&ifGenerationMatch=${encoded(known.version ?? "")}")?
     let sum = std.json.decode<Sum>(text) catch { _ => fail .BadReply("no size") }
     if sum.md5.is_empty() { return .None }
     .Some(sum.size == "${bytes.len()}" && sum.md5 == std.enc.base64_str(std.crypto.md5(bytes), .Standard))

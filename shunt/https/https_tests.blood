@@ -115,13 +115,9 @@ test "fetch reports the version of its own reply, never the one it asked for" {
     assert fetch(reply(200, [], "abcdefghi")?, asked, .None)?.version == .None
 }
 
-/// A change that the server answers like this.
 priv fn changed(move answer: http.StubReply) -> Result<(), shunt.Source.Error> {
     provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(move answer) }) } {
-        match try { check_change(send_change(http.ClientRequest.put("https://h.test/f"))?, 200)? } {
-            .Ok(_) => .Ok(()),
-            .Err(why) => .Err(why.clone()),
-        }
+        try { let _ = check_change(send_change(http.ClientRequest.put("https://h.test/f"))?, 200)? }
     }
 }
 

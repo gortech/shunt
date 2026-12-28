@@ -44,6 +44,11 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
     }
 }
 
+priv fn s3_url(config: Config, file: shunt.Source.Place) -> str fails { shunt.Source.Error } {
+    let (bucket, key) = s3_place(config, file)?
+    shunt.https.file_url(bucket, key)?
+}
+
 /// The web address of the bucket, and the name in the whole bucket.
 priv fn s3_place(config: Config, place: shunt.Source.Place) -> (str, str) fails { shunt.Source.Error } {
     nothing_empty(config)?

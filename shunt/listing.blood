@@ -1,11 +1,11 @@
 namespace shunt
 
-priv fn list_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn list_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<Source.Entry> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let (i, place) = place_of(folders, path) ?? return fail unsupported(folders, log, op, path)
     let folder: view Folder = folders.list[i]
     if !folder.listing { fail unsupported(folders, log, op, path) }
     match note_of(folder, log, state, op, path, inside(place))? {
-        .Some(.Listing(entries)) => return dir_entries(move entries),
+        .Some(.Listing(entries)) => return entries,
         .Some(.Forbidden) => fail failure_as_told(log, op, path, folder, .Forbidden),
         .Some(_) => fail nothing_inside(folder, log, op, path, place),
         .None => (),
@@ -23,12 +23,12 @@ priv fn list_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     }
     note_down(folder, log, state, op, path, inside(place), .Listing(entries.clone()))?
     drop_if_sent(folder, log, state, op, path, place, since)?
-    dir_entries(move entries)
+    entries
 }
 
 /// Forgets what was just noted if a change was sent since the source was asked: it may be out of date.
 priv fn drop_if_sent(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, place: Source.Place, since: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let sent = Shared.with_mutex(state) { mut s => s.sent.lookup(object_key(place)) ?? 0 }
+    let sent = Shared.with_mutex(state) { mut s => sent_at(s, object_key(place)) }
     if sent <= since { return }
     change_at(folder, log, state, op, path, place, .Drop)?
     change_at(folder, log, state, op, path, inside(place), .Drop)?

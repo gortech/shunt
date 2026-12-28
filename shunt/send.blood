@@ -178,9 +178,7 @@ priv fn with_date(folder: Folder, file: Source.Place, known: Source.Described) -
 priv fn kept_note(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, known: Source.Described, bytes: Vec<u8>) -> Note needs { std.sys.Fs } fails { std.sys.IoError } {
     if folder.fetch is .Pieces { return unhashed(known) }
     let opened = Opened { folder: 0, path: path.clone(), file: file.clone(), known: known.clone(), key: "" }
-    fix_bytes(mut opened, sha256_of(bytes))
-    if known.size > 0 { keep(state, keep_dir(folder, opened), .Whole, piece_entry(opened, piece_size(.Whole, known), 0), bytes.clone()) catch { e => fail keep_failed(log, op, path, folder, e.kind) } }
-    .File { known: known.clone(), sha256: opened.sha256.clone() }
+    keep_whole(folder, log, state, op, mut opened, bytes.clone())?
 }
 
 /// Puts a file into the remembered listings above it, or takes it out, with every folder that is empty then.
@@ -194,7 +192,7 @@ priv fn change_listings(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<M
         place = above(place)
         change_at(folder, log, state, op, path, inside(place), if is_there { .Has(entry) } else { .Lacks(entry) })?
         // Another task has saved something in the folder that was empty.
-        if !is_there && is_folder && (Shared.with_mutex(state) { mut s => s.sent.lookup(below) ?? 0 }) > event { return change_at(folder, log, state, op, path, inside(place), .Drop)? }
+        if !is_there && is_folder && (Shared.with_mutex(state) { mut s => sent_at(s, below) }) > event { return change_at(folder, log, state, op, path, inside(place), .Drop)? }
         is_folder = true
         if place.name.is_empty() { return }
         if is_there {

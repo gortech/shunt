@@ -1,10 +1,7 @@
 namespace shunt
 
-/// Does many things with the files below `top` and tells what each of them gave. At the start, there are
-/// `a` with "first", and `dir/b` and `dir/sub/c`.
 priv fn tour(top: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<str> = []
-    // Writing in place, at a position and at the end.
     if true {
         let fd = std.sys.Fs.open("$top/a", .ReadWrite)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -24,7 +21,6 @@ priv fn tour(top: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError 
         std.sys.Fs.write_all(end, bytes("2"))?
     }
     out.push("appended ${text_at("$top/a").ends_with("12")}")
-    // Every way to open a file that is there, and one that is not.
     for how in [std.sys.OpenHow.Read, .WriteOnly, .ReadWrite, .ReadWriteNoFollow, .CreateNew, .ReadWriteCreateNew, .ReadCreate, .ReadWriteCreate, .Append, .Truncate, .ReadWriteCreateTrunc] {
         std.sys.Fs.write("$top/there", bytes("t"))?
         let there = open_kind("$top/there", how)
@@ -35,17 +31,15 @@ priv fn tour(top: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError 
     out.push("open in a missing file ${open_kind("$top/there/x", .ReadWriteCreate) is .None}")
     out.push("write into a file ${(try std.sys.Fs.write("$top/there/x", bytes("1"))).is_ok()}")
     out.push("open a folder ${open_kind("$top/dir", .ReadWrite) is .None}")
-    // A file that is removed while it is open goes on.
     if true {
         let fd = std.sys.Fs.open("$top/there", .ReadWrite)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, bytes("gone"))?
         out.push("remove ${gave(try std.sys.Fs.remove("$top/there"))}, again ${gave(try std.sys.Fs.remove("$top/there"))}")
-        out.push("still open ${part(fd, 0, 9) catch { _ => "failed" }}, by name ${text_at("$top/there")}")
+        out.push("still open ${held(fd)}, by name ${text_at("$top/there")}")
         std.sys.Fs.write("$top/there", bytes("new"))?
-        out.push("the open one ${part(fd, 0, 9) catch { _ => "failed" }}, by name ${text_at("$top/there")}")
+        out.push("the open one ${held(fd)}, by name ${text_at("$top/there")}")
     }
-    // Names.
     out.push("rename ${gave(try std.sys.Fs.rename("$top/there", "$top/dir/moved"))} ${text_at("$top/dir/moved")} ${text_at("$top/there")}")
     out.push("rename over ${gave(try std.sys.Fs.rename("$top/dir/b", "$top/dir/moved"))} ${text_at("$top/dir/moved")}")
     out.push("rename onto itself ${gave(try std.sys.Fs.rename("$top/a", "$top/a"))} ${text_at("$top/a").len()}")
@@ -55,7 +49,6 @@ priv fn tour(top: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError 
     std.sys.Fs.write_atomic("$top/dir/b", bytes("atomic"))?
     std.sys.Fs.write_durable("$top/dir/sub/d", bytes("durable"), .Stable)?
     out.push("copied ${std.sys.Fs.copy_file("$top/dir/b", "$top/dir/copy")?} ${text_at("$top/dir/copy")}")
-    // Folders.
     out.push("make ${gave(try std.sys.Fs.make_dir_all("$top/x/y"))}, again ${gave(try std.sys.Fs.make_dir_all("$top/x/y"))}, alone ${gave(try std.sys.Fs.create_dir("$top/x"))}")
     std.sys.Fs.write("$top/x/y/f", bytes("f"))?
     out.push("list ${listed_at("$top/x")} | ${listed_at("$top/x/y")}")
@@ -113,7 +106,6 @@ test "files in a set work as on a disk, and nothing is sent" {
     }
 }
 
-/// Throws the changes away, and passes on how the work with them ended.
 priv fn dropped(move changes: Changes, move result: Result<(), std.sys.IoError>) needs { SetFiles } fails { std.sys.IoError } {
     discard(move changes)
     result?
@@ -136,8 +128,7 @@ test "only the code in a set sees its changes" {
             assert text_at("/data/f") == "old"
             assert names_in("/data")? == "f g"
         }
-        discard(move changes)
-        result?
+        dropped(move changes, move result)?
         assert done(server).is_empty()
     }
 }
@@ -146,9 +137,9 @@ test "a set stays with what it saw first, also with what was missing" {
     let server = serving_all([("f", "old"), ("dir/x", "1")])
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
-        let changes1 = start()
-        let result1 = try {
-            provide { Unsent(changes1.inside()) } {
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
                 assert text_at("/data/f") == "old"
                 assert !std.sys.Fs.exists("/data/new")?
                 assert names_in("/data/dir")? == "x"
@@ -162,7 +153,7 @@ test "a set stays with what it saw first, also with what was missing" {
                 assert !std.sys.Fs.exists("/data/dir/y")?
             }
         }
-        dropped(move changes1, move result1)?
+        dropped(move changes, move result)?
         assert text_at("/data/new") == "theirs"
         assert names_in("/data/dir")? == "y"
     }
@@ -172,9 +163,9 @@ test "a file is copied into a set once, for all who open it" {
     let server = serving_all([("f", "0123456789")])
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Live, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), Remote } {
-        let changes2 = start()
-        let result2 = try {
-            provide { Unsent(changes2.inside()) } {
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
                 let reader = std.sys.Fs.open("/data/f", .Read)?
                 defer std.sys.Fs.close_quiet(move reader)
                 let identity = std.sys.Fs.stat("/data/f")?.inode
@@ -188,15 +179,26 @@ test "a file is copied into a set once, for all who open it" {
                 }
                 assert !failed.contains(true)
                 assert fetches(server).len() == 1
-                assert text_at("/data/f") == "xxxxxxxxxx" && (part(reader, 0, 99) catch { _ => "failed" }) == "xxxxxxxxxx"
+                assert text_at("/data/f") == "xxxxxxxxxx" && held(reader) == "xxxxxxxxxx"
                 assert std.sys.Fs.stat("/data/f")?.inode == identity && std.sys.Fs.stat_fd(reader)?.inode == identity
             }
         }
-        dropped(move changes2, move result2)?
+        dropped(move changes, move result)?
     }
 }
 
-test "a set that is over, or of another file service, takes no changes" {
+test "a set gives the reason when a file is asked for its link" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([open_to(.Add)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let failed = provide { Unsent(changes.inside()) } { kind_of(try std.sys.Fs.read_link("/data/f")) }
+        discard(move changes)
+        assert failed is .Some(.Invalid) && why_not("/data/f") == .Some(.NotSupported)
+    }
+}
+
+test "a set that is over takes no changes" {
     let server = serving_all([("f", "old")])
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
@@ -226,9 +228,9 @@ test "in a set, too, files at the source go only at the third level" {
         let server = serving_all([("f", "old"), ("dir/x", "1")])
         defer Shared.release_mutex<Server>(move server)
         provide { std.sys.MemFs, Folders([open_to(writes)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
-            let changes3 = start()
-            let result3 = try {
-                provide { Unsent(changes3.inside()) } {
+            let changes = start()
+            let result = try {
+                provide { Unsent(changes.inside()) } {
                     for failed in [kind_of(try std.sys.Fs.remove("/data/f")), kind_of(try std.sys.Fs.rename("/data/f", "/data/g")), kind_of(try std.sys.Fs.remove_tree("/data/f"))] { assert failed is .Some(.Denied) }
                     assert text_at("/data/f") == "old"
                     std.sys.write_text("/data/own", "1")?
@@ -236,7 +238,7 @@ test "in a set, too, files at the source go only at the third level" {
                     std.sys.Fs.remove("/data/mine")?
                 }
             }
-            dropped(move changes3, move result3)?
+            dropped(move changes, move result)?
         }
     }
 }
@@ -245,9 +247,9 @@ test "a folder that cannot be listed at the source is not renamed or removed" {
     let server = serving_all([("dir/x", "1")])
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
-        let changes4 = start()
-        let result4 = try {
-            provide { Unsent(changes4.inside()) } {
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
                 assert std.sys.Fs.stat("/data/dir")?.kind is .Dir
                 Shared.with_mutex(server) { mut s => s.closed.insert("dir", .Unreachable("no route")) }
                 assert kind_of(try std.sys.Fs.rename("/data/dir", "/data/new")) is .Some(.Other { .. })
@@ -257,7 +259,7 @@ test "a folder that cannot be listed at the source is not renamed or removed" {
                 assert !std.sys.Fs.exists("/data/new")?
             }
         }
-        dropped(move changes4, move result4)?
+        dropped(move changes, move result)?
     }
 }
 
@@ -291,7 +293,6 @@ test "a folder that was listed in a set is still a folder" {
                 assert kind_of(try std.sys.Fs.remove("/data/dir")) is .Some(.NotEmpty)
                 assert std.sys.Fs.exists("/data/dir")? && listed_at("/data/dir") == "b sub/"
                 std.sys.Fs.write("/data/dir/new", bytes("4"))?
-                // A set in a set sees the unsent file in the listing, and by its name.
                 let inner = start()
                 let worked = try {
                     provide { Unsent(inner.inside()) } {
@@ -389,7 +390,7 @@ test "an open file shows the changes of its own set, and of no other" {
     }
 }
 
-priv fn held(fd: std.os.Fd) -> str needs { std.sys.Fs } { try { part(fd, 0, 9)? } catch { _ => "failed" } }
+priv fn held(fd: std.os.Fd) -> str needs { std.sys.Fs } { try { part(fd, 0, 99)? } catch { _ => "failed" } }
 
 test "an open file that was removed does not show the new one with its name" {
     let server = serving_all([("log", "old lines")])
@@ -496,7 +497,6 @@ priv fn drawn(mut seed: u64, below: u64) -> u64 {
     (seed >> 33) % below
 }
 
-/// One drawn operation, and what it gave: the text, or only that it failed.
 priv fn drawn_step(top: str, mut seed: u64, mut open: Vec<i32>) -> str needs { std.sys.Fs } {
     let places = PLACES.split(" ")
     let name = places[drawn(mut seed, places.len())].clone()
@@ -549,7 +549,6 @@ priv fn drawn_step(top: str, mut seed: u64, mut open: Vec<i32>) -> str needs { s
     "$op $name ${other[top.len() + 1..]} ${match got { .Ok(answer) => answer, .Err(_) => "failed" }}"
 }
 
-/// Everything below a folder, with the content of the files.
 priv fn tree_of(path: str) -> str needs { std.sys.Fs } {
     let out = ""
     let names = listed_at(path)
@@ -562,13 +561,8 @@ priv fn tree_of(path: str) -> str needs { std.sys.Fs } {
 }
 
 /// The files alone: a bucket has no empty folders.
-priv fn files_of(path: str, start: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
-    for name in listed_at(path).split(" ") {
-        if name.is_empty() { continue }
-        if name.ends_with("/") { out.append_move(files_of("$path/${name[..name.len() - 1]}", "$start$name")) } else { out.push("$start$name=${text_at("$path/$name")}") }
-    }
-    out
+priv fn files_of(top: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.fs_ops.walk_dir(top)?.filter { entry => !entry.is_dir }.map { entry => "${entry.path[top.len() + 1..]}=${text_at(entry.path)}" }
 }
 
 test "long random work in a set, and in one inside it, gives the same as on a disk, and so does the bucket afterwards" {
@@ -580,7 +574,7 @@ test "long random work in a set, and in one inside it, gives the same as on a di
             let seed = first
             let steps: Vec<str> = []
             for _ in 0..3 { steps.append_move(drawn_work(mut seed)) }
-            (steps, tree_of("/data"), files_of("/data", ""))
+            (steps, tree_of("/data"), files_of("/data")?)
         }
         files.sort()
         let server = serving_all(tour_files())
@@ -602,7 +596,7 @@ test "long random work in a set, and in one inside it, gives the same as on a di
             assert "$round: $own_tree" == "$round: $tree"
             assert "$round: $failed" == "$round: []"
             assert "$round: ${all_files(server)}" == "$round: ${std.text.join(files, " ")}"
-            let after = files_of("/data", "")
+            let after = files_of("/data")?
             after.sort()
             assert after == files
         }

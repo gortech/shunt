@@ -20,7 +20,7 @@ pub enum Cause.Why {
     Held(str)
     /// The connection ended, and nobody knows whether the change has arrived.
     MayHaveArrived(Source.Error)
-    /// The file is there under its new name, but the old one could not be deleted.
+    /// The file is there under its new name, and the old one can still be there, too.
     BothNames(Source.Error)
     /// Remote folders cannot do this. Listing needs `listing: true`.
     NotSupported
@@ -96,8 +96,14 @@ priv fn why_in(log: Shared<Mutex<Log>>, path: str) -> Option<Cause> {
 /// Records the cause and returns the error for the caller to fail with. Only a file that is
 /// missing may be reported as "not found": callers such as databases act on that answer.
 priv fn refuse(log: Shared<Mutex<Log>>, op: str, path: str, source: str, move why: Cause.Why, code: i32) -> std.sys.IoError {
-    add(log, Cause { op: op.clone(), path: path.clone(), source: if source.is_empty() { .None } else { .Some(source.clone()) }, why })
+    let _ = cause_of(log, op, path, source, move why)
     std.sys.io_of(code, path)
+}
+
+priv fn cause_of(log: Shared<Mutex<Log>>, op: str, path: str, source: str, move why: Cause.Why) -> Cause {
+    let cause = Cause { op: op.clone(), path: path.clone(), source: if source.is_empty() { .None } else { .Some(source.clone()) }, why }
+    add(log, cause)
+    cause
 }
 
 priv fn counts_as_missing(folder: Folder, failure: Source.Error) -> bool {

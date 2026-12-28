@@ -36,11 +36,9 @@ priv struct Held {
     failure: Option<shunt.Source.Error> = .None
     /// On the clock that never jumps.
     failed: u64 = 0
-    /// A key file then asks for a token that can write.
     writes: bool = false
 }
 
-/// The start of a source's login. It asks for more when a folder of the source is writable.
 priv fn signed_out(source: str) -> std.sync.Mutex<Held> needs { shunt.FolderList } {
     std.sync.Mutex.new<Held>(Held { writes: shunt.has_writable_folder(source) })
 }
@@ -174,7 +172,6 @@ priv struct Claim {
     exp: i64
 }
 
-/// What a key file proves: that its account asks for a token now. It can only read, unless `writes`.
 priv fn signed_claim(file: LoginFile, now: i64, writes: bool) -> str fails { shunt.Source.Error } {
     let header = std.json.encode(Header { kid: file.private_key_id.clone() })
     let scope = "https://www.googleapis.com/auth/devstorage.${if writes { "read_write" } else { "read_only" }}"

@@ -32,7 +32,6 @@ priv fn view(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
         }
     } {
         .File(found) => {
-            // A refresh gave the folder another version, but a set goes on with the one that it saw first.
             if over is .Known(known) && !same_bytes(known, found.known) { fail source_failed(log, op, path, folder, .Changed) }
             tell(state, set, file, .There(found.known.clone()), since)
             .File(found)

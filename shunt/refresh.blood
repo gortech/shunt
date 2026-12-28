@@ -148,7 +148,6 @@ priv enum Change {
     Drop
     /// The folder's listing names it as a file or as a folder.
     DropIfContradicted { is_inside: bool, is_folder: bool }
-    /// The folder now has this entry, or no longer has it.
     Has(Source.Entry)
     Lacks(Source.Entry)
 }

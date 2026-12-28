@@ -3,6 +3,10 @@ namespace shunt.gcs
 const UPLOAD: str = "POST https://storage.googleapis.com/upload/storage/v1/b/b/o?uploadType=multipart&ifGenerationMatch="
 const FIELDS: str = "&fields=size,generation,contentEncoding,timeCreated"
 
+priv fn details_question(name: str) -> str {
+    "${STORAGE}b/o/dir%2F$name?fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata,metageneration&generation=3"
+}
+
 priv fn known(version: str) -> shunt.Source.Described {
     shunt.Source.Described { size: 5, version: .Some(version.clone()) }
 }
@@ -30,7 +34,6 @@ priv fn stored(version: str) -> http.StubReply {
     reply(200, [], "{\"size\":\"5\",\"generation\":\"$version\",\"timeCreated\":\"2022-01-20T04:05:43.150Z\"}")
 }
 
-/// What was uploaded, as text.
 priv fn uploaded(at: u64) -> str needs { http.ClientStubCtrl } {
     match http.ClientStubCtrl.requests()[at].body {
         .Bytes { data } => std.text.from_utf8_lossy(data),
@@ -38,9 +41,8 @@ priv fn uploaded(at: u64) -> str needs { http.ClientStubCtrl } {
     }
 }
 
-/// The body of an upload with these two parts and this separating line.
-priv fn parts(line: str, about: str, kind: str, bytes: str) -> str {
-    "--$line\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$about\r\n--$line\r\nContent-Type: $kind\r\n\r\n$bytes\r\n--$line--\r\n"
+priv fn parts(boundary: str, about: str, kind: str, bytes: str) -> str {
+    "--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$about\r\n--$boundary\r\nContent-Type: $kind\r\n\r\n$bytes\r\n--$boundary--\r\n"
 }
 
 test "a file is added only where nothing is, and replaced or deleted only at its version" {
@@ -83,7 +85,7 @@ test "a replaced, renamed or copied file keeps the details" {
     let about = "{\"contentType\":\"image/png\",\"cacheControl\":\"max-age=60\",\"contentDisposition\":\"attachment\",\"contentLanguage\":\"fr\",\"metadata\":{\"note\":\"two  \\\"spaces\\\"\\n\"}}"
     let sent = "{\"name\":\"dir/new\",\"crc32c\":\"mnG7TA==\",\"contentType\":\"image/png\",\"cacheControl\":\"max-age=60\",\"contentDisposition\":\"attachment\",\"contentLanguage\":\"fr\",\"metadata\":{\"note\":\"two  \\\"spaces\\\"\\n\"}}"
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
-        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${STORAGE}b/o/dir%2Fold?fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata,metageneration&generation=3" }, reply(200, [], about.clone())))
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: details_question("old") }, reply(200, [], about.clone())))
         answer(stored("8"))
         assert make(like(put("new", "hello", .None), "old")) is .Ok(_)
         assert http.ClientStubCtrl.request_count() == 2
@@ -102,7 +104,7 @@ test "a replaced, renamed or copied file keeps the details" {
 }
 
 test "a file is replaced only if its details are the same as when they were read" {
-    let question = "${STORAGE}b/o/dir%2Ff?fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata,metageneration&generation=3"
+    let question = details_question("f")
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
         for (name, condition) in [("f", "&ifMetagenerationMatch=4"), ("copy", "")] {
             http.ClientStubCtrl.clear_routes()
@@ -170,13 +172,9 @@ test "nothing is sent without a version for the condition" {
     }
 }
 
-/// Whether `gs://b/dir/f` has the bytes `hello`, when Google answers like this.
 priv fn compared(next: http.StubReply) -> Result<Option<bool>, shunt.Source.Error> needs { http.ClientStubCtrl, shunt.Writer } {
     answer(next.clone())
-    let got: Result<Option<bool>, shunt.Source.Error> = match try shunt.Writer.same(place("gs://b/dir", "f"), known("7"), std.bytes.of_str("hello")) {
-        .Ok(same) => .Ok(same),
-        .Err(why) => .Err(why.clone()),
-    }
+    let got = try shunt.Writer.same(place("gs://b/dir", "f"), known("7"), std.bytes.of_str("hello"))
     assert asked() == ["GET ${STORAGE}b/o/dir%2Ff?fields=size,md5Hash&ifGenerationMatch=7"]
     got
 }
@@ -206,13 +204,8 @@ test "Google checks every change, and what is for another source is passed on" {
     }
 }
 
-/// What the key file's account asked for in the last sign-in.
 priv fn claimed() -> str needs { http.ClientStubCtrl } {
-    let sent = http.ClientStubCtrl.requests()
-    let data: str = match sent[sent.len() - 1].body {
-        .Text { data } => data.clone(),
-        _ => "",
-    }
+    let data = sent_form()
     let parts = data.split(".")
     let claim = std.enc.base64_decode_vec(parts[1], .UrlNoPad) catch { _ => return "" }
     std.text.from_utf8_lossy(claim)

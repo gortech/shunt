@@ -145,7 +145,6 @@ priv fn gcs_describe(config: Config, token: str, place: Place) -> shunt.Source.D
     described(ask(config, token, storage_url(config, "storage", place.bucket, question))?)?
 }
 
-/// The file that Google's `DETAILS` of it describe.
 priv fn described(text: str) -> shunt.Source.Described fails { shunt.Source.Error } {
     let details = std.json.decode<Details>(text) catch { _ => fail .BadReply("no size and version") }
     not_compressed(details.encoding)?
@@ -166,7 +165,7 @@ priv fn gcs_fetch(config: Config, token: str, place: Place, known: shunt.Source.
     let reply = shunt.https.ask_for_file(url, unversioned, range, config.redirects)?
     google_refusal(reply, config, token) catch {
         // The file was there with this version.
-        why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
+        why => fail shunt.https.gone_is_changed(why)
     }
     not_compressed(reply.headers.get("x-goog-stored-content-encoding") ?? "identity")?
     let version = reply.headers.get("x-goog-generation")

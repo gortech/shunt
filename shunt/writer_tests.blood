@@ -1,28 +1,18 @@
 namespace shunt
 
-/// How the scripted source behaves when it is written to.
 pub struct Writing {
     checks: Result<Writer.Checks, Source.Error> = .Ok(Writer.Checks { replacing: true, deleting: true })
-    /// The levels that `checks` was asked about.
     asked: Vec<Folder.Level> = []
-    /// Everything that was changed, such as `put a/f` and `delete a/f`.
     done: Vec<str> = []
-    /// The names whose details went along, `new<old`.
     likes: Vec<str> = []
-    /// So many answers get lost after the change was made.
-    lost: u64 = 0
-    /// So many requests fail before anything is changed.
-    refused: u64 = 0
-    /// Fails changes of these files, by name.
+    answers_to_lose: u64 = 0
+    requests_to_refuse: u64 = 0
     broken: Map<str, Source.Error> = Map.new()
-    /// The connection is gone after so many changes.
     ends_after: Option<u64> = .None
-    /// What another program saves directly before the next change, or without text deletes.
-    meanwhile: Option<(str, Option<str>)> = .None
-    /// The same, directly after the next change.
-    then: Option<(str, Option<str>)> = .None
+    before_next_change: Option<(str, Option<str>)> = .None
+    after_next_change: Option<(str, Option<str>)> = .None
     compares: bool = true
-    compared: Vec<str> = []
+    saves: u64 = 0
 }
 
 pub layer Writer.Scripted(server: Shared<Mutex<Server>>): Writer needs { Writer } {
@@ -37,7 +27,6 @@ pub layer Writer.Scripted(server: Shared<Mutex<Server>>): Writer needs { Writer 
     }
     fn same(file: Source.Place, known: Source.Described, bytes: [u8]) -> Option<bool> fails { Source.Error } {
         Shared.with_mutex(server) { mut s =>
-            s.writer.compared.push(file.name.clone())
             if !s.writer.compares { return .None }
             if version_at(s, file.name) != known.version { fail .Changed }
             .Some(s.files.lookup(file.name) == .Some(bytes.to_vec()))
@@ -53,8 +42,8 @@ priv fn set_file(mut s: Server, name: str, bytes: Option<Vec<u8>>) {
     match bytes {
         .Some(new) => {
             s.files.insert(name.clone(), new.clone())
-            s.asked += 1
-            s.versions.insert(name.clone(), "w${s.asked}")
+            s.writer.saves += 1
+            s.versions.insert(name.clone(), "w${s.writer.saves}")
         },
         .None => {
             let _ = s.files.remove(name)
@@ -63,13 +52,15 @@ priv fn set_file(mut s: Server, name: str, bytes: Option<Vec<u8>>) {
     }
 }
 
+priv fn set_text(mut s: Server, name: str, text: Option<str>) {
+    set_file(mut s, name, if text is .Some(now) { .Some(std.bytes.of_str(now)) } else { .None })
+}
+
 priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
     let name = change.file.name.clone()
-    if std.mem.take(mut s.writer.meanwhile) is .Some((other, text)) {
-        set_file(mut s, other, if text is .Some(now) { .Some(std.bytes.of_str(now)) } else { .None })
-    }
-    if s.writer.refused > 0 {
-        s.writer.refused -= 1
+    if std.mem.take(mut s.writer.before_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
+    if s.writer.requests_to_refuse > 0 {
+        s.writer.requests_to_refuse -= 1
         fail .Busy("not now")
     }
     if s.writer.broken.lookup(name) is .Some(failure) { fail failure }
@@ -85,9 +76,9 @@ priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Descr
     s.writer.done.push("${if change.bytes is .None { "delete" } else { "put" }} $name")
     if change.like is .Some((origin, _)) { s.writer.likes.push("$name<${origin.name}") }
     let after = version_at(s, name)
-    if std.mem.take(mut s.writer.then) is .Some((other, text)) { set_file(mut s, other, if text is .Some(now) { .Some(std.bytes.of_str(now)) } else { .None }) }
-    if s.writer.lost > 0 {
-        s.writer.lost -= 1
+    if std.mem.take(mut s.writer.after_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
+    if s.writer.answers_to_lose > 0 {
+        s.writer.answers_to_lose -= 1
         fail .Unreachable("no answer")
     }
     let .Some(now) = change.bytes else { return .None }

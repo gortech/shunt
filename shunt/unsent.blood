@@ -1,12 +1,13 @@
 namespace shunt
 
 /// How [[Unsent]], [[publish]] and [[discard]] reach a set. [[Remote]] provides it, and programs only have to
-/// name it. Every file operation that takes a path is here. A descriptor knows its set.
+/// name it. A descriptor knows its set.
 pub shareable service SetFiles {
     fn read_in(set: u64, op: str, path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError };
     fn open_in(set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 fails { std.sys.IoError };
     fn stat_in(set: u64, op: str, path: str) -> std.sys.Stat fails { std.sys.IoError };
     fn exists_in(set: u64, op: str, path: str) -> bool fails { std.sys.IoError };
+    fn read_link_in(set: u64, path: str) -> str fails { std.sys.IoError };
     fn list_in(set: u64, op: str, dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError };
     fn sync_dir_in(set: u64, dir: str) fails { std.sys.IoError };
     fn make_dir_in(set: u64, op: str, path: str, fine_if_there: bool) fails { std.sys.IoError };
@@ -79,8 +80,6 @@ pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.
 
 /// The files of the installed [[Remote]] with the changes of one set. Reading, writing, renaming and deleting
 /// work as on a disk, and nothing of it is sent before [[publish]].
-///
-/// Every operation is written out, as in [[Remote]]: one that is forgotten here would be sent at once.
 pub layer Unsent(inside: Inside): std.sys.Fs, Control needs { std.sys.Fs, Control, SetFiles } {
     fn fetch(path: str) -> Option<Cause> { if SetFiles.is_changed_in(inside.set, path) { .None } else { Control.fetch(path) } }
     fn refresh(path: str) -> Option<Cause> { if SetFiles.is_changed_in(inside.set, path) { .None } else { Control.refresh(path) } }
@@ -122,10 +121,7 @@ pub layer Unsent(inside: Inside): std.sys.Fs, Control needs { std.sys.Fs, Contro
     fn exists(path: str) -> bool fails { std.sys.IoError } { SetFiles.exists_in(inside.set, "exists", path)? }
     fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } { SetFiles.exists_in(inside.set, "exists_os", SetFiles.text_of("exists_os", path)?)? }
     fn resolve(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.resolve(path)? }
-    fn read_link(path: str) -> str fails { std.sys.IoError } {
-        let _ = SetFiles.stat_in(inside.set, "read_link", path)?
-        fail std.sys.io_of(std.os.EINVAL, path)
-    }
+    fn read_link(path: str) -> str fails { std.sys.IoError } { SetFiles.read_link_in(inside.set, path)? }
     fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { SetFiles.list_in(inside.set, "list", dir)? }
     fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } { std.os.DirListing { entries: SetFiles.list_in(inside.set, "list_lossless", dir)?, invalid: [] } }
 
