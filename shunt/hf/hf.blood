@@ -10,11 +10,15 @@ pub struct Config {
 /// `hf://owner/name/folder` for a model, and `hf://datasets/owner/name/folder` or
 /// `hf://spaces/owner/name/folder` for the others. `@` after the name chooses a branch, a tag or a
 /// commit. Other sources do not get the token in `config`.
-pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, http.Client } {
+///
+/// Each change is a commit on the branch in the address, and the files of a set go into one commit.
+pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { shunt.Source, shunt.Writer, http.Client } {
     let held: std.sync.Mutex<Seen> = nothing_seen()
     defer forget(move held)
     let locks: Vec<std.sync.Mutex<bool>> = new_locks()
     defer drop_locks(move locks)
+    let changing: Vec<std.sync.Mutex<bool>> = new_locks()
+    defer drop_locks(move changing)
 
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
@@ -40,6 +44,41 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
     fn abilities(source: str) -> shunt.Abilities fails { shunt.Source.Error } {
         if source != name { return shunt.Source.abilities(source)? }
         shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }
+    }
+
+    fn checks(folder: shunt.Source.Place, level: shunt.Folder.Level) -> shunt.Writer.Checks fails { shunt.Source.Error } {
+        if folder.source != name { return shunt.Writer.checks(folder, level)? }
+        let place = hf_place(folder)?
+        let token = shunt.https.token_of(config.token)?
+        provide { shunt.https.WithToken(SITE, token) } { hf_checks(token, place)? }
+    }
+
+    // All files here change together, so these two are for other sources.
+    fn change(change: shunt.Writer.Change) -> Option<shunt.Source.Described> fails { shunt.Source.Error } { shunt.Writer.change(change)? }
+
+    fn large(source: str, files: Vec<shunt.Writer.Sample>) -> Vec<bool> fails { shunt.Writer.Failure } {
+        if source != name { return shunt.Writer.large(source, files)? }
+        let token = shunt.https.token_of(config.token) catch { why => fail for_all(why) }
+        provide { shunt.https.WithToken(SITE, token) } { hf_large(token, files)? }
+    }
+
+    fn store(file: shunt.Source.Place, bytes: Vec<u8>) -> str fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Writer.store(file, bytes)? }
+        let place = hf_place(file)?
+        let token = shunt.https.token_of(config.token)?
+        provide { shunt.https.WithToken(SITE, token) } { hf_store(token, place, bytes)? }
+    }
+
+    fn change_together(source: str, parts: Vec<shunt.Writer.Part>, base: Option<str>) -> Vec<Option<shunt.Source.Described>> fails { shunt.Writer.Failure } {
+        if source != name { return shunt.Writer.change_together(source, parts, base)? }
+        let token = shunt.https.token_of(config.token) catch { why => fail for_all(why) }
+        provide { shunt.https.WithToken(SITE, token) } { hf_change(token, changing, parts, base)? }
+    }
+
+    fn same(file: shunt.Source.Place, known: shunt.Source.Described, bytes: [u8]) -> Option<bool> fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Writer.same(file, known, bytes)? }
+        let (_, hash) = parts_of(known.version ?? "")?
+        .Some(has_hash(bytes, hash))
     }
 }
 
@@ -158,15 +197,22 @@ priv fn hf_describe(token: str, held: std.sync.Mutex<Seen>, locks: Vec<std.sync.
 }
 
 priv fn ask_about(token: str, place: Place) -> Named needs { http.Client } fails { shunt.Source.Error } {
-    let request = http.ClientRequest.post(api_url(place, "paths-info")?).with_json(Question { paths: [place.path.clone()], expand: true })
-    let reply = shunt.https.send(move request, true)?
+    let items = ask_about_names(token, place, [place.path.clone()], true, true)?
+    if items.is_empty() { return .Nothing }
+    named_of(items[0], place.branch)?
+}
+
+/// What is under these names. Those that are not in the repository are left out.
+priv fn ask_about_names(token: str, place: Place, names: Vec<str>, dates: bool, redirects: bool) -> Vec<Item> needs { http.Client } fails { shunt.Source.Error } {
+    let request = http.ClientRequest.post(api_url(place, "paths-info")?).with_json(Question { paths: names.clone(), expand: dates })
+    let reply = shunt.https.send(move request, redirects)?
     hf_refusal(reply, token, [], .Missing)?
     shunt.https.check(reply, 200)?
     let items = std.json.decode<Vec<Item>>(std.text.from_utf8_lossy(reply.body)) catch { _ => fail .BadReply("the reply does not describe a file") }
-    // A name that is not in the repository is left out.
-    if items.is_empty() { return .Nothing }
-    if items.len() != 1 || items[0].path != place.path { fail .BadReply("the reply is about another file") }
-    named_of(items[0], place.branch)?
+    let open: Set<str> = Set.new()
+    for name in names { let _ = open.insert(name.clone()) }
+    for item in items { if !open.remove(item.path) { fail .BadReply("the reply is about another file") } }
+    items
 }
 
 priv fn named_of(item: Item, branch: str) -> Named fails { shunt.Source.Error } {

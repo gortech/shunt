@@ -1,0 +1,375 @@
+namespace shunt.hf
+
+const API: str = "https://huggingface.co/api/datasets/o/n/"
+const LFS: str = "https://huggingface.co/datasets/o/n.git/info/lfs/objects/batch"
+
+priv fn part(name: str, content: shunt.Writer.Content, was: Option<str>) -> shunt.Writer.Part {
+    let known: Option<shunt.Source.Described> = if was is .Some(hash) { .Some(shunt.Source.Described { size: 5, version: .Some("$OLD-$hash") }) } else { .None }
+    shunt.Writer.Part { file: place("hf://datasets/o/n", name), content: content.clone(), was: known }
+}
+
+priv fn hello() -> shunt.Writer.Content { .Bytes(std.bytes.of_str("hello")) }
+
+/// The branch is at [[OLD]] with `before`, and a commit makes it [[NEW]] with `after`.
+priv fn serve_branch(before: Vec<str>, after: Vec<str>) needs { http.ClientStubCtrl } {
+    clean()
+    on("${API}revision/main?expand%5B%5D=sha", reply(200, [], "{\"_id\":\"x\",\"sha\":\"$OLD\"}"))
+    on("${API}paths-info/$OLD", reply(200, [], "[${std.text.join(before, ",")}]"))
+    on("${API}commit/main", reply(200, [], "{\"success\":true,\"commitOid\":\"$NEW\",\"commitUrl\":\"u\"}"))
+    on("${API}paths-info/$NEW", reply(200, [], "[${std.text.join(after, ",")}]"))
+}
+
+priv fn folder_entry(path: str) -> str { "{\"type\":\"directory\",\"oid\":\"$EMPTY_GIT\",\"size\":0,\"path\":\"$path\"}" }
+
+priv fn change(parts: Vec<shunt.Writer.Part>, base: Option<str>) -> Result<Vec<Option<shunt.Source.Described>>, shunt.Writer.Failure> needs { shunt.Writer } {
+    try shunt.Writer.change_together("hf", parts, base)
+}
+
+priv fn body_of(request: http.ClientRequest) -> str {
+    match request.body {
+        .Bytes { data } => std.text.from_utf8_lossy(data),
+        .Text { data } | .Json { data } => data.clone(),
+        .Empty => "",
+    }
+}
+
+/// The lines of each commit that was sent.
+priv fn commits() -> Vec<str> needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.requests().filter { request => request.url.contains("/commit/") }.map { request => body_of(request) }
+}
+
+priv fn header(summary: str) -> str { "{\"key\":\"header\",\"value\":{\"summary\":\"$summary\",\"parentCommit\":\"$OLD\"}}\n" }
+
+priv fn failure(why: shunt.Cause.Why, at: Option<u64>) -> Result<Vec<Option<shunt.Source.Described>>, shunt.Writer.Failure> { .Err(shunt.Writer.Failure { why: why.clone(), at }) }
+
+test "only a branch that is there can be written to" {
+    let refs = "{\"branches\":[{\"name\":\"main\"},{\"name\":\"feature/x\"},{\"name\":\"both\"}],\"tags\":[{\"name\":\"v1\"},{\"name\":\"both\"}],\"converts\":[{\"name\":\"parquet\"}]}"
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        for (address, text) in [("hf://datasets/o/n", "datasets/o/n@main"), ("hf://datasets/o/n@main/dir", "datasets/o/n@main"), ("hf://o/n@feature%2Fx", "models/o/n@feature/x"), ("hf://spaces/o/n@both", "spaces/o/n@both")] {
+            answer(reply(200, [], refs))
+            assert shunt.Writer.checks(place(address, ""), .Delete)? == shunt.Writer.Checks { replacing: true, deleting: true, together: .Some(text.clone()) }
+            assert asked() == ["GET ${HUB}api/${text.split("@")[0]}/refs"]
+            assert http.ClientStubCtrl.requests()[0].headers.get("Authorization") == .Some("Bearer t1")
+        }
+        for (name, want, requests) in [("v1", "is a tag", 1u64), ("nothing", "no branch", 1), (OLD, "is a commit", 0), ("refs/pr/1", "cannot change", 0), ("refs/convert/parquet", "cannot change", 0)] {
+            answer(reply(200, [], refs))
+            let got = try shunt.Writer.checks(place("hf://datasets/o/n@$name", ""), .Add)
+            assert got is .Err(.BadAddress(text)) && text.contains(want)
+            assert http.ClientStubCtrl.request_count() == requests
+        }
+        for (next, want) in [
+            (said(404, "RepoNotFound", "Repository not found"), shunt.Source.Error.Refused("status 404, RepoNotFound: Repository not found")),
+            (said(401, "", "Invalid t1"), .Refused("status 401, Invalid ...")),
+            (reply(403, [], ""), .Forbidden),
+            (reply(307, [("Location", "/api/datasets/o/new/refs")], ""), .BadReply("status 307, a redirect to /api/datasets/o/new/refs")),
+            (reply(200, [], "<"), .BadReply("the reply does not list the branches")),
+        ] {
+            answer(next.clone())
+            assert (try shunt.Writer.checks(place("hf://datasets/o/n", ""), .Add)) == .Err(want.clone())
+        }
+    }
+    for (config, want) in [(Config {}, "there is no token, and changes need one that may write"), (with_token(""), "the access token is empty")] {
+        provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", config) } {
+            assert (try shunt.Writer.checks(place("hf://datasets/o/n", ""), .Add)) == .Err(.Refused(want.clone()))
+            assert http.ClientStubCtrl.request_count() == 0
+        }
+    }
+}
+
+test "a folder that cannot be written to stops the program with the reason" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
+        answer(reply(200, [], "[]"))
+        assert read(data(), Config {}, "f").0.starts_with("No such") && !(asked().any { line => line.contains("/refs") })
+        let (why, _) = read(shunt.Folder { writes: .Add, ..data() }, Config {}, "f")
+        assert why.contains("there is no token") && !why.contains("test")
+    }
+}
+
+test "one commit has every change, deletions first" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        serve_branch(
+            [entry("old", 5, OLDER_GIT, ""), entry("gone", 5, OLDER_GIT, ""), entry("same", 5, OLDER_GIT, ""), folder_entry("dir")],
+            [entry("dir/new", 5, HELLO_GIT, NEW), entry("old", 5, HELLO_GIT, NEW), entry("big", 5, HELLO_SHA, NEW), entry("same", 5, OLDER_GIT, OLD)],
+        )
+        let got = change([
+            part("dir/new", hello(), .None),
+            part("old", hello(), .Some(OLDER_GIT)),
+            part("gone", .Gone, .Some(OLDER_GIT)),
+            part("big", .Stored { key: HELLO_SHA, size: 5 }, .None),
+            part("same", .Same, .Some(OLDER_GIT)),
+        ], .None)
+        let versions = [if one is .Some(known) { known.version.clone() ?? "" } else { "gone" } for one in got?]
+        assert versions == ["$NEW-$HELLO_GIT", "$NEW-$HELLO_GIT", "gone", "$NEW-$HELLO_SHA", "$OLD-$OLDER_GIT"]
+        assert commits() == [std.text.join([
+            header("Change 4 files"),
+            "{\"key\":\"deletedFile\",\"value\":{\"path\":\"gone\"}}\n",
+            "{\"key\":\"file\",\"value\":{\"path\":\"dir/new\",\"encoding\":\"base64\",\"content\":\"aGVsbG8=\"}}\n",
+            "{\"key\":\"file\",\"value\":{\"path\":\"old\",\"encoding\":\"base64\",\"content\":\"aGVsbG8=\"}}\n",
+            "{\"key\":\"lfsFile\",\"value\":{\"path\":\"big\",\"algo\":\"sha256\",\"oid\":\"$HELLO_SHA\",\"size\":5}}\n",
+        ], "")]
+        assert asked() == ["GET ${API}revision/main?expand%5B%5D=sha", "POST ${API}paths-info/$OLD", "POST ${API}commit/main", "POST ${API}paths-info/$NEW"]
+        let request = http.ClientStubCtrl.requests()[2].clone()
+        assert request.headers.get("Content-Type") == .Some("application/x-ndjson") && request.headers.get("Authorization") == .Some("Bearer t1")
+        // A minute, a second for each file, and the time for the body.
+        assert request.timeout.total_ms == 0 && request.timeout.headers_ms == 64_000 + body_of(request).len() / 16
+    }
+}
+
+test "names keep every character, and the message stays short" {
+    let odd = "a b+c&#%41é\\\".txt"
+    let long = std.text.repeat("é", 300)
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        for (name, summary) in [(odd, "Add $odd"), (long, "Add ${std.text.repeat("é", 50)}..."), ("x\ny", "Add x y")] {
+            serve_branch([], [])
+            let _ = change([part(name, hello(), .None)], .None)
+            let lines = commits()[0].split("\n")
+            assert lines[0] == "{\"key\":\"header\",\"value\":{\"summary\":${std.json.encode(summary.clone())},\"parentCommit\":\"$OLD\"}}"
+            assert lines[1].contains(std.json.encode(name.clone())) && body_of(http.ClientStubCtrl.requests()[1]).contains(std.json.encode(name.clone()))
+        }
+    }
+}
+
+test "the message says what was done" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        let renamed = shunt.Writer.Part { origin: .Some(place("hf://datasets/o/n@main", "a")), ..part("b", hello(), .None) }
+        let copied = shunt.Writer.Part { origin: .Some(place("s3://o/n", "a")), ..part("b", hello(), .None) }
+        let cases: Vec<(Vec<shunt.Writer.Part>, str)> = [
+            ([part("b", hello(), .None)], "Add b"),
+            ([part("a", hello(), .Some(OLDER_GIT))], "Update a"),
+            ([part("a", .Gone, .Some(OLDER_GIT))], "Delete a"),
+            ([renamed.clone(), part("a", .Gone, .Some(OLDER_GIT))], "Rename a to b"),
+            ([part("a", .Gone, .Some(OLDER_GIT)), renamed], "Rename a to b"),
+            ([copied, part("a", .Gone, .Some(OLDER_GIT))], "Change 2 files"),
+        ]
+        for (parts, want) in cases {
+            serve_branch(if want == "Add b" { [] } else { [entry("a", 5, OLDER_GIT, "")] }, [])
+            let _ = change(parts, .None)
+            assert commits()[0].starts_with(header(want))
+        }
+    }
+}
+
+test "what is there already needs no commit" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        for base in [Option<str>.None, .Some(NEW)] {
+            serve_branch([entry("a", 5, HELLO_GIT, OLD), entry("big", 5, HELLO_SHA, OLD), entry("small", 5, HELLO_SHA, OLD)], [])
+            let got = change([part("a", hello(), .None), part("big", .Stored { key: HELLO_SHA, size: 5 }, .Some(OLDER_GIT)), part("small", hello(), .None), part("gone", .Gone, .Some(OLDER_GIT))], base)?
+            assert got.len() == 4 && got[0] is .Some(_) && got[1] is .Some(_) && got[3] is .None
+            assert commits().is_empty() && http.ClientStubCtrl.request_count() == 3
+        }
+        // The file is gone, and a folder has its name now.
+        serve_branch([folder_entry("gone")], [])
+        assert change([part("gone", .Gone, .Some(OLDER_GIT))], .None) == .Ok([.None]) && commits().is_empty()
+    }
+}
+
+test "somebody else's change is never overwritten" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        let cases: Vec<(shunt.Writer.Part, Vec<str>, shunt.Cause.Why)> = [
+            // Something was added, replaced or deleted, or became a folder.
+            (part("a", hello(), .None), [entry("a", 5, OLDER_GIT, "")], .Source(.Changed)),
+            (part("a", hello(), .Some(EMPTY_GIT)), [entry("a", 5, OLDER_GIT, "")], .Source(.Changed)),
+            (part("a", .Gone, .Some(EMPTY_GIT)), [entry("a", 5, OLDER_GIT, "")], .Source(.Changed)),
+            (part("a", .Same, .Some(EMPTY_GIT)), [entry("a", 5, OLDER_GIT, "")], .Source(.Changed)),
+            (part("a", .Same, .Some(EMPTY_GIT)), [], .Source(.Changed)),
+            (part("a", hello(), .Some(EMPTY_GIT)), [], .Source(.Changed)),
+            (part("a", hello(), .Some(EMPTY_GIT)), [folder_entry("a")], .Source(.Changed)),
+            (part("a/b/c", hello(), .None), [entry("a", 5, OLDER_GIT, "")], .Exists),
+            (part("a/b/c", hello(), .None), [folder_entry("a"), entry("a/b", 5, OLDER_GIT, "")], .Exists),
+        ]
+        for (one, there, want) in cases {
+            serve_branch(there, [])
+            assert change([part("other", hello(), .None), one.clone()], .None) == failure(want, .Some(1))
+            assert commits().is_empty()
+        }
+        serve_branch([], [])
+        assert change([part("a", hello(), .None), part("a", hello(), .None)], .None) == failure(.Source(.Changed), .Some(1))
+
+        // The same content with another commit is no change.
+        serve_branch([entry("a", 5, OLDER_GIT, NEW)], [entry("a", 5, HELLO_GIT, NEW)])
+        assert change([part("a", hello(), .Some(OLDER_GIT))], .None) is .Ok(_)
+    }
+}
+
+test "a file can take the place of a folder only if the commit empties it" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        for is_empty in [true, false] {
+            serve_branch([folder_entry("a"), folder_entry("a/b"), entry("a/b/c", 5, OLDER_GIT, "")], [entry("a", 5, HELLO_GIT, NEW)])
+            on("${API}tree/$OLD/a?expand=true&limit=100", reply(200, [], "[${folder_entry("a/b")}]"))
+            on("${API}tree/$OLD/a/b?expand=true&limit=100", reply(200, [], if is_empty { "[${entry("a/b/c", 5, OLDER_GIT, OLD)}]" } else { "[${entry("a/b/c", 5, OLDER_GIT, OLD)},${entry("a/b/d", 5, OLDER_GIT, OLD)}]" }))
+            let got = change([part("a", hello(), .None), part("a/b/c", .Gone, .Some(OLDER_GIT))], .None)
+            if is_empty { assert got is .Ok(_) && commits().len() == 1 } else { assert got == failure(.Exists, .Some(0)) && commits().is_empty() }
+        }
+        // A folder takes the place of a file.
+        serve_branch([entry("a", 5, OLDER_GIT, "")], [entry("a/b", 5, HELLO_GIT, NEW)])
+        assert change([part("a/b", hello(), .None), part("a", .Gone, .Some(OLDER_GIT))], .None) is .Ok(_)
+    }
+}
+
+test "an answer to a commit says whether it can have been made" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("s3cret")) } {
+        let cases: Vec<(http.StubReply, shunt.Cause.Why, bool)> = [
+            (said(412, "", "parent"), .Source(.Busy("status 412, another change of this branch came first")), false),
+            (said(409, "", "parent"), .Source(.Busy("status 409, another change of this branch came first")), false),
+            (said(429, "", "slow s3cret"), .Source(.Busy("status 429, slow ...")), false),
+            (said(401, "", "who"), .Source(.Refused("status 401, who")), false),
+            (said(403, "", "no"), .Source(.Forbidden), false),
+            (said(400, "BadThing", "why s3cret"), .Source(.Refused("status 400, BadThing: why ...")), false),
+            (reply(307, [("Location", "/x?a=b")], ""), .Source(.BadReply("status 307, a redirect to /x?...")), false),
+            (said(500, "", "broken"), .MayHaveArrived(.Busy("status 500, broken")), true),
+            (said(504, "", ""), .MayHaveArrived(.Busy("status 504, no reason given")), true),
+            (.Err { kind: .Transport { detail: "cut" } }, .MayHaveArrived(.Unreachable("CUT")), true),
+            (reply(200, [], "<html>"), .MayHaveArrived(.Unreachable("the answer to the commit cannot be read")), true),
+            (reply(200, [], "{\"commitOid\":\"x\"}"), .MayHaveArrived(.Unreachable("the answer to the commit cannot be read")), true),
+        ]
+        for (next, why, sent) in cases {
+            serve_branch([], [])
+            http.ClientStubCtrl.clear_routes()
+            on("${API}commit/main", next.clone())
+            on("${API}revision/main?expand%5B%5D=sha", reply(200, [], "{\"sha\":\"$OLD\"}"))
+            on("${API}paths-info/$OLD", reply(200, [], "[]"))
+            let got = change([part("a", hello(), .None)], .None)
+            if why is .MayHaveArrived(.Unreachable("CUT")) {
+                assert got is .Err(failed) && failed.why is .MayHaveArrived(.Unreachable(_)) && failed.base == .Some(OLD)
+                continue
+            }
+            assert got == .Err(shunt.Writer.Failure { why: why.clone(), base: if sent { .Some(OLD) } else { .None } })
+        }
+        // The commit was made, and what is there now cannot be asked.
+        serve_branch([], [])
+        http.ClientStubCtrl.clear_routes()
+        on("${API}commit/main", reply(200, [], "{\"commitOid\":\"$NEW\"}"))
+        on("${API}revision/main?expand%5B%5D=sha", reply(200, [], "{\"sha\":\"$OLD\"}"))
+        on("${API}paths-info/$OLD", reply(200, [], "[]"))
+        on("${API}paths-info/$NEW", said(429, "", "slow"))
+        assert change([part("a", hello(), .None)], .None) == .Err(shunt.Writer.Failure { why: .MayHaveArrived(.Busy("status 429, slow")), base: .Some(OLD) })
+    }
+}
+
+test "after a commit without an answer, it is sent again only on the same commit" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        serve_branch([], [entry("a", 5, HELLO_GIT, NEW)])
+        assert change([part("a", hello(), .None)], .Some(OLD)) is .Ok(_) && commits().len() == 1
+        serve_branch([entry("b", 5, HELLO_GIT, "")], [])
+        let got = change([part("b", hello(), .None), part("a", hello(), .None)], .Some(NEW))
+        assert got is .Err(failed) && failed.why is .MayHaveArrived(.BadReply(_)) && failed.base == .Some(NEW) && commits().is_empty()
+    }
+}
+
+test "a file that the commit does not have is not reported as saved" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        let cases: Vec<Vec<str>> = [[], [entry("a", 5, OLDER_GIT, NEW)], [folder_entry("a")]]
+        for after in cases {
+            serve_branch([], after)
+            assert change([part("a", hello(), .None)], .None) == .Ok([.None])
+        }
+        // Hugging Face adds lines to this file.
+        serve_branch([], [entry(".gitattributes", 50, OLDER_GIT, NEW)])
+        assert change([part(".gitattributes", hello(), .None)], .None)?[0] is .Some(known) && known.size == 50
+    }
+}
+
+test "many names are asked about in groups, at the same commit" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        serve_branch([], [])
+        assert change([part("$i", .Gone, .Some(OLDER_GIT)) for i in 0u64..2_500], .None) is .Ok(_)
+        let question = "POST ${API}paths-info/$OLD"
+        assert asked() == ["GET ${API}revision/main?expand%5B%5D=sha", question.clone(), question.clone(), question.clone()]
+    }
+}
+
+priv fn sample(name: str, size: u64) -> shunt.Writer.Sample { shunt.Writer.Sample { file: place("hf://datasets/o/n@b%2Fc", name), size, start: std.bytes.of_str("hello") } }
+
+test "Hugging Face decides which files are large" {
+    let said_modes = "{\"files\":[{\"path\":\"small\",\"uploadMode\":\"regular\",\"shouldIgnore\":false},{\"path\":\"big\",\"uploadMode\":\"lfs\"},{\"path\":\"empty\",\"uploadMode\":\"lfs\"}]}"
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        answer(reply(200, [], said_modes))
+        assert shunt.Writer.large("hf", [sample("big", 5), sample("empty", 0), sample("small", 7)])? == [true, false, false]
+        assert asked() == ["POST ${API}preupload/b%2Fc"]
+        assert body_of(http.ClientStubCtrl.requests()[0]).starts_with("{\"files\":[{\"path\":\"big\",\"size\":5,\"sample\":\"aGVsbG8=\"},")
+        assert body_of(http.ClientStubCtrl.requests()[0]).ends_with("],\"supportsXetUploadMode\":true}")
+
+        for (text, want) in [(std.text.replace(said_modes, "lfs", "xet"), "over Xet"), (std.text.replace(said_modes, "big", "other"), "how to upload"), (std.text.replace(said_modes, "lfs", "new"), "how to upload")] {
+            answer(reply(200, [], text.clone()))
+            let got = try shunt.Writer.large("hf", [sample("small", 7), sample("big", 5)])
+            assert got is .Err(failed) && failed.at == .Some(1) && "${failed.why}".contains(want)
+        }
+        answer(reply(200, [], "{\"files\":[${std.text.join([std.text.replace("{\"path\":\"N\",\"uploadMode\":\"regular\"}", "N", "$i") for i in 0u64..1_001], ",")}]}"))
+        assert shunt.Writer.large("hf", [sample("$i", 1) for i in 0u64..1_001])?.len() == 1_001 && http.ClientStubCtrl.request_count() == 2
+
+        answer(reply(403, [], ""))
+        assert (try shunt.Writer.large("hf", [sample("a", 1)])) == .Err(shunt.Writer.Failure { why: .Source(.Forbidden) })
+        assert (try shunt.Writer.large("hf", [sample("a", 5_000_000_001)])) is .Err(failed) && failed.at == .Some(0)
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+const STORAGE: str = "https://storage.test/x?X-Amz-Signature=s1gned"
+
+priv fn actions(text: str) -> http.StubReply { reply(200, [], "{\"transfer\":\"basic\",\"objects\":[{\"oid\":\"$HELLO_SHA\",\"size\":5$text}]}") }
+
+test "a large file is stored before the commit, and the storage gets no token" {
+    let both = ",\"actions\":{\"upload\":{\"href\":\"$STORAGE\",\"header\":{\"X-Extra\":\"1\"}},\"verify\":{\"href\":\"${HUB}o/n/verify\"}}"
+    let file = place("hf://datasets/o/n", "big")
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t0ken")) } {
+        clean()
+        on(LFS, actions(both))
+        on(STORAGE, reply(200, [], ""))
+        on("${HUB}o/n/verify", reply(200, [], ""))
+        assert shunt.Writer.store(file, std.bytes.of_str("hello"))? == HELLO_SHA
+        assert asked() == ["POST $LFS", "PUT $STORAGE", "POST ${HUB}o/n/verify"]
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.map { request => request.headers.get("Authorization") } == [.Some("Bearer t0ken"), .None, .Some("Bearer t0ken")]
+        assert requests[0].headers.get("Accept") == .Some(LFS_TYPE) && requests[0].headers.get_all("Content-Type") == [LFS_TYPE]
+        assert body_of(requests[0]) == "{\"operation\":\"upload\",\"transfers\":[\"basic\"],\"hash_algo\":\"sha256\",\"ref\":{\"name\":\"main\"},\"objects\":[{\"oid\":\"$HELLO_SHA\",\"size\":5}]}"
+        assert body_of(requests[1]) == "hello" && requests[1].headers.get("X-Extra") == .Some("1")
+        assert body_of(requests[2]) == "{\"oid\":\"$HELLO_SHA\",\"size\":5}"
+
+        // It is there already.
+        answer(actions(""))
+        assert shunt.Writer.store(file, std.bytes.of_str("hello"))? == HELLO_SHA && http.ClientStubCtrl.request_count() == 1
+
+        for (batch, upload, verify, want) in [
+            (reply(403, [], ""), 200u16, 200u16, "Forbidden"),
+            (actions(",\"error\":{\"code\":422,\"message\":\"too large t0ken\"}"), 200, 200, "too large ..."),
+            (actions(std.text.replace(both, "https://storage", "http://storage")), 200, 200, "https://"),
+            (actions(std.text.replace(both, "X-Extra\":\"1", "X-Extra\":\"t0ken\\n")), 200, 200, "X-Extra"),
+            (reply(200, [], "{\"objects\":[]}"), 200, 200, "another upload"),
+            (reply(200, [], "{\"objects\":[{\"oid\":\"$OLDER_GIT\",\"size\":5}]}"), 200, 200, "another upload"),
+            (actions(both), 403, 200, "status 403"),
+            (actions(both), 503, 200, "Busy"),
+            (actions(both), 307, 200, "status 307"),
+            (actions(both), 200, 404, "status 404"),
+            (actions(both), 200, 500, "Busy"),
+        ] {
+            clean()
+            on(LFS, batch.clone())
+            on(STORAGE, reply(upload, [("Location", STORAGE)], "SignatureDoesNotMatch"))
+            on("${HUB}o/n/verify", reply(verify, [], ""))
+            let got = "${try shunt.Writer.store(file, std.bytes.of_str("hello"))}"
+            assert got.contains(want) || got == want
+            assert !got.contains("t0ken") && !got.contains("s1gned") && !got.contains("Ok")
+        }
+    }
+}
+
+test "the same content is recognized without a request" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        for (hash, want) in [(HELLO_GIT, true), (HELLO_SHA, true), (OLDER_GIT, false)] {
+            assert shunt.Writer.same(place("hf://datasets/o/n", "f"), shunt.Source.Described { size: 5, version: .Some("$OLD-$hash") }, std.bytes.of_str("hello"))? == .Some(want)
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "changes of other sources go on to them" {
+    let other = shunt.Source.Place { source: "other", ..place("x://y", "f") }
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
+        assert (try shunt.Writer.checks(other, .Add)) == .Err(.NoSource)
+        assert (try shunt.Writer.change(shunt.Writer.Change { file: other.clone(), bytes: .None, was: .None, like: .None })) == .Err(.NoSource)
+        assert (try shunt.Writer.large("other", [])) is .Err(_) && (try shunt.Writer.change_together("other", [], .None)) is .Err(_)
+        assert (try shunt.Writer.store(other, [])) == .Err(.NoSource)
+        assert (try shunt.Writer.same(other, shunt.Source.Described { size: 0, version: .None }, [])) == .Err(.NoSource)
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

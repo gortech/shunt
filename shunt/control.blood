@@ -53,7 +53,7 @@ priv fn usable_folders() -> CheckedFolders needs { FolderList, Source, Writer, s
 priv fn tested(folder: Folder) -> Writer.Checks needs { Writer, std.sys.Clock } fails { Folder.Error } {
     let checks = ask_again(folder) { => try Writer.checks(top_of(folder), folder.writes) } catch {
         Source.Error.NoSource => fail unusable(folder, "it is writable, but the source `${folder.source}` can only read"),
-        why => fail unusable(folder, "it is writable, but the source `${folder.source}` did not pass the test that it checks for changes: $why"),
+        why => fail unusable(folder, "it is writable, but the source `${folder.source}` cannot be changed: $why"),
     }
     if !checks.replacing { fail unusable(folder, "it is writable, but the source `${folder.source}` replaces files without checking whether somebody has changed them") }
     if folder.writes is .Delete && folder.strict && !checks.deleting {

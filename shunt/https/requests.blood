@@ -127,11 +127,11 @@ pub fn described_by_byte(reply: http.ClientResponse) -> shunt.Source.Described f
 pub fn gone_is_changed(move why: shunt.Source.Error) -> shunt.Source.Error { if why is .Missing { .Changed } else { why } }
 
 /// Sends a request that changes something, and gives the reply. It follows no redirect. [[check_change]]
-/// reads the status.
-pub fn send_change(move request: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
+/// reads the status. `wait_ms` is how long the service may work on it once it has the body.
+pub fn send_change(move request: http.ClientRequest, wait_ms: u64 = 30_000) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
     // The default limits would stop a large upload that is still moving. The one for the headers also
     // covers sending the body, so it grows with it: 16 KB a second is the slowest that gets through.
-    request.timeout = http.ClientTimeout { total_ms: 0, headers_ms: 30_000 + request.body.len() / 16 }
+    request.timeout = http.ClientTimeout { total_ms: 0, headers_ms: wait_ms + request.body.len() / 16 }
     send(move request, false)?
 }
 

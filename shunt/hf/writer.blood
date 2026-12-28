@@ -1,0 +1,420 @@
+namespace shunt.hf
+
+/// The most names in one question.
+const NAMES: u64 = 1_000
+
+/// The most bytes that the storage takes in one upload.
+// shortcut: larger files need an upload in parts, add it when programs write files of that size
+const UPLOAD: u64 = 5_000_000_000
+
+const LFS_TYPE: str = "application/vnd.git-lfs+json"
+
+@derive(std.Json)
+priv struct Refs {
+    branches: Vec<Ref> = []
+    tags: Vec<Ref> = []
+}
+
+@derive(std.Json)
+priv struct Ref { name: str }
+
+@derive(std.Json)
+priv struct Revision { sha: str }
+
+@derive(std.Json)
+priv struct Upload {
+    files: Vec<Sample>
+    /// Otherwise Hugging Face answers "lfs" for repositories that do not take it.
+    @std.Json(rename: "supportsXetUploadMode")
+    knows_xet: bool = true
+}
+
+@derive(std.Json)
+priv struct Sample {
+    path: str
+    size: u64
+    sample: str
+}
+
+@derive(std.Json)
+priv struct Modes { files: Vec<Mode> }
+
+@derive(std.Json)
+priv struct Mode {
+    path: str
+    @std.Json(rename: "uploadMode")
+    mode: str
+}
+
+@derive(std.Json)
+priv struct Batch {
+    operation: str = "upload"
+    transfers: Vec<str> = ["basic"]
+    hash_algo: str = "sha256"
+    @std.Json(rename: "ref")
+    branch: Ref
+    objects: Vec<Object>
+}
+
+@derive(std.Json)
+priv struct Object {
+    oid: str
+    size: u64
+}
+
+@derive(std.Json)
+priv struct Answers { objects: Vec<Answer> }
+
+@derive(std.Json)
+priv struct Answer {
+    oid: str
+    /// Without any, the bytes are there already.
+    actions: Option<Actions> = .None
+    error: Option<Refusal> = .None
+}
+
+@derive(std.Json)
+priv struct Actions {
+    upload: Option<Action> = .None
+    verify: Option<Action> = .None
+}
+
+@derive(std.Json)
+priv struct Action {
+    href: str
+    header: Map<str, str> = Map.new()
+}
+
+@derive(std.Json)
+priv struct Refusal {
+    code: i64 = 0
+    message: str = ""
+}
+
+/// A line of a commit.
+@derive(std.Json)
+priv struct Line<T> {
+    key: str
+    value: T
+}
+
+@derive(std.Json)
+priv struct Header {
+    summary: str
+    @std.Json(rename: "parentCommit")
+    parent: str
+}
+
+@derive(std.Json)
+priv struct Small {
+    path: str
+    encoding: str = "base64"
+    content: str
+}
+
+@derive(std.Json)
+priv struct Large {
+    path: str
+    algo: str = "sha256"
+    oid: str
+    size: u64
+}
+
+@derive(std.Json)
+priv struct Deleted { path: str }
+
+@derive(std.Json)
+priv struct Made {
+    @std.Json(rename: "commitOid")
+    commit: str
+}
+
+/// All changes of a branch are made together, so it must be one that can get a new commit.
+priv fn hf_checks(token: str, place: Place) -> shunt.Writer.Checks needs { http.Client } fails { shunt.Source.Error } {
+    if token.is_empty() { fail .Refused("there is no token, and changes need one that may write") }
+    let branch = place.branch.clone()
+    if is_fixed(place) { fail .BadAddress("`$branch` is a commit, which never changes. Name a branch") }
+    for start in ["refs/pr/", "refs/convert/"] {
+        if branch.starts_with(start) { fail .BadAddress("shunt cannot change `$branch`. Name a branch") }
+    }
+    // It follows no redirect: after a repository was renamed, changes at the old name would fail later.
+    let reply = shunt.https.send(http.ClientRequest.get(shunt.https.file_url(SITE, "api/${place.kind}/${place.repo}/refs")?), false)?
+    refusal_of_change(reply, token)?
+    let refs = decoded_reply<Refs>(reply, "the reply does not list the branches")?
+    if !(refs.branches.any { one => one.name == branch }) {
+        fail .BadAddress(if (refs.tags.any { one => one.name == branch }) { "`$branch` is a tag, which cannot be changed. Name a branch" } else { "the repository has no branch `$branch`" })
+    }
+    shunt.Writer.Checks { replacing: true, deleting: true, together: .Some(branch_key(place)) }
+}
+
+priv fn branch_key(place: Place) -> str { "${place.kind}/${place.repo}@${place.branch}" }
+
+priv fn decoded_reply<T: std.Json>(reply: http.ClientResponse, otherwise: str) -> T fails { shunt.Source.Error } {
+    shunt.https.check(reply, 200)?
+    std.json.decode<T>(std.text.from_utf8_lossy(reply.body)) catch { _ => fail .BadReply(otherwise.clone()) }
+}
+
+/// Somebody who may read a repository often may not write to it.
+priv fn refusal_of_change(reply: http.ClientResponse, token: str) fails { shunt.Source.Error } {
+    if reply.status == 403 { fail .Forbidden }
+    hf_refusal(reply, token, [], .Missing)?
+}
+
+/// Hugging Face decides by the size, the first bytes and the rules in the repository.
+priv fn hf_large(token: str, files: Vec<shunt.Writer.Sample>) -> Vec<bool> needs { http.Client } fails { shunt.Writer.Failure } {
+    let places: Vec<Place> = []
+    for i in 0..files.len() {
+        places.push(hf_place(files[i].file) catch { why => fail for_file(i, why) })
+        if files[i].size > UPLOAD { fail for_file(i, .Refused("a file of ${files[i].size} bytes, and shunt can upload at most $UPLOAD")) }
+    }
+    let modes: Map<str, str> = Map.new()
+    let start: u64 = 0
+    while start < files.len() {
+        let end = std.num.min(start + NAMES, files.len())
+        let samples = [Sample { path: places[i].path.clone(), size: files[i].size, sample: std.enc.base64_str(files[i].start, .Standard) } for i in start..end]
+        let said = modes_of(token, places[0], samples) catch { why => fail for_all(why) }
+        for one in said { modes.insert(one.path.clone(), one.mode.clone()) }
+        start = end
+    }
+    let large: Vec<bool> = []
+    for i in 0..files.len() {
+        let mode = modes.lookup(places[i].path) ?? ""
+        large.push(match mode {
+            "regular" => false,
+            // The storage for large files takes no empty one.
+            "lfs" => files[i].size > 0,
+            "xet" => if files[i].size == 0 { false } else { fail for_file(i, .Refused("this repository only takes large files over Xet, which shunt cannot do yet")) },
+            _ => fail for_file(i, .BadReply("the reply does not say how to upload this file")),
+        })
+    }
+    large
+}
+
+priv fn for_file(i: u64, why: shunt.Source.Error) -> shunt.Writer.Failure { shunt.Writer.Failure { why: .Source(why.clone()), at: .Some(i) } }
+
+priv fn for_all(why: shunt.Source.Error) -> shunt.Writer.Failure { shunt.Writer.Failure { why: .Source(why.clone()) } }
+
+priv fn modes_of(token: str, place: Place, samples: Vec<Sample>) -> Vec<Mode> needs { http.Client } fails { shunt.Source.Error } {
+    let reply = shunt.https.send(http.ClientRequest.post(api_url(place, "preupload")?).with_json(Upload { files: samples.clone() }), false)?
+    refusal_of_change(reply, token)?
+    decoded_reply<Modes>(reply, "the reply does not say how to upload files")?.files
+}
+
+/// Uploads a large file with Git LFS. Its key is its SHA-256.
+priv fn hf_store(token: str, place: Place, bytes: Vec<u8>) -> str needs { http.Client } fails { shunt.Source.Error } {
+    let object = Object { oid: std.enc.hex_32(std.crypto.sha256(bytes)), size: bytes.len() }
+    let kind = if place.kind == "models" { "" } else { "${place.kind}/" }
+    let question = http.ClientRequest.post(shunt.https.file_url(SITE, "$kind${place.repo}.git/info/lfs/objects/batch")?)
+        .with_json(Batch { branch: Ref { name: place.branch.clone() }, objects: [object.clone()] })
+    shunt.https.set_header(mut question, "Accept", LFS_TYPE)?
+    shunt.https.set_header(mut question, "Content-Type", LFS_TYPE)?
+    let reply = shunt.https.send(move question, false)?
+    refusal_of_change(reply, token)?
+    let answers = decoded_reply<Answers>(reply, "the reply does not say where to upload the file")?.objects
+    if answers.len() != 1 || answers[0].oid != object.oid { fail .BadReply("the reply is about another upload") }
+    if answers[0].error is .Some(refusal) { fail .Refused("status ${refusal.code}, ${shunt.https.without_url_queries(std.text.replace(refusal.message, token, "..."))}") }
+    let actions = answers[0].actions.clone() ?? Actions {}
+    if actions.upload is .Some(upload) {
+        shunt.https.check(shunt.https.send_change(action_request(.Put, upload)?.with_bytes_body(bytes.clone()))?, 200)?
+    }
+    if actions.verify is .Some(verify) {
+        let reply = shunt.https.send(action_request(.Post, verify)?.with_json(object), false)?
+        refusal_of_change(reply, token)?
+        shunt.https.check(reply, 200)?
+    }
+    object.oid
+}
+
+priv fn action_request(method: http.Method, action: Action) -> http.ClientRequest fails { shunt.Source.Error } {
+    if !action.href.starts_with("https://") { fail .BadReply("the address for the upload is not an https:// one") }
+    let request = http.ClientRequest.new(method, action.href)
+    for (name, value) in action.header.entries() {
+        // The value can be a secret.
+        request.headers.set(name, value) catch { _ => fail .BadReply("cannot send the header $name") }
+    }
+    request
+}
+
+/// Makes one commit out of all changes that are not there yet. Only one task at a time does this for a
+/// branch: otherwise they would make each other's commits fail.
+priv fn hf_change(token: str, locks: Vec<std.sync.Mutex<bool>>, parts: Vec<shunt.Writer.Part>, base: Option<str>) -> Vec<Option<shunt.Source.Described>> needs { http.Client } fails { shunt.Writer.Failure } {
+    let places: Vec<Place> = []
+    for i in 0..parts.len() { places.push(hf_place(parts[i].file) catch { why => fail for_file(i, why) }) }
+    locks[std.hash.crc32c(std.bytes.of_str(branch_key(places[0]))).to_u64() % LOCKS].with { mut _changing => change_branch(token, places, parts, base)? }
+}
+
+priv fn change_branch(token: str, places: Vec<Place>, parts: Vec<shunt.Writer.Part>, base: Option<str>) -> Vec<Option<shunt.Source.Described>> needs { http.Client } fails { shunt.Writer.Failure } {
+    let branch: view Place = places[0]
+    let parent = newest_commit(token, branch) catch { why => fail for_all(why) }
+    // Everything is compared at this one commit, which never changes.
+    let there = items_at(token, branch, parent, names_and_folders(places), false) catch { why => fail for_all(why) }
+    let gone: Set<str> = Set.new()
+    for i in 0..parts.len() { if parts[i].content is .Gone { let _ = gone.insert(places[i].path.clone()) } }
+    let named: Set<str> = Set.new()
+    let todo: Vec<u64> = []
+    for i in 0..parts.len() {
+        let path = places[i].path.clone()
+        if !named.insert(path.clone()) { fail for_file(i, .Changed) }
+        let item = there.lookup(path)
+        if is_done(parts[i], item) { continue }
+        if base is .Some(old) && old != parent {
+            fail shunt.Writer.Failure { why: .MayHaveArrived(.BadReply("the branch has a newer commit, and not everything is there")), base: .Some(old.clone()) }
+        }
+        if !is_as_seen(parts[i], item) {
+            let is_replaced = item is .Some(folder) && folder.kind == "directory" && parts[i].was is .None
+            if !is_replaced { fail for_file(i, .Changed) }
+            if !(only_these(token, Place { branch: parent.clone(), ..places[i].clone() }, gone) catch { why => fail for_all(why) }) { fail shunt.Writer.Failure { why: .Exists, at: .Some(i) } }
+        }
+        if !(parts[i].content is .Gone) {
+            for folder in folders_above(path) {
+                if there.lookup(folder) is .Some(file) && file.kind != "directory" && !gone.contains(folder) { fail shunt.Writer.Failure { why: .Exists, at: .Some(i) } }
+            }
+        }
+        todo.push(i)
+    }
+    let (now, maybe) = if todo.is_empty() { (parent.clone(), base.clone()) } else { (commit(token, places, parts, todo, parent)?, Option<str>.Some(parent.clone())) }
+    let left = [places[i].path.clone() for i in 0..parts.len() if !(parts[i].content is .Gone)]
+    let after = items_at(token, branch, now, left, true) catch {
+        why => fail shunt.Writer.Failure { why: if todo.is_empty() { shunt.Cause.Why.Source(why.clone()) } else { shunt.Cause.Why.MayHaveArrived(why.clone()) }, base: maybe }
+    }
+    let out: Vec<Option<shunt.Source.Described>> = []
+    for i in 0..parts.len() {
+        let item = after.lookup(places[i].path)
+        // Hugging Face adds the names of large files to this one.
+        let is_there = is_done(parts[i], item) || places[i].path == ".gitattributes"
+        if parts[i].content is .Gone || !is_there { out.push(.None) } else if item is .Some(file) {
+            out.push(.Some(described(file, branch.branch) catch { why => fail shunt.Writer.Failure { why: .MayHaveArrived(why), base: maybe } }))
+        } else { out.push(.None) }
+    }
+    out
+}
+
+priv fn newest_commit(token: str, place: Place) -> str needs { http.Client } fails { shunt.Source.Error } {
+    let reply = shunt.https.send(http.ClientRequest.get("${api_url(place, "revision")?}?expand%5B%5D=sha"), false)?
+    refusal_of_change(reply, token)?
+    let sha = decoded_reply<Revision>(reply, "the reply does not name the newest commit")?.sha
+    if !is_whole(sha) { fail .BadReply("the reply does not name the newest commit") }
+    sha
+}
+
+priv fn folders_above(path: str) -> Vec<str> {
+    let parts = path.split("/")
+    [std.text.join(parts[..n].to_vec(), "/") for n in 1..parts.len()]
+}
+
+priv fn names_and_folders(places: Vec<Place>) -> Vec<str> {
+    let all: Vec<str> = []
+    let known: Set<str> = Set.new()
+    for place in places {
+        for name in folders_above(place.path) { if known.insert(name.clone()) { all.push(name.clone()) } }
+        if known.insert(place.path.clone()) { all.push(place.path.clone()) }
+    }
+    all
+}
+
+/// What is at a commit under these names. Those that are not there are left out.
+priv fn items_at(token: str, place: Place, commit: str, names: Vec<str>, dates: bool) -> Map<str, Item> needs { http.Client } fails { shunt.Source.Error } {
+    let there: Map<str, Item> = Map.new()
+    let start: u64 = 0
+    while start < names.len() {
+        let end = std.num.min(start + NAMES, names.len())
+        for item in ask_about_names(token, Place { branch: commit.clone(), ..place.clone() }, names[start..end].to_vec(), dates, false)? { there.insert(item.path.clone(), item.clone()) }
+        start = end
+    }
+    there
+}
+
+/// Whether the content that a program wants is there already. The hash tells, because the same content
+/// can come with another commit.
+priv fn is_done(part: shunt.Writer.Part, item: Option<Item>) -> bool {
+    let .Some(there) = item else { return part.content is .Gone }
+    if there.kind == "directory" { return part.content is .Gone }
+    match part.content {
+        .Bytes(bytes) => has_hash(bytes, hash_of(there)),
+        .Stored { key, .. } => hash_of(there) == key,
+        .Same => is_as_seen(part, item),
+        .Gone => false,
+    }
+}
+
+priv fn is_as_seen(part: shunt.Writer.Part, item: Option<Item>) -> bool {
+    let .Some(known) = part.was else { return item is .None }
+    let .Some(there) = item else { return false }
+    match try parts_of(known.version ?? "") {
+        .Ok((_, hash)) => there.kind == "file" && hash_of(there) == hash,
+        .Err(_) => false,
+    }
+}
+
+priv fn hash_of(item: Item) -> str { if item.lfs is .Some(real) { real.oid.clone() } else { item.oid.clone() } }
+
+/// Whether a folder has only files that are about to go.
+priv fn only_these(token: str, folder: Place, gone: Set<str>) -> bool needs { http.Client } fails { shunt.Source.Error } {
+    let (items, _) = read_folder(token, folder, .None)?
+    for item in items {
+        let is_going = if item.kind == "directory" { only_these(token, Place { path: item.path.clone(), ..folder.clone() }, gone)? } else { gone.contains(item.path) }
+        if !is_going { return false }
+    }
+    true
+}
+
+/// Makes the commit and returns its name. Hugging Face refuses it if the branch is not at `parent` any more.
+priv fn commit(token: str, places: Vec<Place>, parts: Vec<shunt.Writer.Part>, todo: Vec<u64>, parent: str) -> str needs { http.Client } fails { shunt.Writer.Failure } {
+    let body = std.bytes.Bytes.new()
+    add_line(mut body, "header", Header { summary: message_for(places, parts, todo), parent: parent.clone() })
+    // First, so that a file can take the place of a folder.
+    for i in todo { if parts[i].content is .Gone { add_line(mut body, "deletedFile", Deleted { path: places[i].path.clone() }) } }
+    for i in todo {
+        let path = places[i].path.clone()
+        match parts[i].content {
+            .Bytes(bytes) => add_line(mut body, "file", Small { path, content: std.enc.base64_str(bytes, .Standard) }),
+            .Stored { key, size } => add_line(mut body, "lfsFile", Large { path, oid: key.clone(), size }),
+            // One that must stay the same and does not has failed already.
+            .Gone | .Same => (),
+        }
+    }
+    let request = http.ClientRequest.post(api_url(places[0], "commit") catch { why => fail for_all(why) }).with_bytes_body(std.bytes.Bytes.into_vec(move body))
+    shunt.https.set_header(mut request, "Content-Type", "application/x-ndjson") catch { why => fail for_all(why) }
+    // Hugging Face looks at each file, and about 100 large ones can take it a minute.
+    let reply = shunt.https.send_change(move request, 60_000 + todo.len() * 1_000) catch {
+        why => fail if why is .Unreachable(_) | .BadReply(_) { unsure(parent, why) } else { for_all(why) }
+    }
+    if reply.status is 409 | 412 { fail for_all(.Busy("status ${reply.status}, another change of this branch came first")) }
+    refusal_of_change(reply, token) catch {
+        why => fail if reply.status >= 500 || reply.status == 408 { unsure(parent, why) } else { for_all(why) }
+    }
+    if reply.status != 200 { shunt.https.check(reply, 200) catch { why => fail for_all(why) } }
+    let made = decoded_reply<Made>(reply, "") catch { _ => fail unsure(parent, .Unreachable("the answer to the commit cannot be read")) }
+    if !is_whole(made.commit) { fail unsure(parent, .Unreachable("the answer to the commit cannot be read")) }
+    made.commit
+}
+
+/// The commit may have been made on top of `parent`.
+priv fn unsure(parent: str, why: shunt.Source.Error) -> shunt.Writer.Failure { shunt.Writer.Failure { why: .MayHaveArrived(why.clone()), base: .Some(parent.clone()) } }
+
+priv fn add_line<T: std.Json>(mut body: std.bytes.Bytes, key: str, move value: T) {
+    body.push_str(std.json.encode(Line { key: key.clone(), value }))
+    body.push_str("\n")
+}
+
+priv fn message_for(places: Vec<Place>, parts: Vec<shunt.Writer.Part>, todo: Vec<u64>) -> str {
+    let first = todo[0]
+    let name = in_message(places[first].path)
+    if todo.len() == 1 {
+        let what = if parts[first].content is .Gone { "Delete" } else if parts[first].was is .Some(_) { "Update" } else { "Add" }
+        return "$what $name"
+    }
+    if todo.len() == 2 {
+        for (new, old) in [(first, todo[1]), (todo[1], first)] {
+            if parts[old].content is .Gone && parts[new].origin is .Some(origin) && (try hf_place(origin)) is .Ok(from) && key_of(from) == key_of(places[old]) { return "Rename ${in_message(places[old].path)} to ${in_message(places[new].path)}" }
+        }
+    }
+    "Change ${todo.len()} files"
+}
+
+/// A name on one line that is not too long.
+priv fn in_message(path: str) -> str {
+    let line = std.text.replace(std.text.replace(path, "\n", " "), "\r", " ")
+    if line.len() <= 100 { return line }
+    "${line[..std.text.floor_char_boundary(line, 100)]}..."
+}
