@@ -151,8 +151,8 @@ priv fn read_folder(token: str, folder: Place, want: Option<u64>) -> (Vec<Item>,
     // With a `/` at its end, the address of the top folder is redirected.
     if !folder.path.is_empty() { url = shunt.https.file_url(url, folder.path)? }
     // Only at a commit is anything remembered, so dates are of no use elsewhere.
-    let most = if is_fixed(folder) { DATED_PAGE } else { PAGE }
-    url.push("?${if is_fixed(folder) { "expand=true&" } else { "" }}limit=${std.num.min(want ?? most, most)}")
+    let (dates, most) = if is_fixed(folder) { ("expand=true&", DATED_PAGE) } else { ("", PAGE) }
+    url.push("?${dates}limit=${std.num.min(want ?? most, most)}")
     let items: Vec<Item> = []
     loop {
         let reply = shunt.https.send(http.ClientRequest.get(url), true)?

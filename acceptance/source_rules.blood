@@ -127,7 +127,7 @@ priv fn expected(can: shunt.Abilities, whole: bool, locked: bool, forbidden_is_m
     out
 }
 
-/// What refreshing `f` says in each situation, and what is read then. Only a failure leaves the old file.
+/// What refreshing `f` says in each situation, and what is read then.
 priv fn after_refreshing() -> Vec<(Situation, str)> {
     [
         (.Replaced, ", other bytes"), (.SameSize, ", other bytes"), (.Longer, ", other bytes"), (.OnlyDate, ", old bytes"), (.NoFile, ", not found"),
@@ -159,7 +159,12 @@ priv fn tried(folder: shunt.Folder, op: str, now: Situation, later: bool, put: (
 priv fn seen_by_program(op: str) -> str needs { shunt.Control, std.sys.Fs } {
     if op == "refresh" {
         let said = shunt.Control.refresh("/data/f")
-        return "${if said is .Some(shunt.Cause { why: .Source(failure), .. }) { name_of(failure) } else if said is .Some(_) { "$said" } else { "" }}, ${seen_by_program("read")}"
+        let why = match said {
+            .Some(shunt.Cause { why: .Source(failure), .. }) => name_of(failure),
+            .Some(_) => "$said",
+            .None => "",
+        }
+        return "$why, ${seen_by_program("read")}"
     }
     let got = try {
         match op {

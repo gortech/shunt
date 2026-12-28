@@ -205,24 +205,28 @@ priv fn own_notes(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.Io
     hold(move fd, .Exclusive)?
 }
 
-/// Every note in the local folder. A damaged one counts as none, as in [[read_note]].
+/// Every note in the local folder.
 priv fn stored_notes(dir: str) -> Vec<(Source.Place, Note)> needs { std.sys.Fs } fails { std.sys.IoError } {
     let notes: Vec<(Source.Place, Note)> = []
     for entry in std.sys.Fs.list(dir)? {
         if !entry.name.ends_with(".note") { continue }
         // Another program may just have removed it.
         let bytes = std.sys.Fs.read("$dir/${entry.name}") catch { e => if e.kind is .NotFound { continue } else { fail e } }
-        let text = std.text.from_utf8(bytes) catch { _ => continue }
-        if from_line(text.split("\n")[0]) is .Some((file, note)) && note_entry(file).file_name == entry.name { notes.push((file, note)) }
+        if parsed_note(bytes) is .Some((file, note)) && note_entry(file).file_name == entry.name { notes.push((file, note)) }
     }
     notes
 }
 
 priv fn read_note(dir: str, file: Source.Place) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read(entry_path(dir, note_entry(file))) catch { e => if e.kind is .NotFound { return .None } else { fail e } }
-    let text = std.text.from_utf8(bytes) catch { _ => return .None }
-    let .Some((_, note)) = from_line(text.split("\n")[0]) else { return .None }
+    let .Some((_, note)) = parsed_note(bytes) else { return .None }
     .Some(note)
+}
+
+/// A damaged note counts as none.
+priv fn parsed_note(bytes: Vec<u8>) -> Option<(Source.Place, Note)> {
+    let text = std.text.from_utf8(bytes) catch { _ => return .None }
+    from_line(text.split("\n")[0])
 }
 
 priv fn sha256_of(bytes: [u8]) -> str {

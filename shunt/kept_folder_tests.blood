@@ -360,7 +360,6 @@ priv fn marks_and(paths: Vec<str>) -> Vec<str> {
     names
 }
 
-/// A disk that this program may only read.
 priv layer ReadOnly(code: i32): std.sys.Fs needs { std.sys.Fs } {
     fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
         if !(how is .Read) { fail std.sys.io_of(code, path) }

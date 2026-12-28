@@ -7,7 +7,6 @@ priv fn saved_at(t: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-/// Reads one version of the file into the local folder.
 priv fn keep_version(folder: Folder, server: Shared<Mutex<Server>>, version: i64) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     change(server, "f", text_of(version), "v$version")
     assert read_once(folder, server) == .Ok(text_of(version))
