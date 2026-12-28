@@ -36,9 +36,12 @@ priv struct Held {
     failure: Option<shunt.Source.Error> = .None
     /// On the clock that never jumps.
     failed: u64 = 0
+    writes: bool = false
 }
 
-priv fn nobody_signed_in() -> std.sync.Mutex<Held> { std.sync.Mutex.new<Held>(Held {}) }
+priv fn signed_out(source: str) -> std.sync.Mutex<Held> needs { shunt.FolderList } {
+    std.sync.Mutex.new<Held>(Held { writes: shunt.has_writable_folder(source) })
+}
 
 priv fn forget(move held: std.sync.Mutex<Held>) { let _ = std.sync.Mutex.into_inner(move held) }
 
@@ -55,9 +58,9 @@ priv fn token(login: Login, held: std.sync.Mutex<Held>) -> str needs { std.sys.C
         // The old token bridges it as long as it works.
         let shared = if h.failure is .Some(.Busy(_) | .Unreachable(_)) && now >= h.ends { arrived < h.failed } else { std.sys.Clock.now() < h.failed + REMEMBER_FAILURE }
         let recent: Option<shunt.Source.Error> = if shared { h.failure.clone() } else { .None }
-        let why = recent ?? match try sign_in(login, now) {
+        let why = recent ?? match try sign_in(login, now, h.writes) {
             .Ok(got) => {
-                h = Held { token: got.access_token.clone(), ends: now + got.expires_in.to_i64() }
+                h = Held { token: got.access_token.clone(), ends: now + got.expires_in.to_i64(), writes: h.writes }
                 return h.token.clone()
             },
             .Err(new) => {
@@ -78,10 +81,10 @@ priv struct Token {
     expires_in: u32
 }
 
-priv fn sign_in(login: Login, now: i64) -> Token needs { LoginConnection } fails { shunt.Source.Error } {
+priv fn sign_in(login: Login, now: i64, writes: bool) -> Token needs { LoginConnection } fails { shunt.Source.Error } {
     let (reply, who) = match login {
         .File(contents) => {
-            let request = sign_in_request(read_login(contents.expose())?, now)?
+            let request = sign_in_request(read_login(contents.expose())?, now, writes)?
             (LoginConnection.ask(request)?, "Google's sign-in service")
         },
         _ => (ask_machine()?, "the Google machine"),
@@ -141,9 +144,9 @@ priv fn read_login(contents: str) -> LoginFile fails { shunt.Source.Error } {
 /// The login goes to this address only, whatever the login file says.
 const SIGN_IN: str = "https://oauth2.googleapis.com/token"
 
-priv fn sign_in_request(file: LoginFile, now: i64) -> http.ClientRequest fails { shunt.Source.Error } {
+priv fn sign_in_request(file: LoginFile, now: i64, writes: bool) -> http.ClientRequest fails { shunt.Source.Error } {
     let fields: Vec<(str, str)> = if file.kind == "service_account" {
-        [("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"), ("assertion", signed_claim(file, now)?)]
+        [("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"), ("assertion", signed_claim(file, now, writes)?)]
     } else {
         [("grant_type", "refresh_token"), ("client_id", file.client_id.clone()), ("client_secret", file.client_secret.clone()), ("refresh_token", file.refresh_token.clone())]
     }
@@ -163,16 +166,16 @@ priv struct Header {
 @derive(std.Json)
 priv struct Claim {
     iss: str
-    scope: str = "https://www.googleapis.com/auth/devstorage.read_only"
+    scope: str
     aud: str = SIGN_IN
     iat: i64
     exp: i64
 }
 
-/// What a key file proves: that its account asks for a token that can only read, now.
-priv fn signed_claim(file: LoginFile, now: i64) -> str fails { shunt.Source.Error } {
+priv fn signed_claim(file: LoginFile, now: i64, writes: bool) -> str fails { shunt.Source.Error } {
     let header = std.json.encode(Header { kid: file.private_key_id.clone() })
-    let claim = std.json.encode(Claim { iss: file.client_email.clone(), iat: now, exp: now + 3600 })
+    let scope = "https://www.googleapis.com/auth/devstorage.${if writes { "read_write" } else { "read_only" }}"
+    let claim = std.json.encode(Claim { iss: file.client_email.clone(), scope, iat: now, exp: now + 3600 })
     let text = "${std.enc.base64_str(header, .UrlNoPad)}.${std.enc.base64_str(claim, .UrlNoPad)}"
     let signature = rs256(file.private_key, text) catch { _ => fail .Refused("the private_key in the login file cannot be used") }
     "$text.${std.enc.base64_str(signature, .UrlNoPad)}"

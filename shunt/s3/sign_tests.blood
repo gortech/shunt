@@ -23,9 +23,48 @@ test "signatures are those of Amazon's published examples" {
     assert signature("/?lifecycle=", [("x-amz-security-token", "tok/en+1==")]) == "$start;x-amz-security-token, Signature=36429ac3089c11876c1c973f8cb58baaaf18b806a4a175d4696d2f36deab16dd"
 }
 
+priv fn proof_for(move request: http.ClientRequest) -> str needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
+    answer(.Ok { status: 200 })
+    provide { Signed(Config { endpoint: .Some("https://examplebucket.s3.amazonaws.com"), keys: .Some(example()) }) } {
+        let _ = try http.Client.execute(request)
+    }
+    http.ClientStubCtrl.requests()[0].headers.get("Authorization") ?? ""
+}
+
+test "a request with a range or a body is signed as in Amazon's published examples" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Test } {
+        // 24 May 2013, the day of the examples.
+        std.sys.Clock.TestControl.advance(std.time.seconds(1_369_353_600))
+        let start = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders="
+        let get = http.ClientRequest.get("https://examplebucket.s3.amazonaws.com/test.txt").with_header("Range", "bytes=0-9")?
+        assert proof_for(get) == "${start}host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+
+        let body = "Welcome to Amazon S3."
+        let put = http.ClientRequest.put("https://examplebucket.s3.amazonaws.com/test%24file.text")
+            .with_text_body(body)
+            .with_header("x-amz-storage-class", "REDUCED_REDUNDANCY")?
+            .with_header("x-amz-content-sha256", std.enc.hex_32(std.crypto.sha256(body)))?
+            .with_header("Date", "Fri, 24 May 2013 00:00:00 GMT")?
+        assert proof_for(put) == "${start}date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class, Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+    }
+}
+
+test "headers are signed in order, with runs of spaces as one, and sent as they are" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
+        let request = http.ClientRequest.put("https://examplebucket.s3.amazonaws.com/f")
+            .with_header("x-amz-meta-note", "  a   b ")?
+            .with_header("Content-Type", "text/plain")?
+            .with_header("Accept-Encoding", "identity")?
+        let proof = proof_for(request)
+        let headers: Vec<(str, str)> = [("content-type", "text/plain"), ("host", "examplebucket.s3.amazonaws.com"), ("x-amz-content-sha256", NO_BODY.clone()), ("x-amz-date", "19700101T000000Z"), ("x-amz-meta-note", "a b")]
+        assert proof == authorization(example(), "us-east-1", "PUT", "/f", headers, "19700101T000000Z")
+        assert proof.contains("SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-meta-note,")
+        assert http.ClientStubCtrl.requests()[0].headers.get("x-amz-meta-note") == .Some("  a   b ")
+    }
+}
+
 priv fn sent(keys: Keys, url: str) -> Result<http.ClientRequest, str> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
-    http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200 }))
-    http.ClientStubCtrl.clear_requests()
+    answer(.Ok { status: 200 })
     match try { provide { Signed(Config { endpoint: .Some(url.clone()), keys: .Some(keys.clone()) }) } { http.Client.execute(http.ClientRequest.get(url))? } } {
         .Ok(_) => .Ok(http.ClientStubCtrl.requests()[0].clone()),
         .Err(e) => {

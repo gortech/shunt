@@ -1,6 +1,6 @@
 namespace shunt
 
-/// What a program can ask of shunt itself, beside reading files. [[Remote]] provides it.
+/// What a program can ask of shunt itself, beside reading and writing files. [[Remote]] provides it.
 pub shareable service Control {
     /// Fetches one file and keeps it. Returns why it could not. [[fetch_all]] does this for many files.
     fn fetch(path: str) -> Option<Cause>;
@@ -23,28 +23,47 @@ pub shareable service Control {
     /// What can be done in the folder that `path` belongs to: what its source can do, as far as the
     /// folder's options allow it. It sends no request.
     fn abilities(path: str) -> Abilities fails { Folder.Error };
+
+    /// For [[start]]. Programs do not need it.
+    fn start_set() -> u64;
 }
 
 priv fn abilities_at(folders: CheckedFolders, path: str) -> Abilities needs { Source } fails { Folder.Error } {
-    let i = match find(folders, path) {
-        .Root(i) | .File { folder: i, .. } | .Inner { folder: i, .. } => i,
-        .Outside => fail Folder.Error { path: path.clone(), why: "no listed folder has this path" },
-    }
+    let .Some((i, _)) = place_of(folders, path) else { fail Folder.Error { path: path.clone(), why: "no listed folder has this path" } }
     let folder: view Folder = folders.list[i]
     let .Some(can) = abilities_of(folder)? else { fail unusable(folder, "no source named `${folder.source}` is installed") }
     // The start has refused `listing: true` on a source without listings. Parts of a file cannot be compared with the checksum of the whole.
-    Abilities { listing: folder.listing, checksums: can.checksums && folder.fetch is .Whole, ..can }
+    Abilities { listing: folder.listing, checksums: can.checksums && folder.fetch is .Whole, writes: folder.writes, checks_deleting: folders.checks_deleting[i], ..can }
 }
 
 /// A folder whose source is not installed passes, because a locked one with all its files needs none.
-priv fn usable_folders() -> CheckedFolders needs { FolderList, Source } fails { Folder.Error } {
+priv fn usable_folders() -> CheckedFolders needs { FolderList, Source, Writer, std.sys.Clock } fails { Folder.Error } {
     let folders = FolderList.folders()
-    for folder in folders.list {
+    for i in 0..folders.list.len() {
+        let folder: view Folder = folders.list[i]
         let .Some(can) = abilities_of(folder)? else { continue }
         if folder.listing && !can.listing { fail unusable(folder, "`listing: true`, but the source `${folder.source}` cannot list folders") }
         if folder.fetch is .Pieces && can.versions is .Never { fail unusable(folder, "`fetch: .Pieces`, but the source `${folder.source}` never gives versions") }
+        if !(folder.writes is .Nothing) { folders.checks_deleting[i] = tested(folder)?.deleting }
     }
     folders
+}
+
+/// Without these checks, somebody else's change could be lost without a word.
+priv fn tested(folder: Folder) -> Writer.Checks needs { Writer, std.sys.Clock } fails { Folder.Error } {
+    let checks = ask_again(folder) { => try Writer.checks(top_of(folder), folder.writes) } catch {
+        Source.Error.NoSource => fail unusable(folder, "it is writable, but the source `${folder.source}` can only read"),
+        why => fail unusable(folder, "it is writable, but the source `${folder.source}` did not pass the test that it checks for changes: $why"),
+    }
+    if !checks.replacing { fail unusable(folder, "it is writable, but the source `${folder.source}` replaces files without checking whether somebody has changed them") }
+    if folder.writes is .Delete && folder.strict && !checks.deleting {
+        fail unusable(folder, "`writes: .Delete`, but the source `${folder.source}` deletes files without checking whether somebody has changed them. With `strict: false`, shunt compares directly before it deletes, and a change in that short moment is lost")
+    }
+    checks
+}
+
+priv fn top_of(folder: Folder) -> Source.Place {
+    Source.Place { source: folder.source.clone(), address: folder.address.clone(), name: "" }
 }
 
 priv fn abilities_of(folder: Folder) -> Option<Abilities> needs { Source } fails { Folder.Error } {

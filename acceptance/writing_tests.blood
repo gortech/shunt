@@ -1,0 +1,136 @@
+namespace acceptance
+
+priv fn new_bucket(files: Vec<(str, Vec<u8>)>) -> Shared<Mutex<Bucket>> {
+    let bucket = Bucket {}
+    for (name, bytes) in files { save(mut bucket, name, bytes) }
+    Shared.new_mutex<Bucket>(bucket)
+}
+
+priv fn stored(bucket: Shared<Mutex<Bucket>>, name: str) -> Option<Vec<u8>> {
+    Shared.with_mutex(bucket) { mut b => if b.files.lookup(name) is .Some((bytes, _)) { .Some(bytes) } else { .None } }
+}
+
+priv fn amazon() -> shunt.s3.Config { shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }) } }
+
+priv fn trouble(bucket: Shared<Mutex<Bucket>>, now: Trouble) {
+    Shared.with_mutex(bucket) { mut b =>
+        match now {
+            .Saved => { for name in ["f", "n"] { save(mut b, name, std.bytes.of_str(THEIRS)) } },
+            .Deleted => b.files.clear(),
+            _ => b.trouble = now,
+        }
+    }
+}
+
+priv fn fresh(bucket: Shared<Mutex<Bucket>>) {
+    Shared.with_mutex(bucket) { mut b =>
+        b = Bucket {}
+        save(mut b, "f", std.bytes.of_str(OLD))
+    }
+}
+
+test "S3 and Google follow the rules for changes" {
+    let bucket = new_bucket([])
+    defer Shared.release_mutex<Bucket>(move bucket)
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { Buckets(bucket), shunt.Folders([]), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("gcs", from_token("t")) } {
+            for (source, address) in [("s3", "s3://b"), ("gcs", "gs://b")] {
+                assert broken_writing_rules(source, address, { => fresh(bucket) }, { now => trouble(bucket, now) }, { name => stored(bucket, name).map { move bytes => std.text.from_utf8_lossy(bytes) } }) == ""
+            }
+        }
+    }
+}
+
+/// Bytes that are no text, with everything that could end a part of an upload too early.
+priv fn odd_bytes() -> Vec<u8> {
+    let out: Vec<u8> = [0, 255, 13, 10, 45, 45]
+    out.append_move(std.bytes.of_str("\r\n--shunt-part-0--\r\n"))
+    out.append_move(numbers(100_000))
+    out.push(0)
+    out
+}
+
+test "every byte of a file arrives, under an odd name" {
+    let bucket = new_bucket([])
+    defer Shared.release_mutex<Bucket>(move bucket)
+    let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/s3", source: "s3", address: "s3://b", writes: .Delete }, shunt.Folder { path: "/gcs", source: "gcs", address: "gs://b", writes: .Delete }]
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { Buckets(bucket), shunt.Folders(folders), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("gcs", from_token("t")), shunt.Remote } {
+            for top in ["/s3", "/gcs"] {
+                let name = "a folder/é #%41?&+${top[1..]}"
+                std.sys.Fs.write("$top/$name", odd_bytes())?
+                assert stored(bucket, name) == .Some(odd_bytes())
+                assert std.sys.Fs.read("$top/$name")? == odd_bytes()
+                std.sys.Fs.write("$top/$name", [])?
+                assert stored(bucket, name) == .Some([])
+                std.sys.Fs.remove("$top/$name")?
+                assert stored(bucket, name) is .None
+            }
+        }
+    }
+}
+
+priv fn row_count(path: str) -> str needs { std.sys.Fs } {
+    let db = bsqlite.Database.open(path) catch { _ => return "did not open" }
+    defer bsqlite.Database.close(move db)
+    query(mut db, "SELECT count(*), max(id) FROM items")
+}
+
+@timeout(ms: 120_000)
+test "a database in a bucket gets new rows, in a set of changes" {
+    for journal in ["DELETE", "WAL"] {
+        for in_folder in [false, true] {
+            provide { std.sys.MemFs, NoNetwork, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig {}) } {
+                make_database("/items.db", "old", 2_000)?
+                if journal == "WAL" {
+                    let db = bsqlite.Database.open_rw("/items.db")?
+                    defer bsqlite.Database.close(move db)
+                    let _ = db.exec("PRAGMA journal_mode = WAL")?
+                }
+                let bucket = new_bucket([("items.db", std.sys.Fs.read("/items.db")?)])
+                defer Shared.release_mutex<Bucket>(move bucket)
+                let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete, listing: true, keep: if in_folder { .Folder("/kept") } else { .Memory } }]
+                provide { Buckets(bucket), shunt.Folders(folders), shunt.s3.Source("s3", amazon()), shunt.Remote } {
+                    let changes = shunt.start()
+                    let said = provide { shunt.Unsent(changes.inside()) } { two_connections("/data/items.db") }
+                    let outside = row_count("/data/items.db")
+                    let failed = shunt.publish(move changes)
+                    assert said == "busy, then 2003 rows"
+                    assert outside == "2000 1999 \n"
+                    assert failed.is_empty()
+                    assert row_count("/data/items.db") == "2003 5000 \n"
+                    assert Shared.with_mutex(bucket) { mut b => b.files.keys() } == ["items.db"]
+
+                    let open = shunt.start()
+                    let db = provide { shunt.Unsent(open.inside()) } { left_open_with_change("/data/items.db") }
+                    let refused = shunt.publish(move open)
+                    match move db { .Some(left) => bsqlite.Database.close(move left), .None => () }
+                    assert !refused.is_empty() && refused.all { cause => cause.why is .StillOpen }
+                    assert row_count("/data/items.db") == "2003 5000 \n"
+                }
+            }
+        }
+    }
+}
+
+priv fn two_connections(path: str) -> str needs { std.sys.Fs } {
+    try {
+        let one = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move one)
+        let two = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move two)
+        let _ = one.exec("BEGIN IMMEDIATE")?
+        let _ = one.exec("INSERT INTO items VALUES (4000, 'by the first')")?
+        let second = try two.exec("BEGIN IMMEDIATE")
+        let _ = one.exec("INSERT INTO items VALUES (4001, 'by the first')")?
+        let _ = one.exec("COMMIT")?
+        let _ = two.exec("INSERT INTO items VALUES (5000, 'by the second')")?
+        "${if second is .Err(.Busy) { "busy" } else { "not busy" }}, then ${query(mut one, "SELECT count(*) FROM items").split(" ")[0]} rows"
+    } catch { e => "$e" }
+}
+
+priv fn left_open_with_change(path: str) -> Option<bsqlite.Database> needs { std.sys.Fs } {
+    let db = bsqlite.Database.open_rw(path) catch { _ => return .None }
+    let _ = try db.exec("INSERT INTO items VALUES (6000, 'too early')")
+    .Some(move db)
+}

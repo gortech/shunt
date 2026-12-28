@@ -4,11 +4,7 @@ priv fn with_listing() -> Folder {
     Folder { listing: true, ..data() }
 }
 
-priv fn holding(names: Vec<str>) -> Shared<Mutex<Server>> {
-    let server = Server {}
-    for name in names { server.files.insert(name.clone(), std.bytes.of_str(name)) }
-    Shared.new_mutex<Server>(server)
-}
+priv fn holding(names: Vec<str>) -> Shared<Mutex<Server>> { serving_all(names.map { name => (name.clone(), name.clone()) }) }
 
 priv fn lists(server: Shared<Mutex<Server>>) -> Vec<str> {
     Shared.with_mutex(server) { mut s => s.lists.clone() }
@@ -456,7 +452,7 @@ test "a connection lost while asking what a path is does not decide it" {
     let server = holding(["b/c"])
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.Clock.Fixed, std.sys.MemFs } {
-        provide { FolderList = Folders([kept_listing()]), Source.Lost, Remote } {
+        provide { FolderList = Folders([kept_listing()]), Writer = Folders([]), Source.Lost, Remote } {
             assert kind_of(try std.sys.Fs.list("/data/b")) is .Some(.Other { .. }) && why().contains("lost")
             assert kind_of(try std.sys.Fs.make_dir_all("/data/b")) is .Some(.Other { .. }) && why().contains("lost")
         }

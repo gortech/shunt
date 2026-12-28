@@ -1,0 +1,184 @@
+namespace acceptance
+
+/// A bucket that can be written to, for the sources of S3 and Google. It checks every condition as their
+/// manuals say, and fails a request that has none.
+pub struct Bucket {
+    pub files: Map<str, (Vec<u8>, u64)> = Map.new()
+    pub last_version: u64 = 1
+    pub trouble: Trouble = .None
+}
+
+pub layer Buckets(bucket: Shared<Mutex<Bucket>>): http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let reply = Shared.with_mutex(bucket) { mut b => if req.url.contains("googleapis.com") { from_google(mut b, req) } else { from_s3(mut b, req) } }
+        http.ClientStubCtrl.set_default_reply(.Some(move reply))
+        http.Client.open(req)?
+    }
+    ..
+}
+
+pub fn save(mut b: Bucket, name: str, bytes: Vec<u8>) {
+    b.last_version += 1
+    b.files.insert(name.clone(), (bytes.clone(), b.last_version))
+}
+
+priv fn in_the_way(b: Bucket, forbidden: http.StubReply, refused: http.StubReply) -> Option<http.StubReply> {
+    match b.trouble {
+        .MayNotWrite => .Some(forbidden.clone()),
+        .Refused => .Some(refused.clone()),
+        .Busy(status) => .Some(said(status, [], "")),
+        _ => .None,
+    }
+}
+
+/// Makes a change if its condition holds: 0 stands for "nothing may be there".
+priv fn changed_to(mut b: Bucket, name: str, bytes: Option<Vec<u8>>, expected: u64, fine: http.StubReply) -> http.StubReply {
+    let now = if b.files.lookup(name) is .Some((_, version)) { version } else { 0 }
+    if now != expected { return said(412, [], "") }
+    match bytes {
+        .Some(new) => save(mut b, name, new),
+        .None => { let _ = b.files.remove(name) },
+    }
+    if b.trouble is .LostAnswer {
+        b.trouble = .None
+        return .Err { kind: .Transport { detail: "cut" } }
+    }
+    fine.clone()
+}
+
+priv fn body_of(req: http.ClientRequest) -> Vec<u8> { if req.body is .Bytes { data } { data.clone() } else { [] } }
+
+priv fn number_in(text: str) -> u64 { std.num.parse_u64(std.text.trim_matches(text, "\"")) ?? 999 }
+
+priv fn entries_below(b: Bucket, prefix: str) -> Vec<str> {
+    let found: Set<str> = Set.new()
+    for name in b.files.keys() {
+        if !name.starts_with(prefix) { continue }
+        let parts = name[prefix.len()..].clone().split("/")
+        let _ = found.insert(if parts.len() > 1 { "$prefix${parts[0]}/" } else { name.clone() })
+    }
+    found.items()
+}
+
+priv fn asked_prefix(url: str) -> str {
+    let query = url.split_once("?") catch { _ => return "" }
+    std.url.query_param(query.after, "prefix") ?? ""
+}
+
+priv fn part_of(req: http.ClientRequest, bytes: Vec<u8>, pairs: Vec<(str, str)>) -> http.StubReply {
+    let range = req.headers.get("Range") ?? return .Ok { status: 200, headers: headers_of(pairs), body: bytes.clone() }
+    let (from, last) = ends(range)
+    if from >= bytes.len() { return said(416, [], "") }
+    let end = std.num.min(last + 1, bytes.len())
+    let all = pairs.clone()
+    all.push(("Content-Range", "bytes $from-${end - 1}/${bytes.len()}"))
+    .Ok { status: 206, headers: headers_of(all), body: bytes[from..end].to_vec() }
+}
+
+priv fn headers_of(pairs: Vec<(str, str)>) -> http.ClientHeaders {
+    let headers = http.ClientHeaders.new()
+    for (name, value) in pairs { headers.set(name, value) catch { _ => assert false } }
+    headers
+}
+
+priv fn s3_error(status: u16, code: str) -> http.StubReply { said(status, [], "<Error><Code>$code</Code></Error>") }
+
+priv fn from_s3(mut b: Bucket, req: http.ClientRequest) -> http.StubReply {
+    if b.trouble is .NoConnection { return .Err { kind: .Transport { detail: "cut" } } }
+    let method = http.method_name(req.method)
+    if req.url.contains("?list-type=2") {
+        let names = entries_below(b, asked_prefix(req.url)).map { name => if name.ends_with("/") { "<CommonPrefixes><Prefix>$name</Prefix></CommonPrefixes>" } else { "<Contents><Key>$name</Key></Contents>" } }
+        return said(200, [], "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated>${std.text.join(names, "")}</ListBucketResult>")
+    }
+    let name = ""
+    std.url.decode_component(std.text.join(req.url.split("/")[4..].to_vec(), "/"), mut name) catch { _ => return s3_error(400, "InvalidURI") }
+    if method is "PUT" | "DELETE" {
+        if in_the_way(b, s3_error(403, "AccessDenied"), s3_error(403, "InvalidAccessKeyId")) is .Some(reply) { return reply }
+        let expected = match (req.headers.get("If-None-Match"), req.headers.get("If-Match")) {
+            (.Some("*"), .None) => 0,
+            (.None, .Some(etag)) => number_in(etag),
+            _ => return s3_error(400, "NoCondition"),
+        }
+        if method == "DELETE" { return changed_to(mut b, name, .None, expected, said(204, [], "")) }
+        return changed_to(mut b, name, .Some(body_of(req)), expected, said(200, [("ETag", "\"${b.last_version + 1}\"")], ""))
+    }
+    let .Some((bytes, version)) = b.files.lookup(name) else { return s3_error(404, "NoSuchKey") }
+    let etag = "\"$version\""
+    if req.headers.get("If-Match") is .Some(asked) && asked != etag { return said(412, [], "") }
+    if method == "HEAD" {
+        let sum = std.enc.base64_str(std.crypto.sha256(bytes), .Standard)
+        return said(200, [("ETag", etag), ("Content-Length", "${bytes.len()}"), ("x-amz-checksum-sha256", sum), ("x-amz-checksum-type", "FULL_OBJECT")], "")
+    }
+    part_of(req, bytes, [("ETag", etag)])
+}
+
+priv fn google_error(status: u16, message: str) -> http.StubReply { said(status, [], "{\"error\":{\"message\":\"$message\"}}") }
+
+priv fn google_sum(bytes: [u8]) -> str {
+    let sum: Vec<u8> = []
+    sum.push_u32_be(std.hash.crc32c(bytes))
+    std.enc.base64_str(sum, .Standard)
+}
+
+priv fn about(bytes: Vec<u8>, version: u64) -> str { "{\"size\":\"${bytes.len()}\",\"generation\":\"$version\",\"crc32c\":\"${google_sum(bytes)}\"}" }
+
+priv fn from_google(mut b: Bucket, req: http.ClientRequest) -> http.StubReply {
+    if b.trouble is .NoConnection { return .Err { kind: .Transport { detail: "cut" } } }
+    let method = http.method_name(req.method)
+    let query = (req.url.split_once("?") catch { _ => return google_error(400, "no question") }).after.clone()
+    if method is "POST" | "DELETE" {
+        if in_the_way(b, google_error(403, "x does not have storage.objects.create access to the object."), google_error(401, "Invalid Credentials")) is .Some(reply) { return reply }
+        let expected = std.num.parse_u64(std.url.query_param(query, "ifGenerationMatch") ?? "") ?? return google_error(400, "no condition")
+        if method == "DELETE" { return changed_to(mut b, google_name(req.url), .None, expected, said(204, [], "")) }
+        let (name, bytes) = uploaded(body_of(req)) ?? return google_error(400, "not two parts")
+        let reply = said(200, [], about(bytes, b.last_version + 1))
+        return changed_to(mut b, name, .Some(bytes), expected, reply)
+    }
+    if req.url.contains("/o?") {
+        let names = entries_below(b, asked_prefix(req.url))
+        let files = names.filter { name => !name.ends_with("/") }.map { name => "{\"name\":\"$name\"}" }
+        let folders = names.filter { name => name.ends_with("/") }.map { name => "\"$name\"" }
+        if names.is_empty() { return said(200, [], "{\"kind\":\"storage#objects\"}") }
+        return said(200, [], "{\"kind\":\"storage#objects\",\"items\":[${std.text.join(files, ",")}],\"prefixes\":[${std.text.join(folders, ",")}]}")
+    }
+    let missing = google_error(404, "No such object: b/f")
+    let .Some((bytes, version)) = b.files.lookup(google_name(req.url)) else { return missing }
+    if (std.url.query_param(query, "generation") ?? "$version") != "$version" { return missing }
+    if (std.url.query_param(query, "ifGenerationMatch") ?? "$version") != "$version" { return google_error(412, "conditionNotMet") }
+    if !req.url.contains("alt=media") { return said(200, [], about(bytes, version)) }
+    part_of(req, bytes, [("x-goog-generation", "$version"), ("x-goog-hash", "crc32c=${google_sum(bytes)}")])
+}
+
+priv fn google_name(url: str) -> str {
+    let name = ""
+    let encoded = (url.split_once("/o/") catch { _ => return "" }).after.split("?")[0].clone()
+    std.url.decode_component(encoded, mut name) catch { _ => return "" }
+    name
+}
+
+@derive(std.Json)
+priv struct Uploaded {
+    name: str
+}
+
+priv fn uploaded(body: Vec<u8>) -> Option<(str, Vec<u8>)> {
+    let blank_line = std.bytes.of_str("\r\n\r\n")
+    let boundary = body[..std.bytes.find(body, 0, body.len(), std.bytes.of_str("\r\n"))].to_vec()
+    let delimiter = std.bytes.of_str("\r\n")
+    delimiter.append_cloned(boundary)
+    let closing = delimiter.clone()
+    closing.append_move(std.bytes.of_str("--\r\n"))
+    if body.len() < closing.len() || body[body.len() - closing.len()..] != closing { return .None }
+    let metadata_start = std.bytes.find(body, 0, body.len(), blank_line) + 4
+    let middle = std.bytes.find(body, 0, body.len(), delimiter)
+    let start = std.bytes.find(body, middle + 2, body.len(), blank_line) + 4
+    if metadata_start > middle || start > body.len() - closing.len() { return .None }
+    // A server that splits on the boundary would cut the content off at one inside it.
+    if std.bytes.find(body, start, body.len() - closing.len(), delimiter) != body.len() - closing.len() { return .None }
+    let object = std.json.decode<Uploaded>(std.text.from_utf8_lossy(body[metadata_start..middle])) catch { _ => return .None }
+    .Some((object.name, body[start..body.len() - closing.len()].to_vec()))
+}
+
+priv fn said(status: u16, pairs: Vec<(str, str)>, body: str) -> http.StubReply {
+    .Ok { status, headers: headers_of(pairs), body: std.bytes.of_str(body) }
+}

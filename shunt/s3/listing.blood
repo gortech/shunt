@@ -45,9 +45,11 @@ priv struct Page {
     next: Option<str>
 }
 
-/// Reads one reply. The names in it are URL-encoded, so none of them holds XML of its own.
+/// Reads one reply. The names in it are URL-encoded if it says so, and otherwise plain XML text, which some
+/// services give although the request asks for the other. In neither does a name hold a `<` of its own.
 priv fn listing_page(text: str) -> Page fails { shunt.Source.Error } {
-    if !text.contains("<ListBucketResult") || between(text, "EncodingType") != ["url"] { fail .BadReply("the reply is not a bucket listing") }
+    let encoding = between(text, "EncodingType")
+    if !text.contains("<ListBucketResult") || !(encoding.is_empty() || encoding == ["url"]) { fail .BadReply("the reply is not a bucket listing") }
     if !text.contains("</ListBucketResult>") { fail .BadReply("the listing is cut short") }
     let goes_on = between(text, "IsTruncated")
     if goes_on != ["true"] && goes_on != ["false"] { fail .BadReply("the listing does not say whether it is complete") }
@@ -55,14 +57,14 @@ priv fn listing_page(text: str) -> Page fails { shunt.Source.Error } {
     if goes_on == ["true"] {
         let token = between(text, "NextContinuationToken")
         if token.is_empty() { fail .BadReply("the listing goes on, but does not say where") }
-        next = .Some(token[0].clone())
+        next = .Some(unescaped(token[0])?)
     }
     let names: Vec<str> = []
     for (entry, tag) in [("Contents", "Key"), ("CommonPrefixes", "Prefix")] {
         for part in between(text, entry) {
             let name = between(part, tag)
             if name.len() != 1 { fail .BadReply("the listing has an entry without a name") }
-            names.push(decoded(name[0])?)
+            names.push(if encoding.is_empty() { unescaped(name[0])? } else { decoded(name[0])? })
         }
     }
     Page { names, next }
@@ -73,6 +75,33 @@ priv fn between(text: str, tag: str) -> Vec<str> {
     let parts = text.split("<$tag>")
     for i in 1..parts.len() { out.push(parts[i].split("</$tag>")[0].clone()) }
     out
+}
+
+priv fn unescaped(text: str) -> str fails { shunt.Source.Error } {
+    // XML cannot hold every character, and some services write U+FFFD for those.
+    if text.contains("<") || text.contains("\u{FFFD}") { fail .BadReply("a name that is not plain text: $text") }
+    let parts = text.split("&")
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        let cut = std.text.split_once(parts[i], ";") catch { _ => fail .BadReply("a name that is not XML: $text") }
+        match cut.before {
+            "amp" => out.push("&"),
+            "lt" => out.push("<"),
+            "gt" => out.push(">"),
+            "quot" => out.push("\""),
+            "apos" => out.push("'"),
+            other => std.text.push_char(mut out, numbered(other) ?? fail .BadReply("a name that is not XML: $text")),
+        }
+        out.push(cut.after)
+    }
+    out
+}
+
+/// The character that `#38` or `#x26` stands for.
+priv fn numbered(entity: str) -> Option<std.text.Char> {
+    let (digits, radix): (str, u8) = if entity.starts_with("#x") { (entity[2..].clone(), 16) } else if entity.starts_with("#") { (entity[1..].clone(), 10) } else { return .None }
+    let n = std.num.parse_u64_radix(digits, radix) catch { _ => return .None }
+    if n > std.u32.MAX.to_u64() { .None } else { std.text.Char.check(n.to_u32()) }
 }
 
 /// S3 writes a space as `+`.

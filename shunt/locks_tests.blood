@@ -1,0 +1,53 @@
+namespace shunt
+
+priv fn lock_kind(fd: std.os.Fd, how: std.os.FlockMode) -> Option<std.sys.IoKind> needs { std.sys.Fs } { kind_of(try std.sys.Fs.lock(fd, how)) }
+
+test "locks keep the parts of a program apart, as on a disk" {
+    let steps: Vec<(u8, std.os.FlockMode)> = [
+        (1, .SharedNonBlocking), (2, .SharedNonBlocking), (2, .ExclusiveNonBlocking), (2, .Unlock), (1, .ExclusiveNonBlocking), (2, .SharedNonBlocking), (1, .Unlock),
+        (1, .RangeExclusive { start: 100, len: 10 }), (2, .RangeExclusive { start: 109, len: 5 }), (2, .RangeExclusive { start: 110, len: 5 }), (1, .RangeShared { start: 105, len: 20 }),
+        (1, .RangeUnlock { start: 102, len: 3 }), (2, .RangeExclusive { start: 102, len: 3 }), (2, .RangeExclusive { start: 101, len: 2 }), (2, .RangeShared { start: 106, len: 2 }),
+        (1, .RangeShared { start: 104, len: 4 }), (2, .RangeTestExclusive { start: 0, len: 0 }), (2, .RangeTestExclusive { start: 0, len: 100 }), (2, .ExclusiveNonBlocking), (1, .RangeUnlock { start: 0, len: 0 }), (1, .RangeUnlock { start: 0, len: 1_000 }),
+        (2, .RangeExclusive { start: 0, len: 9_000 }), (1, .RangeShared { start: 5_000, len: 1 }),
+    ]
+    let expected: Vec<bool> = provide { std.sys.MemFs } {
+        std.sys.Fs.write("/f", [])?
+        locking("/f", steps)?
+    }
+    let server = serving_all([("f", "abc")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let got = try { provide { Unsent(changes.inside()) } { locking("/data/f", steps)? } }
+        discard(move changes)
+        assert "${got?}" == "$expected"
+        assert expected.contains(true) && expected.contains(false)
+    }
+}
+
+priv fn locking(path: str, steps: Vec<(u8, std.os.FlockMode)>) -> Vec<bool> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let one = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move one)
+    let two = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move two)
+    steps.map { step => (if step.0 == 1 { lock_kind(one, step.1) } else { lock_kind(two, step.1) }) is .None }
+}
+
+test "a lock is waited for, and closing the file lets go of it" {
+    let server = serving_all([("f", "abc")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Live, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+        let inside: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+        defer Shared.release_mutex<u64>(move inside)
+        let alone = std.tasks.for_n_bounded(8, 8) { _ =>
+            let fd = std.sys.Fs.open("/data/f", .Read) catch { _ => return false }
+            defer std.sys.Fs.close_quiet(move fd)
+            if (try std.sys.Fs.lock(fd, .Exclusive)).is_err() { return false }
+            let before = Shared.with_mutex(inside) { mut n => { n += 1; n } }
+            std.sys.Clock.sleep(std.time.millis(2))
+            Shared.with_mutex(inside) { mut n => n -= 1 }
+            before == 1
+        }
+        assert alone == [true, true, true, true, true, true, true, true]
+    }
+}

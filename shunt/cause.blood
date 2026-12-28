@@ -6,14 +6,30 @@ pub enum Cause.Why {
     /// The path is outside every listed folder, or is not valid text.
     NotListed
     ReadOnly
+    /// The folder's `writes` does not allow this.
+    LevelTooLow
+    /// Only finished files can be sent at once. Use a set of changes for this: see [[start]].
+    NeedsChanges
+    /// There already is a file or folder with this name.
+    Exists
+    /// The set of changes was published or discarded, or belongs to another [[Remote]].
+    SetIsOver
+    /// A changed file was still open for writing, so nothing of the set was sent.
+    StillOpen
+    /// It was not sent, for this reason, which is about other files of the set.
+    Held(str)
+    /// The connection ended, and nobody knows whether the change has arrived.
+    MayHaveArrived(Source.Error)
+    /// The file is there under its new name, and the old one can still be there, too.
+    BothNames(Source.Error)
     /// Remote folders cannot do this. Listing needs `listing: true`.
     NotSupported
     /// The descriptor is not a file that is open here.
     NotOpen
     /// The source gives no version for this file. Reading in pieces needs one, and so does fetching
-    /// the newest file ahead of opening it.
+    /// the newest file ahead of opening it, and replacing or deleting it.
     NoVersion
-    /// The local folder that keeps the files failed.
+    /// The local folder that keeps files or unsent changes failed.
     Keep(str)
     /// The file is not in the lockfile, or only its size is and the whole file was asked for.
     NotLocked
@@ -80,8 +96,14 @@ priv fn why_in(log: Shared<Mutex<Log>>, path: str) -> Option<Cause> {
 /// Records the cause and returns the error for the caller to fail with. Only a file that is
 /// missing may be reported as "not found": callers such as databases act on that answer.
 priv fn refuse(log: Shared<Mutex<Log>>, op: str, path: str, source: str, move why: Cause.Why, code: i32) -> std.sys.IoError {
-    add(log, Cause { op: op.clone(), path: path.clone(), source: if source.is_empty() { .None } else { .Some(source.clone()) }, why })
+    let _ = cause_of(log, op, path, source, move why)
     std.sys.io_of(code, path)
+}
+
+priv fn cause_of(log: Shared<Mutex<Log>>, op: str, path: str, source: str, move why: Cause.Why) -> Cause {
+    let cause = Cause { op: op.clone(), path: path.clone(), source: if source.is_empty() { .None } else { .Some(source.clone()) }, why }
+    add(log, cause)
+    cause
 }
 
 priv fn counts_as_missing(folder: Folder, failure: Source.Error) -> bool {

@@ -1,0 +1,78 @@
+namespace shunt
+
+/// A lock on a whole file, or on the bytes in `range`, from its start up to before its end.
+priv struct Lock {
+    range: Option<(u64, u64)>
+    exclusive: bool
+}
+
+/// Locks work between the parts of one program. In a folder that is only read, nobody has to be kept out.
+priv fn lock_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, how: std.os.FlockMode) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let opened = opened_as(log, state, "lock", fd)?
+    if folders.list[opened.folder].writes is .Nothing { return }
+    let range: Option<(u64, u64)> = match how {
+        .RangeShared { start, len } | .RangeExclusive { start, len } | .RangeTestExclusive { start, len } | .RangeUnlock { start, len } => {
+            if len == 0 { fail std.sys.io(.Invalid, opened.path) }
+            .Some((start, std.u64.saturating_add(start, len)))
+        },
+        _ => .None,
+    }
+    if how is .Unlock | .RangeUnlock { .. } { return unlock(state, fd, range) }
+    let wanted = Lock { range, exclusive: !(how is .Shared | .SharedNonBlocking | .RangeShared { .. }) }
+    while !take_lock(state, fd, wanted, how is .RangeTestExclusive { .. }) {
+        // Not a failure that a program would ask about.
+        if !(how is .Shared | .Exclusive) || std.tasks.scope_cancelled() { fail std.sys.io(.WouldBlock, opened.path) }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+priv fn take_lock(state: Shared<Mutex<State>>, fd: i32, wanted: Lock, only_asks: bool) -> bool {
+    Shared.with_mutex(state) { mut s =>
+        let .Some(own) = s.files.get_view(fd) else { return true }
+        for other in s.files.keys_view() {
+            if other == fd { continue }
+            let .Some(opened) = s.files.get_view(other) else { continue }
+            if !opened.locks.is_empty() && is_same_file(own, opened) && (opened.locks.any { lock => conflicts(lock, wanted) }) { return false }
+        }
+        if !only_asks {
+            let _ = s.files.modify(fd) { mut file =>
+                file.locks = without(file.locks, wanted.range)
+                file.locks.push(wanted.clone())
+            }
+        }
+        true
+    }
+}
+
+priv fn unlock(state: Shared<Mutex<State>>, fd: i32, range: Option<(u64, u64)>) {
+    Shared.with_mutex(state) { mut s => let _ = s.files.modify(fd) { mut file => file.locks = without(file.locks, range) } }
+}
+
+priv fn is_same_file(a: Opened, b: Opened) -> bool {
+    if a.draft is .Some(_) || b.draft is .Some(_) { a.draft == b.draft } else { a.set == b.set && object_key(a.file) == object_key(b.file) }
+}
+
+/// Locks on whole files and on parts of files do not know about each other, as on Linux.
+priv fn conflicts(a: Lock, b: Lock) -> bool {
+    (a.exclusive || b.exclusive) && match (a.range, b.range) {
+        (.None, .None) => true,
+        (.Some((from, to)), .Some((start, end))) => from < end && start < to,
+        _ => false,
+    }
+}
+
+/// What is left of these locks when a range is let go, or the whole file.
+priv fn without(locks: Vec<Lock>, range: Option<(u64, u64)>) -> Vec<Lock> {
+    let out: Vec<Lock> = []
+    for lock in locks {
+        match (lock.range, range) {
+            (.None, .None) => (),
+            (.Some((from, to)), .Some((start, end))) => {
+                if from < start { out.push(Lock { range: .Some((from, std.num.min(to, start))), exclusive: lock.exclusive }) }
+                if to > end { out.push(Lock { range: .Some((std.num.max(from, end), to)), exclusive: lock.exclusive }) }
+            },
+            _ => out.push(lock.clone()),
+        }
+    }
+    out
+}

@@ -193,6 +193,7 @@ priv fn may_not_write(e: std.sys.IoError) -> bool {
 
 priv fn let_go(state: Shared<Mutex<State>>) needs { std.sys.Fs } {
     let locks = Shared.with_mutex(state) { mut s => std.mem.take(mut s.locks) }
+    for own in (Shared.with_mutex(state) { mut s => s.unsent_dirs.values() }) { let _ = try std.sys.Fs.remove_tree(own) }
     for lock in locks { std.sys.Fs.close_quiet(std.os.from_raw(lock)) }
 }
 

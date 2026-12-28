@@ -9,9 +9,9 @@ pub struct Clean {
     pub forget: Vec<str> = []
 }
 
-/// Removes the copies of older versions from a local folder, the one in `keep: .Folder(dir)`, and returns how
-/// many bytes they had. What `.Kept` and the lockfiles need stays, and so does the version of every file that
-/// was saved last.
+/// Removes the copies of older versions from a local folder, the one in `keep: .Folder(dir)`, and unsent
+/// changes that a crash has left there. Returns how many bytes they had. What `.Kept` and the lockfiles need
+/// stays, and so does the version of every file that was saved last.
 ///
 /// It removes nothing and fails when a program uses the folder, and when a lockfile was used with it that
 /// is neither in `lockfiles` nor in `forget`: a version that only this lockfile needs could not be downloaded
@@ -62,6 +62,13 @@ priv fn remove_older(dir: str, given: Clean) -> u64 needs { std.sys.Fs } fails {
         freed += size
     }
     for name in forgotten { std.sys.Fs.remove("$dir/$name")? }
+    // Nobody uses the folder now, so these are from programs that crashed.
+    for name in names {
+        let parts = name.split("-")
+        if parts.len() != 4 || parts[0] != "unsent" || !(parts[1..].all { part => is_number(part) }) { continue }
+        for file in std.sys.Fs.list("$dir/$name")? { freed += std.sys.Fs.stat("$dir/$name/${file.name}")?.len }
+        std.sys.Fs.remove_tree("$dir/$name")?
+    }
     freed
 }
 

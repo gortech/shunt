@@ -3,6 +3,7 @@ namespace shunt
 pub struct Server {
     files: Map<str, Vec<u8>> = Map.new()
     version: str = "v1"
+    versions: Map<str, str> = Map.new()
     modified: Option<std.time.Timestamp> = .None
     broken: Option<Source.Error> = .None
     /// Answers "forbidden" when it is asked about a file that is missing.
@@ -22,6 +23,7 @@ pub struct Server {
     /// Folders that cannot be listed, by name.
     closed: Map<str, Source.Error> = Map.new()
     lists: Vec<str> = []
+    writer: Writing = Writing {}
     abilities: Result<Abilities, Source.Error> = .Ok(Abilities { listing: true, versions: .Depends, old_versions: .Never, checksums: false })
 }
 
@@ -32,7 +34,7 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
             if s.broken is .Some(failure) { fail failure.clone() }
             if s.refuses.lookup(file.name) is .Some(failure) { fail failure }
             let .Some(bytes) = s.files.lookup(file.name) else { fail if s.hides_missing { Source.Error.Forbidden } else { Source.Error.Missing } }
-            Source.Described { size: bytes.len(), version: given(s.version), modified: s.modified }
+            Source.Described { size: bytes.len(), version: given(s.versions.lookup(file.name) ?? s.version), modified: s.modified }
         }
     }
     fn fetch(file: Source.Place, _known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
@@ -45,7 +47,7 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
             }
             if s.fails_from is .Some(at) && from >= at { fail .Unreachable("gone") }
             s.fetches.push(if range is .None { file.name.clone() } else { "${file.name} $from+$len" })
-            Source.Fetched { bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.version) }
+            Source.Fetched { bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.versions.lookup(file.name) ?? s.version) }
         }
     }
     fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } {
@@ -82,15 +84,18 @@ priv fn given(version: str) -> Option<str> {
     if version.is_empty() { .None } else { .Some(version.clone()) }
 }
 
-priv fn serving(name: str, text: str) -> Shared<Mutex<Server>> {
+priv fn serving_all(files: Vec<(str, str)>) -> Shared<Mutex<Server>> {
     let server = Server {}
-    server.files.insert(name.clone(), std.bytes.of_str(text))
+    for (name, text) in files { server.files.insert(name.clone(), std.bytes.of_str(text)) }
     Shared.new_mutex<Server>(server)
 }
+
+priv fn serving(name: str, text: str) -> Shared<Mutex<Server>> { serving_all([(name.clone(), text.clone())]) }
 
 priv fn change(server: Shared<Mutex<Server>>, name: str, text: str, version: str) {
     Shared.with_mutex(server) { mut s =>
         s.files.insert(name.clone(), std.bytes.of_str(text))
+        let _ = s.versions.remove(name)
         s.version = version.clone()
     }
 }
@@ -450,7 +455,7 @@ test "two open files without versions never share bytes" {
 priv layer Source.Overtaken(state: Shared<Mutex<State>>, fd: i32): Source needs { Source } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
     fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        assert move_position(state, fd, 2) == 2
+        assert move_position(state, fd, 2, 100) == 2
         fail .Refused("gone")
     }
     ..
@@ -465,7 +470,7 @@ test "a failed read does not give another thread's bytes again" {
     defer Shared.release_mutex<State>(move state)
     let folders = checked_folders([in_pieces()])?
     provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
-        let fd = open_file(folders, log, state, "open", "/data/f", .Read)?
+        let fd = open_file(folders, log, state, 0, "open", "/data/f", .Read)?
         let into = std.bytes.Bytes.new()
         provide { Source.Overtaken(state, fd) } {
             assert kind_of(try read_next(folders, log, state, "read_some", fd, 2, mut into)) is .Some(_)

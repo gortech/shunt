@@ -1,0 +1,87 @@
+namespace shunt
+
+priv enum Viewed {
+    File(Found)
+    Draft(u64)
+    Folder(Source.Place)
+}
+
+/// What a path is for a program in this set: its own changes first, then what is at the source.
+priv fn view(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> Viewed needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let .Some((i, file)) = place_of(folders, path) else { return look(folders, log, state, op, path)? }
+    let folder: view Folder = folders.list[i]
+    if folder.writes is .Nothing || file.name.is_empty() { return look(folders, log, state, op, path)? }
+    let over = Shared.with_mutex(state) { mut s => overlay(s, set, file) }
+    match over {
+        .Folder => return .Folder(file),
+        .Gone => fail source_failed(log, op, path, folder, .Missing),
+        .Closed => fail set_is_over(log, op, path),
+        .Draft(_) | .Known(_) if (find(folders, path) is .Inner { .. }) => fail refuse(log, op, path, folder.source, .NotSupported, std.os.ENOTDIR),
+        .Draft(id) => {
+            if set != 0 { see_draft(state, set, file, id) }
+            return .Draft(id)
+        },
+        .Known(known) if folder.data is .Newest => return .File(Found { folder: i, file, known: known.clone() }),
+        _ => (),
+    }
+    let since = number_now(state)
+    match look(folders, log, state, op, path) catch {
+        e => {
+            if e.kind is .NotFound { tell(state, set, file, .Missing, since) }
+            fail e
+        }
+    } {
+        .File(found) => {
+            if over is .Known(known) && !same_bytes(known, found.known) { fail source_failed(log, op, path, folder, .Changed) }
+            tell(state, set, file, .There(found.known.clone()), since)
+            .File(found)
+        },
+        other => other,
+    }
+}
+
+/// Notes that a set has seen a draft of the set around it.
+priv fn see_draft(state: Shared<Mutex<State>>, set: u64, file: Source.Place, id: u64) {
+    let seen = Shared.with_mutex(state) { mut s => s.drafts.get_view(id).map { move draft => Seen.Unsent { draft: id, writes: draft.writes } } }
+    if seen is .Some(unsent) { tell(state, set, file, unsent, 0) }
+}
+
+/// What a change of this file relies on: what the program has seen, or else what is there now.
+priv fn basis(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, file: Source.Place) -> Seen needs { std.sys.Clock, Source } fails { std.sys.IoError } {
+    if (Shared.with_mutex(state) { mut s => relied_on(s, set, file) }) is .Some(seen) { return seen }
+    // The program did not ask, so this is not what it has seen.
+    match there_now(folder, file) catch { failure => fail failure_as_told(log, op, path, folder, failure) } {
+        .Some(known) => .There(known),
+        .None => .Missing,
+    }
+}
+
+priv fn there_now(folder: Folder, file: Source.Place) -> Option<Source.Described> needs { std.sys.Clock, Source } fails { Source.Error } {
+    .Some(ask_again(folder) { => try Source.describe(file) } catch {
+        failure => {
+            if counts_as_missing(folder, failure) { return .None }
+            fail failure
+        }
+    })
+}
+
+/// The whole content of a file, and where it came from if that is the source.
+priv fn whole_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> (Vec<u8>, Option<(Source.Place, Source.Described)>) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    loop {
+        match view(folders, log, state, set, op, path)? {
+            .File(found) => {
+                let origin = (found.file.clone(), found.known.clone())
+                let into = std.bytes.Bytes.new()
+                read_found(folders, log, state, op, path, move found, mut into)?
+                return (std.bytes.Bytes.into_vec(move into), .Some(origin))
+            },
+            .Draft(id) => {
+                let origin = Shared.with_mutex(state) { mut s => s.drafts.get_view(id).and_then { move draft => draft.origin.clone() } }
+                let into = std.bytes.Bytes.new()
+                // Otherwise another task has just saved the file, so it is looked up again.
+                if read_draft(log, state, op, path, id, 0, std.u64.MAX, mut into)? is .Some(_) { return (std.bytes.Bytes.into_vec(move into), origin) }
+            },
+            .Folder(_) => fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR),
+        }
+    }
+}

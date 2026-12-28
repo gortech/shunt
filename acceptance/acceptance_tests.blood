@@ -288,8 +288,8 @@ test "a file that was replaced has changed, also when the server ignores the ver
             }
             for (source, address) in [("web", "http://127.0.0.1:$port/files"), ("s3", "s3://files")] {
                 for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
-                    // The HTTP client stops at 65,536 bytes, or at the old size when that is more.
-                    for (before, after) in [(100_000u64, 200_000u64), (10, 65_537), (100_000, 90_000), (10, 10)] {
+                    // The HTTP client stops at 1,048,576 bytes, or at the old size when that is more.
+                    for (before, after) in [(100_000u64, 200_000u64), (10, 1_048_577), (100_000, 90_000), (10, 10)] {
                         let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), fetch }]
                         Shared.with_mutex(site) { mut s => {
                             s.files.insert("/f", numbers(before))

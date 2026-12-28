@@ -323,7 +323,7 @@ priv layer Source.Outrun(folders: CheckedFolders, log: Shared<Mutex<Log>>, state
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } {
         let known = Source.describe(file)?
         change(server, "f", "newer", "v2")
-        let _ = open_file(folders, log, state, "open", "/data/f", .Read) catch { _ => fail .BadReply("the other thread failed") }
+        let _ = open_file(folders, log, state, 0, "open", "/data/f", .Read) catch { _ => fail .BadReply("the other thread failed") }
         known
     }
     fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { Source.fetch(file, known, range)? }
@@ -340,7 +340,7 @@ test "a recording never reads another version than it writes down" {
     let folders = checked_folders([recording(.Pieces)])?
     provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
         provide { Source.Outrun(folders, log, state, server) } {
-            assert kind_of(try open_file(folders, log, state, "open", "/data/f", .Read)) is .Some(.Other { .. })
+            assert kind_of(try open_file(folders, log, state, 0, "open", "/data/f", .Read)) is .Some(.Other { .. })
         }
         assert last_in(log, 1)[0].why is .Source(.Changed)
         assert note_in("/data.lock", at_far("f"))? == .Some(sized(5, "v2"))
