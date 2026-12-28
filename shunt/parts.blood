@@ -188,7 +188,7 @@ priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Sour
 /// The fingerprint of a file that arrived in parts, if everything is here and a later read asks for it.
 priv fn sum_of(folders: CheckedFolders, state: Shared<Mutex<State>>, folder: Folder, op: str, path: str, load: Load, size: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock, Source } {
     if !remembers(folder) || folder.fetch is .Pieces { return .None }
-    if base_of_load(state, load) is .Some(base) && !base.is_here { return .None }
+    if base_of_load(state, load) is .Some(base) && !base.is_here { return if is_whole_copy(state, load, base) { base.file.sha256.clone() } else { .None } }
     let sum = std.crypto.Sha256.new()
     try {
         let at: u64 = 0

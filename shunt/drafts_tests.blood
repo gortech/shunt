@@ -155,3 +155,27 @@ test "what a set saw of a large file counts for opening it" {
         discard(move changes)
     }
 }
+
+test "a changed file is copied between folders that keep it in different ways" {
+    for (one, other) in [(Folder.Keep.Memory, Folder.Keep.Folder("/kept")), (.Folder("/kept"), .Memory), (.Folder("/kept"), .Folder("/more"))] {
+        for large in [false, true] {
+            let plain = numbered(3 * PIECE + 100)
+            let server = with_large("f", plain)
+            defer Shared.release_mutex<Server>(move server)
+            if !large { writing(server) { mut w => w.checks = .Ok(Writer.Checks { replacing: true, deleting: true }) } }
+            provide { std.sys.MemFs, Folders([Folder { keep: one.clone(), ..open_to(.Replace) }, Folder { path: "/other", address: "x://z", keep: other.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                let changes = start()
+                errdefer discard(move changes)
+                provide { Unsent(changes.inside()) } {
+                    assert random_changes("/data/f", 3, mut plain, 40)? == ""
+                    let _ = std.sys.Fs.copy_file("/data/f", "/other/f")?
+                    let copy = plain.clone()
+                    assert std.sys.Fs.read("/other/f")? == copy
+                    assert random_changes("/other/f", 4, mut copy, 40)? == ""
+                    assert std.sys.Fs.read("/data/f")? == plain
+                }
+                discard(move changes)
+            }
+        }
+    }
+}

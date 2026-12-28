@@ -286,8 +286,16 @@ test "a large file changes in parts in a real bucket" {
         provide { shunt.Folders([shunt.Folder { address: "s3://written/large", strict: false, listing: true, ..large_folder() }]), shunt.s3.Source("s3", writer()), shunt.Remote } {
             for _ in 0..2 { std.sys.Fs.write("/data/new #+é", pattern(8 * PART + 9))? }
             assert std.sys.Fs.read("/data/new #+é")? == pattern(8 * PART + 9)
+            // In a set and outside of one, without the content going back and forth.
+            std.sys.Fs.rename("/data/f", "/data/renamed é+")?
+            let changes = shunt.start()
+            let result = provide { shunt.Unsent(changes.inside()) } { try std.sys.Fs.copy_file("/data/renamed é+", "/data/copy") }
+            assert result.is_ok()
+            assert shunt.publish(move changes) == []
+            assert bytes_in_bucket("large/copy")? == old && std.sys.Fs.read("/data/renamed é+")? == old
+            assert (http.Client.head(written_url("large/copy"))?.headers.get("content-type") ?? "") == "image/png"
             // Nothing is left of the tests.
-            assert std.sys.Fs.list("/data")?.len() == 2
+            assert std.sys.Fs.list("/data")?.len() == 3
         }
     }
 }

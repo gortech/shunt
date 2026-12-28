@@ -20,10 +20,10 @@ priv fn pattern(len: u64) -> Vec<u8> {
 }
 
 /// Runs in a set of changes, and returns what did not arrive.
-priv fn in_set(bucket: Shared<Mutex<Bucket>>, config: shunt.s3.Config, folder: shunt.Folder, new: bool) -> str needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs } {
+priv fn in_set(bucket: Shared<Mutex<Bucket>>, config: shunt.s3.Config, folder: shunt.Folder, what: str) -> str needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs } {
     provide { NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Buckets(bucket), shunt.Folders([folder.clone()]), shunt.s3.Source("s3", config), shunt.Remote } {
         let changes = shunt.start()
-        let result = provide { shunt.Unsent(changes.inside()) } { try { if new { std.sys.Fs.write("/data/new file", pattern(8 * PART + 9))? } else { change_middle()? } } }
+        let result = provide { shunt.Unsent(changes.inside()) } { try work(what) }
         if result is .Err(e) {
             shunt.discard(move changes)
             return "$e: ${shunt.Control.last_causes(1)}"
@@ -32,7 +32,13 @@ priv fn in_set(bucket: Shared<Mutex<Bucket>>, config: shunt.s3.Config, folder: s
     } catch { shunt.Folder.Error { why, .. } => "not started: $why" }
 }
 
-priv fn change_middle() needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn work(what: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match what {
+        "add" => return std.sys.Fs.write("/data/new file", pattern(8 * PART + 9))?,
+        // A second run looks what is done already.
+        "rename" => return if std.sys.Fs.exists("/data/f")? { std.sys.Fs.rename("/data/f", "/data/new file")? },
+        _ => (),
+    }
     let fd = std.sys.Fs.open("/data/f", .ReadWrite)?
     defer std.sys.Fs.close_quiet(move fd)
     let _ = std.sys.Fs.write_at(fd, PART + 7, std.bytes.of_str("!"))?
@@ -57,16 +63,16 @@ test "Amazon gets the changed part, and other services are tried out first" {
         for (config, tests) in [(amazon(), false), (elsewhere(), true)] {
             let bucket = with_file()
             defer Shared.release_mutex<Bucket>(move bucket)
-            assert in_set(bucket, config, large_folder(), false) == ""
+            assert in_set(bucket, config, large_folder(), "change") == ""
             assert stored(bucket, "in/f") == .Some(changed_file()) && is_clean(bucket)
             let asked = asked_for(bucket)
             assert asked.any { request => request.contains("shunt-check") } == tests
             assert asked.filter { request => request.starts_with("PUT in/f?partNumber") }.len() == 4
-            assert in_set(bucket, config, large_folder(), true) == ""
+            assert in_set(bucket, config, large_folder(), "add") == ""
             assert stored(bucket, "in/new file") == .Some(pattern(8 * PART + 9)) && is_clean(bucket)
             // The second time, the version tells that it is the same.
             let before = asked_for(bucket).len()
-            assert in_set(bucket, config, large_folder(), true) == ""
+            assert in_set(bucket, config, large_folder(), "add") == ""
             assert !asked_for(bucket)[before..].any { request => request.starts_with("POST in/new") }
         }
     }
@@ -79,7 +85,7 @@ test "a service that cannot do all of it gets the same file in another way" {
             let bucket = with_file()
             defer Shared.release_mutex<Bucket>(move bucket)
             Shared.with_mutex(bucket) { mut b => b.odd = odd }
-            assert in_set(bucket, elsewhere(), large_folder(), false) == ""
+            assert in_set(bucket, elsewhere(), large_folder(), "change") == ""
             assert stored(bucket, "in/f") == .Some(changed_file()) && is_clean(bucket)
             assert asked_for(bucket).contains("PUT in/f") == !in_parts
         }
@@ -87,7 +93,7 @@ test "a service that cannot do all of it gets the same file in another way" {
         let bucket = with_file()
         defer Shared.release_mutex<Bucket>(move bucket)
         Shared.with_mutex(bucket) { mut b => b.odd = .CopiesWholeFiles }
-        assert in_set(bucket, elsewhere(), large_folder(), false).contains("did not keep part 1")
+        assert in_set(bucket, elsewhere(), large_folder(), "change").contains("did not keep part 1")
         assert stored(bucket, "in/f") == .Some(pattern(3 * PART + 9)) && is_clean(bucket)
     }
 }
@@ -115,13 +121,30 @@ test "a new file does not replace one that was added while its parts were sent" 
     } }
 }
 
+@timeout(ms: 60_000)
+test "a large file with an odd name is renamed and copied in the bucket" {
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
+        for config in [amazon(), elsewhere()] {
+            let bucket = new_bucket([("in/a b/é %41+#?.db", pattern(3 * PART + 9))])
+            defer Shared.release_mutex<Bucket>(move bucket)
+            provide { Buckets(bucket), shunt.Folders([large_folder()]), shunt.s3.Source("s3", config), shunt.Remote } {
+                std.sys.Fs.rename("/data/a b/é %41+#?.db", "/data/&=.db")?
+                let _ = std.sys.Fs.copy_file("/data/&=.db", "/data/copy")?
+                assert Shared.with_mutex(bucket) { mut b => b.files.keys().len() } == 2 && is_clean(bucket)
+                for name in ["in/&=.db", "in/copy"] { assert stored(bucket, name) == .Some(pattern(3 * PART + 9)) }
+                assert !asked_for(bucket).any { request => request.starts_with("PUT in/copy") && !request.contains("partNumber=1&") }
+            }
+        }
+    }
+}
+
 @timeout(ms: 280_000)
 test "wherever the connection breaks, the bucket has the old file or the new one" {
     provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs } {
-        for (new, name, before, after) in [(false, "in/f", Option<Vec<u8>>.Some(pattern(3 * PART + 9)), changed_file()), (true, "in/new file", .None, pattern(8 * PART + 9))] {
+        for (what, name, before, after) in [("change", "in/f", Option<Vec<u8>>.Some(pattern(3 * PART + 9)), changed_file()), ("add", "in/new file", .None, pattern(8 * PART + 9)), ("rename", "in/new file", .None, pattern(3 * PART + 9))] {
             let whole = with_file()
             defer Shared.release_mutex<Bucket>(move whole)
-            assert in_set(whole, amazon(), large_folder(), new) == ""
+            assert in_set(whole, amazon(), large_folder(), what) == ""
             for n in 0..asked_for(whole).len() {
                 // One of the last parts is like the others.
                 if asked_for(whole)[n].contains("partNumber=") && !asked_for(whole)[n].contains("partNumber=2&") { continue }
@@ -130,15 +153,17 @@ test "wherever the connection breaks, the bucket has the old file or the new one
                         let bucket = with_file()
                         defer Shared.release_mutex<Bucket>(move bucket)
                         Shared.with_mutex(bucket) { mut b => b.breaks = .Some((n, is_done, for_good)) }
-                        let failed = in_set(bucket, amazon(), large_folder(), new)
+                        let failed = in_set(bucket, amazon(), large_folder(), what)
                         let there = stored(bucket, name)
                         assert failed.is_empty() == !for_good
                         if failed.is_empty() { assert there == .Some(after.clone()) } else { assert there == before || there == .Some(after.clone()) }
+                        // Without its new name, a file must still have the old one.
+                        if what != "change" && there is .None { assert stored(bucket, "in/f") == .Some(pattern(3 * PART + 9)) }
                         // The answer to the start can be lost, and with it the name of the upload.
                         if !for_good { assert Shared.with_mutex(bucket) { mut b => b.uploads.len() } <= 1 }
                         Shared.with_mutex(bucket) { mut b => b.breaks = .None }
                         if for_good {
-                            assert in_set(bucket, amazon(), large_folder(), new) == ""
+                            assert in_set(bucket, amazon(), large_folder(), what) == ""
                             assert stored(bucket, name) == .Some(after.clone())
                         }
                     }

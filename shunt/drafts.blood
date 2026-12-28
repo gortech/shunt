@@ -274,37 +274,38 @@ priv fn unsent_dir(state: Shared<Mutex<State>>, dir: str) -> str needs { std.sys
     first
 }
 
-/// Copies a draft of the set around, for one that wants to change it. Nothing is downloaded for that.
-priv fn copied_draft(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+/// Copies a draft without downloading anything. For a set inside another one, it is still the same file, which
+/// has not changed yet. `.None` when the draft is gone, because another task has saved or removed the file.
+priv fn copied_draft(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64, is_new: bool) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     // Otherwise another task could write to it meanwhile.
     let turn = "draft $id"
     take_turn(state, turn)
     defer end_turn(state, turn)
-    let .Some(from) = (Shared.with_mutex(state) { mut s => s.drafts.get_view(id).map { move draft => draft.to_owned() } }) else { fail set_is_over(log, op, path) }
+    let .Some(from) = (Shared.with_mutex(state) { mut s => s.drafts.get_view(id).map { move draft => draft.to_owned() } }) else { return .None }
     let stat = std.sys.Stat { kind: .File, len: from.size, modified: from.modified, inode: from.inode, nlink: 1 }
-    let copy = new_draft(folder, log, state, op, path, [], .Some(stat), from.origin, from.base)?
-    if from.local is .Some(old) && local_of(state, copy) is .Some(new) {
-        try {
-            let source = std.sys.Fs.open(old, .Read)?
-            defer std.sys.Fs.close_quiet(move source)
-            let target = std.sys.Fs.open(new, .ReadWrite)?
-            defer std.sys.Fs.close_quiet(move target)
-            let bytes = std.bytes.Bytes.new()
-            for i in from.own.keys_view() {
-                bytes.clear()
-                while bytes.len() < PIECE { if std.sys.Fs.read_at(source, i * PIECE + bytes.len(), PIECE - bytes.len(), mut bytes)? == 0 { break } }
-                write_exactly(target, i * PIECE, bytes.view_of())?
+    let copy = new_draft(folder, log, state, op, path, [], if is_new { .None } else { .Some(stat) }, from.origin, from.base)?
+    errdefer remove_local(Shared.with_mutex(state) { mut s => drop_drafts(mut s, [copy]) })
+    for i in from.own.keys_view() {
+        let start = i * PIECE
+        let end = std.num.min(start + PIECE, from.size)
+        let bytes = std.bytes.Bytes.new()
+        if from.local is .Some(file) {
+            let _ = read_local(file, start, end, mut bytes) catch {
+                e => {
+                    if e.kind is .NotFound && local_of(state, id) is .None {
+                        remove_local(Shared.with_mutex(state) { mut s => drop_drafts(mut s, [copy]) })
+                        return .None
+                    }
+                    fail store_failed(log, op, path, e)
+                }
             }
-            std.sys.Fs.truncate(target, from.size)?
-        } catch { e => fail store_failed(log, op, path, e) }
+        } else if from.own.get_view(i) is .Some(piece) { bytes.push_bytes(piece.view_of()) }
+        // In memory, zeros at the end can be left out.
+        bytes.resize(end - start, 0)
+        keep_written(log, state, op, path, copy, start, bytes.view_of())?
     }
-    Shared.with_mutex(state) { mut s =>
-        let _ = s.drafts.modify(copy) { mut draft =>
-            draft.own = std.mem.take(mut from.own)
-            draft.size = from.size
-        }
-    }
-    copy
+    Shared.with_mutex(state) { mut s => let _ = s.drafts.modify(copy) { mut draft => draft.size = from.size } }
+    .Some(copy)
 }
 
 priv fn write_exactly(fd: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
