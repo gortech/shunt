@@ -35,7 +35,7 @@ test "S3 and Google follow the rules for changes" {
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
         provide { Buckets(bucket), shunt.Folders([]), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("gcs", from_token("t")) } {
             for (source, address) in [("s3", "s3://b"), ("gcs", "gs://b")] {
-                assert broken_writing_rules(source, address, { => fresh(bucket) }, { now => trouble(bucket, now) }, { name => stored(bucket, name).map { move bytes => std.text.from_utf8_lossy(bytes) } }) == ""
+                assert broken_writing_rules(source, address, false, { => fresh(bucket) }, { now => trouble(bucket, now) }, { name => stored(bucket, name).map { move bytes => std.text.from_utf8_lossy(bytes) } }) == ""
             }
         }
     }

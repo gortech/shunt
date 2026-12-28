@@ -1,0 +1,217 @@
+namespace acceptance
+
+priv fn new_hub(files: Vec<(str, Vec<u8>)>) -> Shared<Mutex<Hub>> {
+    let hub = Hub {}
+    commit_to(mut hub, "the start", files.map { file => (file.0.clone(), Option<Vec<u8>>.Some(file.1.clone()), file.1.len() >= HUB_LARGE) })
+    hub.messages.clear()
+    Shared.new_mutex<Hub>(hub)
+}
+
+priv fn on_hub(hub: Shared<Mutex<Hub>>, name: str) -> Option<str> {
+    Shared.with_mutex(hub) { mut h => if newest_files(h).lookup(name) is .Some(file) { .Some(std.text.from_utf8_lossy(file.bytes)) } else { .None } }
+}
+
+priv fn hub_names(hub: Shared<Mutex<Hub>>) -> str {
+    let names = Shared.with_mutex(hub) { mut h => newest_files(h).keys() }
+    names.sort()
+    std.text.join(names, " ")
+}
+
+priv fn commit_messages(hub: Shared<Mutex<Hub>>) -> Vec<str> { Shared.with_mutex(hub) { mut h => h.messages.clone() } }
+
+priv fn requests_to(hub: Shared<Mutex<Hub>>) -> u64 { Shared.with_mutex(hub) { mut h => h.asked.len() } }
+
+priv fn hub_login() -> shunt.hf.Config { shunt.hf.Config { token: .Some(std.Redacted.new("t")) } }
+
+priv fn hub_folder(tries: u32) -> shunt.Folder {
+    shunt.Folder { path: "/data", source: "hub", address: "hf://datasets/o/n", writes: .Delete, listing: true, retries: shunt.Folder.Retries { tries } }
+}
+
+test "Hugging Face follows the rules for changes" {
+    let hub = new_hub([])
+    defer Shared.release_mutex<Hub>(move hub)
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { HuggingFace(hub), shunt.Folders([]), shunt.hf.Source("hub", hub_login()) } {
+            let broken = broken_writing_rules("hub", "hf://datasets/o/n", true, { =>
+                Shared.with_mutex(hub) { mut h =>
+                    h = Hub {}
+                    commit_to(mut h, "the start", [("f", .Some(std.bytes.of_str(OLD)), false)])
+                }
+            }, { now =>
+                Shared.with_mutex(hub) { mut h =>
+                    match now {
+                        .Saved => commit_to(mut h, "theirs", [(name.clone(), .Some(std.bytes.of_str(THEIRS)), false) for name in ["f", "n"]]),
+                        .Deleted => commit_to(mut h, "theirs", [("f", .None, false)]),
+                        _ => h.trouble = now,
+                    }
+                }
+            }, { name => on_hub(hub, name) })
+            assert broken == ""
+        }
+    }
+}
+
+priv fn hub_files() -> Vec<(str, Vec<u8>)> { [("replaced", std.bytes.of_str("old")), ("old name", numbers(3_000)), ("gone", std.bytes.of_str("x")), ("left alone", std.bytes.of_str("x"))] }
+
+/// Work that can run again after it was interrupted.
+priv fn work_on_hub() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("/data/replaced", "new")?
+    std.sys.write_text("/data/sub/small", "small")?
+    std.sys.Fs.write("/data/sub/large", numbers(5_000))?
+    if std.sys.Fs.exists("/data/old name")? { std.sys.Fs.rename("/data/old name", "/data/new name")? }
+    if std.sys.Fs.exists("/data/gone")? { std.sys.Fs.remove("/data/gone")? }
+}
+
+const BEFORE: str = "gone left alone old name replaced"
+const AFTER: str = "left alone new name replaced sub/large sub/small"
+
+/// Runs the work in a set, and returns how many files did not arrive. `.None` when the work itself failed.
+priv fn run_on_hub() -> Option<u64> needs { shunt.Control, shunt.SetFiles, std.tasks.Tasks, std.sys.Fs } {
+    let changes = shunt.start()
+    let result = provide { shunt.Unsent(changes.inside()) } { try work_on_hub() }
+    if result.is_err() {
+        shunt.discard(move changes)
+        return .None
+    }
+    .Some(shunt.publish(move changes).len())
+}
+
+test "a set is one commit, and the same work again is none" {
+    for data in [shunt.Folder.Data.Newest, .Kept, .Recording("/lock")] {
+        let hub = new_hub(hub_files())
+        defer Shared.release_mutex<Hub>(move hub)
+        provide { std.sys.MemFs, NoNetwork, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig {}) } {
+            provide { HuggingFace(hub), shunt.Folders([shunt.Folder { data: data.clone(), ..hub_folder(1) }]), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
+                for _ in 0..2 {
+                    assert run_on_hub() == .Some(0)
+                    assert commit_messages(hub) == ["Change 6 files"] && hub_names(hub) == AFTER
+                }
+                assert std.sys.Fs.read("/data/sub/large")? == numbers(5_000) && std.sys.Fs.read("/data/new name")? == numbers(3_000)
+                assert std.sys.Fs.read_text("/data/replaced")? == "new" && std.sys.Fs.list("/data")?.len() == 4
+                std.sys.Fs.rename("/data/sub/large", "/data/moved")?
+                std.sys.Fs.remove("/data/moved")?
+                assert commit_messages(hub) == ["Change 6 files", "Rename sub/large to moved", "Delete moved"]
+            }
+        }
+    }
+}
+
+@timeout(ms: 120_000)
+test "wherever the connection breaks, the branch has the whole set or nothing, and the next run finishes" {
+    for (tries, has_acted) in [(1u32, false), (1, true), (2, false), (2, true)] {
+        // Not at the question that the start asks.
+        let at: u64 = 1
+        let is_over = false
+        while !is_over {
+            let hub = new_hub(hub_files())
+            defer Shared.release_mutex<Hub>(move hub)
+            provide { std.sys.MemFs, NoNetwork, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig {}) } {
+                provide { HuggingFace(hub), shunt.Folders([hub_folder(tries)]), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
+                    Shared.with_mutex(hub) { mut h => h.cut = .Some((at, has_acted)) }
+                    let first = run_on_hub()
+                    is_over = requests_to(hub) <= at
+                    Shared.with_mutex(hub) { mut h => h.cut = .None }
+                    let there = hub_names(hub)
+                    assert there == AFTER || (there == BEFORE && on_hub(hub, "replaced") == .Some("old"))
+                    assert first != .Some(0) || there == AFTER
+                    if tries == 2 { assert first == .Some(0) }
+                    assert run_on_hub() == .Some(0) && hub_names(hub) == AFTER && commit_messages(hub).len() == 1
+                }
+            }
+            at += 1
+        }
+        assert at > 15
+    }
+}
+
+@timeout(ms: 120_000)
+test "whenever another program commits, nothing of it is lost" {
+    for (name, trouble) in [("replaced", Trouble.None), ("another", .None), ("another", .LostAnswer), ("replaced", .LostAnswer)] {
+        for at in 0u64..14 {
+            let hub = new_hub(hub_files())
+            defer Shared.release_mutex<Hub>(move hub)
+            provide { std.sys.MemFs, NoNetwork, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig {}) } {
+                provide { HuggingFace(hub), shunt.Folders([hub_folder(4)]), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
+                    let changes = shunt.start()
+                    let result = provide { shunt.Unsent(changes.inside()) } { try work_on_hub() }
+                    Shared.with_mutex(hub) { mut h =>
+                        h.trouble = trouble
+                        h.meanwhile = .Some((h.asked.len() + at, name.clone()))
+                    }
+                    let failed = shunt.publish(move changes)
+                    result?
+                    let messages = commit_messages(hub)
+                    if messages.contains("by another program") { assert on_hub(hub, name) == .Some(THEIRS) }
+                    let ours = messages.filter { message => message == "Change 6 files" }.len()
+                    assert ours <= 1
+                    if failed.is_empty() { assert ours == 1 } else {
+                        // Only a change of the same file can stop the set, unless nobody knows.
+                        assert name == "replaced" && (ours == 0 || failed.all { cause => cause.why is .MayHaveArrived(_) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "tasks that save files at the same time make one commit after another" {
+    let hub = new_hub([])
+    defer Shared.release_mutex<Hub>(move hub)
+    provide { std.sys.MemFs, NoNetwork, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { HuggingFace(hub), shunt.Folders([hub_folder(1)]), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
+            let saved = std.tasks.for_n_bounded(8, 8) { n => (try std.sys.write_text("/data/$n", "$n")).is_ok() }
+            assert saved.all { one => one } && commit_messages(hub).len() == 8 && hub_names(hub) == "0 1 2 3 4 5 6 7"
+        }
+    }
+}
+
+test "hundreds of new files need few requests" {
+    let hub = new_hub([])
+    defer Shared.release_mutex<Hub>(move hub)
+    provide { std.sys.MemFs, NoNetwork, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { HuggingFace(hub), shunt.Folders([hub_folder(1)]), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
+            let changes = shunt.start()
+            let result = provide { shunt.Unsent(changes.inside()) } { try { for i in 0..500 { std.sys.write_text("/data/dir/$i", "$i")? } } }
+            let before = requests_to(hub)
+            assert shunt.publish(move changes).is_empty() && requests_to(hub) - before <= 6
+            result?
+            assert before <= 1_002 && commit_messages(hub) == ["Change 500 files"]
+        }
+    }
+}
+
+test "a database in a repository gets new rows, in a set of changes" {
+    provide { std.sys.MemFs, NoNetwork, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig {}) } {
+        make_database("/items.db", "old", 2_000)?
+        let hub = new_hub([("items.db", std.sys.Fs.read("/items.db")?)])
+        defer Shared.release_mutex<Hub>(move hub)
+        provide { HuggingFace(hub), shunt.Folders([hub_folder(1)]), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
+            let changes = shunt.start()
+            let said = provide { shunt.Unsent(changes.inside()) } { two_connections("/data/items.db") }
+            assert shunt.publish(move changes).is_empty() && said == "busy, then 2003 rows"
+            assert row_count("/data/items.db") == "2003 5000 \n" && commit_messages(hub) == ["Update items.db"]
+        }
+    }
+}
+
+test "a folder can take the place of a file, and a file that of a folder" {
+    let hub = new_hub([("a", std.bytes.of_str("file")), ("b/x", std.bytes.of_str("in b"))])
+    defer Shared.release_mutex<Hub>(move hub)
+    provide { std.sys.MemFs, NoNetwork, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { HuggingFace(hub), shunt.Folders([hub_folder(1)]), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
+            let changes = shunt.start()
+            let result = provide { shunt.Unsent(changes.inside()) } {
+                try {
+                    std.sys.Fs.remove("/data/a")?
+                    std.sys.write_text("/data/a/y", "in a")?
+                    std.sys.Fs.remove_tree("/data/b")?
+                    std.sys.write_text("/data/b", "file")?
+                }
+            }
+            assert shunt.publish(move changes).is_empty() && hub_names(hub) == "a/y b" && commit_messages(hub).len() == 1
+            result?
+            // Outside of a set, nothing removes the file that is in the way.
+            assert (try std.sys.write_text("/data/b/z", "x")).is_err() && hub_names(hub) == "a/y b"
+        }
+    }
+}
