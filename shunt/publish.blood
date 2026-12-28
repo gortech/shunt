@@ -4,7 +4,7 @@ namespace shunt
 priv struct Departure {
     node: Node
     like: Option<(Source.Place, Source.Described)>
-    /// It is not sent at the same time as others, because its parts are.
+    /// See [[is_large]].
     is_large: bool
 }
 
@@ -165,7 +165,7 @@ priv fn departures_of(folders: CheckedFolders, s: State, changed: Vec<Node>) -> 
     changed.map { node =>
         let origin: Option<(Source.Place, Source.Described)> = if node.draft is .Some(id) && s.drafts.get_view(id) is .Some(draft) { draft.origin.clone() } else { .None }
         let like = if origin is .Some((from, _)) && object_key(from) != object_key(node.file) { origin } else { Option<(Source.Place, Source.Described)>.None }
-        let is_large = node.draft is .Some(id) && s.drafts.get_view(id) is .Some(draft) && goes_in_parts(folders.checks[node.folder], draft.size, draft.base is .Some(_))
+        let is_large = node.draft is .Some(id) && s.drafts.get_view(id) is .Some(draft) && is_large(folders.checks[node.folder], draft)
         Departure { node: node.clone(), like, is_large }
     }
 }
@@ -224,7 +224,7 @@ priv fn pack_departures(folders: CheckedFolders, state: Shared<Mutex<State>>, li
     packed(folders, state, "publish", list.map { change =>
         let node: view Node = change.node
         let origin = change.like.clone().map { move found => found.0 }
-        Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: if node.draft is .Some(id) { .Draft(id) } else { .Gone }, origin, was: .Some(node.was.clone()) }
+        Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: load_of(node), origin, was: .Some(node.was.clone()) }
     })
 }
 
@@ -245,9 +245,11 @@ priv fn send_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: 
     } catch { _ => .Some(passed_on(all, log)) }
 }
 
+priv fn load_of(node: Node) -> Load { if node.draft is .Some(id) { .Draft(id) } else { .Gone } }
+
 priv fn outgoing(change: Departure) -> Outgoing {
     let node: view Node = change.node
-    Outgoing { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: if node.draft is .Some(id) { .Draft(id) } else { .Gone }, like: change.like.clone(), was: .Some(node.was.clone()) }
+    Outgoing { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: load_of(node), like: change.like.clone(), was: .Some(node.was.clone()) }
 }
 
 /// Does the first step for a large file, and says whether there are parts to send.

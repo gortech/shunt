@@ -58,7 +58,7 @@ priv fn copy_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
 /// Sends a draft that has no name, outside of a set.
 priv fn send_copy(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, i: u64, file: Source.Place, id: u64) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     defer remove_local(Shared.with_mutex(state) { mut s => drop_unused(mut s, id) })
-    let like = Shared.with_mutex(state) { mut s => s.drafts.get_view(id).and_then { move draft => draft.origin.clone() } }
+    let like = origin_of(state, id)
     send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file: file.clone(), load: .Draft(id), like })?
 }
 
@@ -186,14 +186,15 @@ priv fn copied_node(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     // Before the bytes are read: a change of the set around it meanwhile must not go unnoticed.
     let was = basis(folders.list[i], log, state, set, op, path, file)?
     let there = view(folders, log, state, set, op, path)?
-    if there is .Draft(id) && copied_draft(folders.list[i], log, state, op, path, id, false)? is .Some(copy) { return Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(copy), was } }
-    if there is .File(found) && base_of(folders, log, state, op, path, found, opens)? is .Some(base) {
+    let id = if there is .Draft(old) && copied_draft(folders.list[i], log, state, op, path, old, false)? is .Some(copy) {
+        copy
+    } else if there is .File(found) && base_of(folders, log, state, op, path, found, opens)? is .Some(base) {
         let known = base.file.known.clone()
-        let id = new_draft(folders.list[i], log, state, op, path, [], .Some(stat_of(file, known)), .Some((file.clone(), known)), .Some(base))?
-        return Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(id), was }
+        new_draft(folders.list[i], log, state, op, path, [], .Some(stat_of(file, known)), .Some((file.clone(), known)), .Some(base))?
+    } else {
+        let (bytes, origin) = content_of(folders, log, state, op, path, there)? ?? whole_file(folders, log, state, set, op, path)?
+        new_draft(folders.list[i], log, state, op, path, move bytes, .Some(stat), origin)?
     }
-    let (bytes, origin) = whole_file(folders, log, state, set, op, path)?
-    let id = new_draft(folders.list[i], log, state, op, path, move bytes, .Some(stat), origin)?
     Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(id), was }
 }
 

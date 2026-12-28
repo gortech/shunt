@@ -25,7 +25,14 @@ priv fn goes_in_parts(checks: Writer.Checks, size: u64, has_base: bool) -> bool 
     checks.large is .Some(large) && size > (if has_base { large } else { large * PARTS_AT_ONCE })
 }
 
-/// The smallest part with which a file of this size does not have too many of them.
+/// Whether a file is sent with several parts at a time, and not at the same time as other files. One with only a
+/// few parts, or nothing to send, goes with the others.
+priv fn is_large(checks: Writer.Checks, draft: Draft) -> bool {
+    let only_copies = draft.base is .Some(_) && draft.own.is_empty() && draft.size <= COPIED_PART
+    !only_copies && goes_in_parts(checks, draft.size, false)
+}
+
+/// `smallest`, doubled until a file of this size does not have too many parts.
 priv fn part_size(smallest: u64, most: u64, size: u64) -> u64 {
     let part = smallest
     while (size + part - 1) / part > most { part *= 2 }
@@ -41,6 +48,10 @@ priv fn base_of_load(state: Shared<Mutex<State>>, load: Load) -> Option<Base> {
 /// test copying with.
 priv fn limits_of(folder: Folder, state: Shared<Mutex<State>>, sample: Option<(Source.Place, Source.Described)>) -> Writer.Limits needs { std.sys.Clock, Writer } fails { Source.Error } {
     let place = top_of(folder)
+    // Files that are sent at the same time ask only once.
+    let turn = "limits ${place_key(place)}"
+    take_turn(state, turn)
+    defer end_turn(state, turn)
     if (Shared.with_mutex(state) { mut s => s.limits.lookup(place_key(place)) }) is .Some(known) {
         if sample is .None || !(known.parts is .Some(rules) && rules.copies is .None) { return known }
     }
@@ -89,18 +100,13 @@ priv fn is_touched(state: Shared<Mutex<State>>, load: Load, base: Base, range: S
     }
 }
 
-priv fn range_of(upload: Writer.Upload, i: u64) -> Source.Range {
-    let from = i * upload.part
-    Source.Range { from, len: std.num.min(upload.part, upload.size - from) }
-}
-
 /// Whether the file at the source has this content already. It looks no further than the first difference.
 /// `known` is as long as the content.
 priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, folder: Folder, op: str, path: str, load: Load, upload: Writer.Upload, known: Source.Described) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
     let base = base_of_load(state, load)
     if base is .Some(old) && object_key(old.file.file) == object_key(upload.file) && same_bytes(old.file.known, known) {
         for i in 0..upload.count() {
-            let range = range_of(upload, i)
+            let range = upload.range(i)
             if is_touched(state, load, old, range) && base_bytes(folders, state, op, old, range)? != Option<Vec<u8>>.Some(bytes_at(folders, state, op, path, load, range)?) { return false }
         }
         return true
@@ -108,12 +114,12 @@ priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, f
     // Copying it costs little, and comparing would download it. Where nothing may be replaced, the answer counts.
     if base is .Some(_) && !(folder.writes is .Add) { return false }
     if base is .None {
-        let sums = [std.crypto.md5(bytes_at(folders, state, op, path, load, range_of(upload, i))?).to_vec() for i in 0..upload.count()]
+        let sums = [std.crypto.md5(bytes_at(folders, state, op, path, load, upload.range(i))?).to_vec() for i in 0..upload.count()]
         let version = Writer.version_of_parts(upload.file.source, sums) catch { failure => fail unsent(failure) }
         if version is .Some(_) && version == known.version { return true }
     }
     for i in 0..upload.count() {
-        let range = range_of(upload, i)
+        let range = upload.range(i)
         let there = fetch_checked(folder, upload.file, known, .Some(range), range.len) catch { failure => fail unsent(failure) }
         if there != bytes_at(folders, state, op, path, load, range)? { return false }
     }
@@ -123,7 +129,7 @@ priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, f
 /// Brings one part to the source, and returns what the source calls it.
 priv fn bring_part(folders: CheckedFolders, state: Shared<Mutex<State>>, all: Sending, i: u64) -> str needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
     let folder: view Folder = folders.list[all.folder]
-    let range = range_of(all.upload, i)
+    let range = all.upload.range(i)
     let bytes: Option<Vec<u8>> = .None
     if all.base is .Some(base) {
         let is_same = true
@@ -175,12 +181,7 @@ priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Sour
     drop_upload(folder, upload)
     let .Some(unsure) = lost else { fail unsent(failure) }
     let now = there_now(folder, upload.file) catch { _ => fail .MayHaveArrived(unsure) }
-    let is_as_before = match (now, upload.was) {
-        (.Some(a), .Some(b)) => same_bytes(a, b),
-        (.None, .None) => true,
-        _ => false,
-    }
-    if is_as_before { fail unsent(failure) }
+    if is_as_before(now, upload.was) { fail unsent(failure) }
     // If the file that is there is ours, the source says so now.
     Writer.finish_parts(upload, names) catch { _ => fail .MayHaveArrived(unsure) }
 }

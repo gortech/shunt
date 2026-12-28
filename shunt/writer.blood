@@ -52,6 +52,12 @@ pub struct Writer.Upload {
     pub was: Option<Source.Described>
 }
 
+/// The bytes of the whole file that part `i` has, counted from 0.
+pub fn Writer.Upload.range(upload: Writer.Upload, i: u64) -> Source.Range {
+    let from = i * upload.part
+    Source.Range { from, len: std.num.min(upload.part, upload.size - from) }
+}
+
 pub fn Writer.Upload.count(upload: Writer.Upload) -> u64 { (upload.size + upload.part - 1) / upload.part }
 
 /// One file that is added, replaced or deleted.

@@ -80,7 +80,7 @@ priv fn content_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
         },
         .Draft(id) => {
             if read_draft(folders, log, state, op, path, id, 0, std.u64.MAX, 0, mut into)? is .None { return .None }
-            Shared.with_mutex(state) { mut s => s.drafts.get_view(id).and_then { move draft => draft.origin.clone() } }
+            origin_of(state, id)
         },
         .Folder(_) => fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR),
     }

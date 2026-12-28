@@ -140,12 +140,15 @@ priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, ch
         (.Some(known), .Some(bytes)) => if known.size == bytes.len() && (try has_same(folder, change.file, known, bytes)) == .Ok(true) { return now },
         _ => (),
     }
-    let is_as_before = match (now, change.was) {
+    fail not_sent(log, op, path, folder, if is_as_before(now, change.was) { failure } else { .Changed })
+}
+
+priv fn is_as_before(now: Option<Source.Described>, was: Option<Source.Described>) -> bool {
+    match (now, was) {
         (.Some(a), .Some(b)) => same_bytes(a, b),
         (.None, .None) => true,
         _ => false,
     }
-    fail not_sent(log, op, path, folder, if is_as_before { failure } else { .Changed })
 }
 
 priv fn send_once(folder: Folder, checks_deleting: bool, change: Writer.Change) -> Option<Source.Described> needs { Source, Writer } fails { Source.Error } {

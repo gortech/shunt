@@ -442,6 +442,10 @@ priv fn draft_bytes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     std.bytes.Bytes.into_vec(move into)
 }
 
+priv fn origin_of(state: Shared<Mutex<State>>, id: u64) -> Option<(Source.Place, Source.Described)> {
+    Shared.with_mutex(state) { mut s => s.drafts.get_view(id).and_then { move draft => draft.origin.clone() } }
+}
+
 priv fn local_of(state: Shared<Mutex<State>>, id: u64) -> Option<str> {
     Shared.with_mutex(state) { mut s => s.drafts.get_view(id).and_then { move draft => draft.local.clone() } }
 }
