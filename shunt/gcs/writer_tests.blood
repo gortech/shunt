@@ -1,0 +1,225 @@
+namespace shunt.gcs
+
+const UPLOAD: str = "POST https://storage.googleapis.com/upload/storage/v1/b/b/o?uploadType=multipart&ifGenerationMatch="
+const FIELDS: str = "&fields=size,generation,contentEncoding,timeCreated"
+
+priv fn known(version: str) -> shunt.Source.Described {
+    shunt.Source.Described { size: 5, version: .Some(version.clone()) }
+}
+
+priv fn put(name: str, bytes: str, was: Option<shunt.Source.Described>) -> shunt.Writer.Change {
+    shunt.Writer.Change { file: place("gs://b/dir", name), bytes: .Some(std.bytes.of_str(bytes)), was: was.clone(), like: .None }
+}
+
+priv fn delete(name: str, was: Option<shunt.Source.Described>) -> shunt.Writer.Change {
+    shunt.Writer.Change { file: place("gs://b/dir", name), bytes: .None, was: was.clone(), like: .None }
+}
+
+priv fn like(change: shunt.Writer.Change, origin: str) -> shunt.Writer.Change {
+    shunt.Writer.Change { like: .Some((place("gs://b/dir", origin), known("3"))), ..change.clone() }
+}
+
+priv fn make(change: shunt.Writer.Change) -> Result<Option<shunt.Source.Described>, shunt.Source.Error> needs { shunt.Writer } {
+    match try shunt.Writer.change("gcs", [change.clone()]) {
+        .Ok(done) => .Ok(done[0].clone()),
+        .Err(why) => .Err(why.clone()),
+    }
+}
+
+priv fn stored(version: str) -> http.StubReply {
+    reply(200, [], "{\"size\":\"5\",\"generation\":\"$version\",\"timeCreated\":\"2022-01-20T04:05:43.150Z\"}")
+}
+
+/// What was uploaded, as text.
+priv fn uploaded(at: u64) -> str needs { http.ClientStubCtrl } {
+    match http.ClientStubCtrl.requests()[at].body {
+        .Bytes { data } => std.text.from_utf8_lossy(data),
+        _ => "",
+    }
+}
+
+/// The body of an upload with these two parts and this separating line.
+priv fn parts(line: str, about: str, kind: str, bytes: str) -> str {
+    "--$line\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$about\r\n--$line\r\nContent-Type: $kind\r\n\r\n$bytes\r\n--$line--\r\n"
+}
+
+test "a file is added only where nothing is, and replaced or deleted only at its version" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
+        let modified: Option<std.time.Timestamp> = .Some(std.time.Timestamp { ns: 1_642_651_543_150_000_000 })
+        let now = shunt.Source.Described { size: 5, version: .Some("8"), modified }
+        for (change, sent, answered) in [
+            (put("a b", "hello", .None), "${UPLOAD}0$FIELDS", stored("8")),
+            (put("a b", "hello", .Some(known("7"))), "${UPLOAD}7$FIELDS", stored("8")),
+            (delete("a b", .Some(known("7"))), "DELETE ${STORAGE}b/o/dir%2Fa%20b?ifGenerationMatch=7", reply(204, [], "")),
+        ] {
+            let deletes = change.bytes is .None
+            answer(answered.clone())
+            assert make(change) == .Ok(if deletes { .None } else { .Some(now.clone()) })
+            assert asked() == [sent.clone()]
+            let request = http.ClientStubCtrl.requests()[0].clone()
+            assert request.headers.get("Authorization") == .Some("Bearer t1") && request.timeout.total_ms == 0
+            if deletes { continue }
+            assert request.headers.get("Content-Type") == .Some("multipart/related; boundary=shunt-part-0")
+            assert uploaded(0) == parts("shunt-part-0", "{\"name\":\"dir/a b\",\"crc32c\":\"mnG7TA==\"}", "application/octet-stream", "hello")
+        }
+    }
+}
+
+test "the line between the two parts of an upload is in neither" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
+        for (name, bytes, line) in [
+            ("f", "--shunt-part-0--", "shunt-part-1"),
+            ("shunt-part-0", "shunt-part-1", "shunt-part-2"),
+        ] {
+            answer(stored("8"))
+            assert make(put(name, bytes, .None)) is .Ok(_)
+            assert http.ClientStubCtrl.requests()[0].headers.get("Content-Type") == .Some("multipart/related; boundary=$line")
+            assert uploaded(0).ends_with("\r\n\r\n$bytes\r\n--$line--\r\n") && uploaded(0).starts_with("--$line\r\n")
+        }
+    }
+}
+
+test "a replaced, renamed or copied file keeps the details" {
+    let about = "{\"contentType\":\"image/png\",\"cacheControl\":\"max-age=60\",\"contentDisposition\":\"attachment\",\"contentLanguage\":\"fr\",\"metadata\":{\"note\":\"two  \\\"spaces\\\"\\n\"}}"
+    let sent = "{\"name\":\"dir/new\",\"crc32c\":\"mnG7TA==\",\"contentType\":\"image/png\",\"cacheControl\":\"max-age=60\",\"contentDisposition\":\"attachment\",\"contentLanguage\":\"fr\",\"metadata\":{\"note\":\"two  \\\"spaces\\\"\\n\"}}"
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${STORAGE}b/o/dir%2Fold?fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata&generation=3" }, reply(200, [], about.clone())))
+        answer(stored("8"))
+        assert make(like(put("new", "hello", .None), "old")) is .Ok(_)
+        assert http.ClientStubCtrl.request_count() == 2
+        assert uploaded(1) == parts("shunt-part-0", sent.clone(), "image/png", "hello")
+
+        http.ClientStubCtrl.clear_routes()
+        for (next, want) in [(said(404, GONE)[0].clone(), shunt.Source.Error.Changed), (said(403, NOT_ALLOWED)[0].clone(), .Forbidden), (reply(200, [], "<"), .BadReply("no details of the file"))] {
+            answer(next.clone())
+            assert make(like(put("new", "hello", .None), "old")) == .Err(want.clone())
+            assert http.ClientStubCtrl.request_count() == 1
+        }
+        answer(reply(200, [], "{\"contentType\":\"a\\r\\nb\"}"))
+        assert make(like(put("new", "hello", .None), "old")) is .Err(.BadReply(_))
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "what stops a change is told apart, and never shows the token" {
+    let held = "Object 'b/dir/f' is under active Temporary hold and cannot be deleted or overwritten until the hold is removed, t0p-s3cret."
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t0p-s3cret")) } {
+        for change in [put("f", "hello", .Some(known("7"))), delete("f", .Some(known("7")))] {
+            for (next, want) in [
+                (said(412, "At least one of the pre-conditions you specified did not hold.")[0].clone(), shunt.Source.Error.Changed),
+                (said(404, GONE)[0].clone(), .Changed),
+                (said(409, "conflict")[0].clone(), .Busy("status 409, another change of this file is under way")),
+                (said(403, NOT_ALLOWED)[0].clone(), .Forbidden),
+                (said(403, held)[0].clone(), .Refused("status 403, ${std.text.replace(held, "t0p-s3cret", "...")}")),
+                (said(404, NO_BUCKET)[0].clone(), .Refused("status 404, $NO_BUCKET")),
+                (said(503, "later")[0].clone(), .Busy("status 503, later")),
+            ] {
+                answer(next.clone())
+                assert make(change.clone()) == .Err(want.clone())
+                assert http.ClientStubCtrl.request_count() == 1
+            }
+            answer(reply(307, [("Location", "https://elsewhere.test/f?sig=s3cret")], ""))
+            let got = make(change.clone())
+            assert got is .Err(.BadReply(text)) && text.contains("https://elsewhere.test/f?...") && !text.contains("s3cret")
+            assert http.ClientStubCtrl.request_count() == 1
+        }
+    }
+}
+
+test "a name that means an old version cannot be written" {
+    for versions_in_names in [true, false] {
+        provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", Config { versions_in_names, ..with_token("t1") }) } {
+            for change in [put("report.csv#123", "hello", .None), delete("report.csv#123", .Some(known("7")))] {
+                let deletes = change.bytes is .None
+                answer(if deletes { reply(204, [], "") } else { stored("8") })
+                let got = make(change)
+                if versions_in_names {
+                    assert got is .Err(.BadAddress(text)) && text.contains("report.csv#123")
+                    assert http.ClientStubCtrl.request_count() == 0
+                } else {
+                    assert got is .Ok(_)
+                    assert http.ClientStubCtrl.request_count() == 1
+                }
+            }
+        }
+    }
+}
+
+test "nothing is sent without a version for the condition" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
+        answer(stored("8"))
+        let unversioned = shunt.Source.Described { size: 5, version: .None }
+        for change in [put("f", "hello", .Some(unversioned.clone())), delete("f", .Some(unversioned))] {
+            assert make(change) is .Err(.BadReply(_))
+        }
+        assert asked().is_empty()
+    }
+}
+
+/// Whether `gs://b/dir/f` has the bytes `hello`, when Google answers like this.
+priv fn compared(next: http.StubReply) -> Result<Option<bool>, shunt.Source.Error> needs { http.ClientStubCtrl, shunt.Writer } {
+    answer(next.clone())
+    let got: Result<Option<bool>, shunt.Source.Error> = match try shunt.Writer.same(place("gs://b/dir", "f"), known("7"), std.bytes.of_str("hello")) {
+        .Ok(same) => .Ok(same),
+        .Err(why) => .Err(why.clone()),
+    }
+    assert asked() == ["GET ${STORAGE}b/o/dir%2Ff?fields=size,crc32c&ifGenerationMatch=7"]
+    got
+}
+
+test "a file is compared by its size and checksum" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
+        for (body, want) in [
+            ("{\"size\":\"5\",\"crc32c\":\"mnG7TA==\"}", Option<bool>.Some(true)),
+            ("{\"size\":\"5\",\"crc32c\":\"AJeS4A==\"}", .Some(false)),
+            ("{\"size\":\"6\",\"crc32c\":\"mnG7TA==\"}", .Some(false)),
+            ("{\"size\":\"5\"}", .None),
+        ] {
+            assert compared(reply(200, [], body.clone())) == .Ok(want)
+        }
+        for next in [said(412, "no")[0].clone(), said(404, GONE)[0].clone()] { assert compared(next) == .Err(.Changed) }
+    }
+}
+
+test "Google checks every change, and what is for another source is passed on" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", Config {}) } {
+        assert shunt.Writer.checks(place("gs://b", ""), .Delete)? == shunt.Writer.Checks { replacing: true, deleting: true }
+        let elsewhere = shunt.Source.Place { source: "other", address: "gs://b", name: "f" }
+        assert (try shunt.Writer.checks(elsewhere.clone(), .Add)) == .Err(.NoSource)
+        assert (try shunt.Writer.change("other", [put("f", "x", .None)])) is .Err(.NoSource)
+        assert (try shunt.Writer.same(elsewhere, known("7"), std.bytes.of_str("hello"))) == .Err(.NoSource)
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+/// What the key file's account asked for in the last sign-in.
+priv fn claimed() -> str needs { http.ClientStubCtrl } {
+    let sent = http.ClientStubCtrl.requests()
+    let data: str = match sent[sent.len() - 1].body {
+        .Text { data } => data.clone(),
+        _ => "",
+    }
+    let parts = data.split(".")
+    let claim = std.enc.base64_decode_vec(parts[1], .UrlNoPad) catch { _ => return "" }
+    std.text.from_utf8_lossy(claim)
+}
+
+test "only a source with a writable folder asks for a token that can write, also when it asks again" {
+    let folders: Vec<shunt.Folder> = [
+        shunt.Folder { path: "/mine", source: "mine", address: "gs://b", writes: .Add },
+        shunt.Folder { path: "/theirs", source: "theirs", address: "gs://b" },
+    ]
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(new_token("t1")) }), std.sys.Clock.Test, ScriptedLogin(500, "", ""), shunt.Folders(folders) } {
+        for (source, scope) in [("mine", "devstorage.read_write\""), ("theirs", "devstorage.read_only\"")] {
+            let held = signed_out(source)
+            defer forget(move held)
+            let user = login(key_file())
+            for _ in 0..2 {
+                assert token(user, held)? == "t1"
+                assert claimed().contains(scope)
+                std.sys.Clock.TestControl.advance(std.time.seconds(3600))
+            }
+        }
+        assert http.ClientStubCtrl.request_count() == 4
+    }
+}

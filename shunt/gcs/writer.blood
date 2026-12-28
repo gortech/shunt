@@ -1,0 +1,119 @@
+namespace shunt.gcs
+
+/// What belongs to a file besides its bytes. An upload replaces all of it.
+@derive(std.Json)
+priv struct Object {
+    @std.Json(omit_empty)
+    name: str = ""
+    @std.Json(omit_empty)
+    crc32c: str = ""
+    @std.Json(rename: "contentType", omit_empty)
+    content_type: str = ""
+    @std.Json(rename: "cacheControl", omit_empty)
+    cache_control: str = ""
+    @std.Json(rename: "contentDisposition", omit_empty)
+    disposition: str = ""
+    @std.Json(rename: "contentLanguage", omit_empty)
+    language: str = ""
+    @std.Json(omit_empty)
+    metadata: Map<str, str> = Map.new()
+}
+
+@derive(std.Json)
+priv struct Sum {
+    size: str
+    crc32c: str = ""
+}
+
+priv fn change_for(config: Config, held: std.sync.Mutex<Held>, changes: Vec<shunt.Writer.Change>) -> Vec<Option<shunt.Source.Described>> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+    let token = token_for(config, held)?
+    let done: Vec<Option<shunt.Source.Described>> = []
+    provide { shunt.https.WithToken(SITE, token) } {
+        for change in changes { done.push(gcs_change(config, token, change)?) }
+    }
+    done
+}
+
+priv fn same_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Source.Place, known: shunt.Source.Described, bytes: [u8]) -> Option<bool> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+    let token = token_for(config, held)?
+    provide { shunt.https.WithToken(SITE, token) } { gcs_same(config, token, file, known, bytes)? }
+}
+
+priv fn gcs_change(config: Config, token: str, change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { http.Client } fails { shunt.Source.Error } {
+    let place = gcs_place(change.file)?
+    let (name, old) = versioned(config, place.name)
+    if old is .Some(_) { fail .BadAddress("`${place.name}` means an old version, which cannot be changed") }
+    // 0 means that nothing may be there.
+    let expected: str = if change.was is .Some(known) {
+        known.version.clone() ?? return fail .BadReply("no version to make the change conditional")
+    } else {
+        "0"
+    }
+    let request = if change.bytes is .Some(bytes) {
+        let object = if change.like is .Some((origin, known)) { details_of(config, token, origin, known)? } else { Object {} }
+        upload(config, place.bucket, Object { name, crc32c: crc32c(bytes), ..object }, expected, bytes)?
+    } else {
+        http.ClientRequest.delete(storage_url(config, "storage", place.bucket, "o/${encoded(name)}?ifGenerationMatch=${encoded(expected)}"))
+    }
+    let reply = shunt.https.send_change(move request)?
+    google_refusal(reply, config, token) catch {
+        // It was there with this version.
+        why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
+    }
+    if change.bytes is .None {
+        shunt.https.check_change(reply, 204)?
+        return .None
+    }
+    shunt.https.check_change(reply, 200)?
+    .Some(described(std.text.from_utf8_lossy(reply.body))?)
+}
+
+/// One request with two parts: what the file is, and its bytes.
+priv fn upload(config: Config, bucket: str, object: Object, expected: str, bytes: [u8]) -> http.ClientRequest fails { shunt.Source.Error } {
+    // Google wants the same type in both parts, and takes this one for a file without any.
+    let kind = if object.content_type.is_empty() { "application/octet-stream" } else { object.content_type.clone() }
+    if kind.contains("\r") || kind.contains("\n") { fail .BadReply("a content type with a line break") }
+    let about = std.json.encode(object)
+    let line = separator(about, bytes)
+    let body = std.bytes.Bytes.with_capacity(bytes.len() + about.len() + 256)
+    body.push_str("--$line\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$about\r\n--$line\r\nContent-Type: $kind\r\n\r\n")
+    body.push_bytes(bytes)
+    body.push_str("\r\n--$line--\r\n")
+    let url = storage_url(config, "upload/storage", bucket, "o?uploadType=multipart&ifGenerationMatch=${encoded(expected)}&fields=$DETAILS")
+    let request = http.ClientRequest.post(url).with_bytes_body(std.bytes.Bytes.into_vec(move body))
+    shunt.https.set_header(mut request, "Content-Type", "multipart/related; boundary=$line")?
+    request
+}
+
+/// A text that is in neither part, so that a line with it can separate them.
+priv fn separator(about: str, bytes: [u8]) -> str {
+    loop (n: u64 = 0) {
+        let line = "shunt-part-$n"
+        if !about.contains(line) && std.bytes.find(bytes, 0, bytes.len(), std.bytes.of_str(line)) == bytes.len() { break line }
+        continue(n + 1)
+    }
+}
+
+/// The details of the version whose bytes are sent.
+priv fn details_of(config: Config, token: str, origin: shunt.Source.Place, known: shunt.Source.Described) -> Object needs { http.Client } fails { shunt.Source.Error } {
+    let place = gcs_place(origin)?
+    let (name, _) = versioned(config, place.name)
+    let question = "o/${encoded(name)}?fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata&generation=${encoded(known.version ?? "")}"
+    let text = ask(config, token, storage_url(config, "storage", place.bucket, question)) catch {
+        why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
+    }
+    std.json.decode<Object>(text) catch { _ => fail .BadReply("no details of the file") }
+}
+
+/// Compares with the CRC32C that Google keeps for every file.
+priv fn gcs_same(config: Config, token: str, file: shunt.Source.Place, known: shunt.Source.Described, bytes: [u8]) -> Option<bool> needs { http.Client } fails { shunt.Source.Error } {
+    let place = gcs_place(file)?
+    let (name, _) = versioned(config, place.name)
+    let question = "o/${encoded(name)}?fields=size,crc32c&ifGenerationMatch=${encoded(known.version ?? "")}"
+    let text = ask(config, token, storage_url(config, "storage", place.bucket, question)) catch {
+        why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
+    }
+    let sum = std.json.decode<Sum>(text) catch { _ => fail .BadReply("no size") }
+    if sum.crc32c.is_empty() { return .None }
+    .Some(sum.size == "${bytes.len()}" && sum.crc32c == crc32c(bytes))
+}

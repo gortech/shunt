@@ -1,5 +1,7 @@
 namespace shunt.gcs
 
+priv fn nobody_signed_in() -> std.sync.Mutex<Held> { std.sync.Mutex.new<Held>(Held {}) }
+
 priv fn key_file() -> LoginFile {
     LoginFile { kind: "service_account", client_email: "reader@p.iam.gserviceaccount.com", private_key_id: "key-7", private_key: KEY.clone() }
 }

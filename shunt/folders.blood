@@ -109,6 +109,11 @@ pub layer Folders(list: Vec<Folder>): FolderList, Source, Writer fails { Folder.
     fn same(_file: Source.Place, _known: Source.Described, _bytes: [u8]) -> Option<bool> fails { Source.Error } { fail .NoSource }
 }
 
+/// Whether a folder of the source with this name is writable. A source that signs in asks for more then.
+pub fn has_writable_folder(source: str) -> bool needs { FolderList } {
+    FolderList.folders().list.any { folder => folder.source == source && !(folder.writes is .Nothing) }
+}
+
 /// A folder that cannot be used as it is set up, or a path that is in no folder.
 @derive(Eq, Show)
 pub struct Folder.Error {
