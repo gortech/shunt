@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/gortech/shunt/actions/workflows/tests.yml/badge.svg)](https://github.com/gortech/shunt/actions/workflows/tests.yml)
 
-shunt lets [Blood](https://github.com/anomalyco/blood) code that reads local files read remote files, unchanged.
+shunt lets [Blood](https://github.com/anomalyco/blood) code that works with local files work with remote ones, unchanged.
 
 This function knows nothing about remote files. It could be in any library:
 
@@ -31,7 +31,9 @@ provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } 
 [examples/read](examples/read/main.blood) is the complete program. For another kind of storage, only the source and the
 address change. When something fails, [ask shunt why](#when-something-fails).
 
-shunt is read-only. It is at an early stage, so its API can change at any time.
+Remote files are only read, unless you [allow more](#writing) for a folder. That works for S3 and Google.
+
+shunt is at an early stage, so its API can change at any time.
 
 ## Setup
 
@@ -64,12 +66,12 @@ grants: [
 
 What each of them can do:
 
-| | List folders | Notice changes | Get an old version back | Compare whole files with a checksum | Give a file's date |
-|---|---|---|---|---|---|
-| Websites | no | if the site sends a strong `ETag` | no | no | if the site sends `Last-Modified` |
-| S3 | yes | if the service sends a strong `ETag`, as Amazon does | no | no | yes |
-| Google | yes | yes | if the bucket [keeps old versions](#old-versions) | yes | yes |
-| Hugging Face | yes | yes | as long as the repository's history has it | yes | yes: when it was last committed |
+| | List folders | Notice changes | Get an old version back | Compare whole files with a checksum | Give a file's date | [Write](#writing) |
+|---|---|---|---|---|---|---|
+| Websites | no | if the site sends a strong `ETag` | no | no | if the site sends `Last-Modified` | no |
+| S3 | yes | if the service sends a strong `ETag`, as Amazon does | no | no | yes | yes |
+| Google | yes | yes | if the bucket [keeps old versions](#old-versions) | yes | yes | yes |
+| Hugging Face | yes | yes | as long as the repository's history has it | yes | yes: when it was last committed | no |
 
 A file without a date, and every folder, has the date 1 January 1970.
 
@@ -86,6 +88,8 @@ of them. With your own source, you need only `shunt` and no grants.
 | `forbidden_is_missing` | `false` | `true`: "forbidden" means "not found", as on S3 buckets that cannot be listed |
 | `listing` | `false` | `true`: the folder and the folders inside it can be listed: see below |
 | `retries` | up to 3 tries, with waits of 0.5 and 1 second | such as `shunt.Folder.Retries { tries: 5, first_wait_ms: 1000 }`: see [retries](#access-tokens-retries-and-redirects) |
+| `writes` | `.Nothing` | `.Add`, `.Replace` or `.Delete`: see [writing](#writing) |
+| `strict` | `true` | `false`: see [deleting on services like MinIO](#deleting-on-services-like-minio) |
 
 - With `.Newest`, every open asks the source for the file's version. Kept bytes are used only if it is unchanged.
 - An open file never mixes versions. If it changes while you read it in pieces, the read fails, unless the source can
@@ -186,9 +190,134 @@ With `fetch: .Pieces`, code that reads a large file from start to end gets more 
 never more in advance than it has already read. On a slow connection, a single read can therefore take longer. Code that
 jumps around a file gets 64 KiB at a time.
 
+## Writing
+
+Say for each folder what the program may change:
+
+| `writes` | The program may |
+|---|---|
+| `.Nothing` | only read. This is the default. |
+| `.Add` | add files that are not there yet |
+| `.Replace` | also replace files |
+| `.Delete` | also delete and rename files |
+
+Code that saves a file in one step then works, unchanged. The file has arrived when the function returns:
+
+```blood
+provide {
+    shunt.Folders([shunt.Folder { path: "/data", source: "private", address: "s3://my-bucket/reports", writes: .Replace }])
+    shunt.s3.Source("private", config)
+    shunt.Remote
+} {
+    std.sys.write_text("/data/today.txt", "42")?
+}
+```
+
+**shunt never replaces or deletes a change by somebody else.** Your program reads `index.json`, a colleague saves a new one,
+and then your program saves its own: this fails with the reason `Changed`, and your colleague's file stays. What counts is
+the version that the program saw last. If it never looked at the file, that is the one from just before saving.
+
+- It works for `write`, `write_text`, `write_atomic`, `write_durable`, `AtomicFile`, copying one file, and with `.Delete`
+  also for `remove` and `rename`. Everything else needs [a set of changes](#many-changes-together), such as writing in
+  the middle of a file, or deleting a whole folder.
+- A replaced, renamed or copied file keeps its content type, its caching rule and the notes that people added to it. Its
+  tags, its own access rules and its storage class are lost.
+- A file that already has the same content is not sent again.
+- If the answer to an upload gets lost, shunt looks whether the file has arrived.
+- Renaming and copying download the file and send it again. The old name is deleted last.
+- A file cannot have the name of a folder, or be inside another file.
+- Tasks of one program that save the same file take turns, and the last one wins.
+- The key must be able to read as well. If the bucket may not be listed, use `forbidden_is_missing`.
+- A file is held in memory while it is sent, and can have up to 5 GB.
+- `std.fs_ops.write_atomic` does not work through shunt. It writes to the real disk.
+
+### Many changes together
+
+A program that writes several files can fail in the middle. With a set of changes, nothing is sent until you publish it:
+
+```blood
+fn add_month(rows: str) -> Vec<shunt.Cause> needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.tasks.Tasks } fails { std.sys.IoError } {
+    let changes = shunt.start()
+    errdefer shunt.discard(move changes)
+    provide { shunt.Unsent(changes.inside()) } {
+        // Any code that works with files, also in several tasks.
+        std.sys.write_text("/data/2026-12.csv", rows)?
+        std.sys.write_text("/data/index.txt", "2026-12")?
+        std.sys.Fs.remove("/data/draft.csv")?
+    }
+    shunt.publish(move changes)
+}
+```
+
+- Inside, everything works as on a disk: writing in place, appending, locks, and renaming or deleting whole folders. Code
+  outside, and everybody else, goes on seeing the old files.
+- If the code inside fails, `discard` throws its changes away. A program that forgets both `publish` and `discard` does
+  not compile.
+- `publish` sends 32 files at a time and returns what did not arrive. An empty list means that everything did.
+- Storage services cannot change several files in one step. So others can see some of the new files before the rest, and
+  after a failure some have arrived. Run the same work again: only what is missing is sent.
+- Files are deleted last, and only if everything else has arrived. If you renamed a file and wrote a new one under its old
+  name, the old content is safe under the new name first.
+- A set keeps each file as it saw it first. If somebody else changes it meanwhile, publishing gives `Changed` for it.
+- Close every changed file before publishing. Otherwise nothing is sent.
+- If you catch an error inside, shunt does not know that a file is only half written, and sends it.
+- A set inside another one gives its changes to the outer one.
+- Unsent changes are in memory, or in the local folder with `keep: .Folder`. They are gone when the program ends. After a
+  crash, [`shunt.clean`](#removing-old-copies) removes what is left in the folder.
+
+**SQLite** can change a database inside a set. shunt downloads it, SQLite works on the copy, and publishing sends the whole
+file:
+
+```blood
+provide { shunt.Unsent(changes.inside()) } {
+    let db = bsqlite.Database.open_rw("/data/items.db")?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("INSERT INTO items VALUES (9000, 'new')")?
+}
+```
+
+Upload a database only after closing it. If there is still a file such as `items.db-wal` or `items.db-journal` next to it
+in the bucket, do not change it in a set: if the connection ends while it is published, the new database and the old extra
+file do not fit together, and rows can be lost.
+
+### Deleting on services like MinIO
+
+shunt sends every change with a condition, such as "only if the file still has this version". The service itself checks it,
+so nobody can be faster. But not every service does:
+
+- **Amazon and Google** say in their manuals that they check it for adding, replacing and deleting.
+- **MinIO** checks it for adding and replacing. We tested this. It ignores it for deleting.
+- **Other services** are tested by shunt when the program starts, with a request that changes nothing. If one ignores
+  the condition for replacing, or gives no clear answer, the program does not start. This test cannot show whether a
+  service checks it for adding.
+
+With `writes: .Delete`, the program does not start on a service like MinIO. With `strict: false`, it does: shunt then
+compares the version itself, directly before it deletes. If somebody saves the file in the short moment between the two,
+their change is lost.
+
+### When a change fails
+
+Besides [the reasons from the source](#when-something-fails), these can come up:
+
+| Reason | What it means | What helps |
+|---|---|---|
+| `LevelTooLow` | The folder's `writes` does not allow this change. | Allow more, if that is what you want. |
+| `NeedsChanges` | This cannot be sent as one finished file. | Use a set of changes. |
+| `Changed` | Somebody else changed the file after the program saw it. | Read it again and repeat the work. With `.Kept` or `.Recording`, [refresh it](#getting-new-data) first. |
+| `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Look at the file later, or save it again. |
+| `BothNames` | A renamed file is there under its new name, but the old one could not be deleted. | Delete the old one. |
+| `StillOpen` | A changed file was still open for writing, so nothing was sent. | Close it before publishing. |
+| `Held` | The file was not sent, because another one that must come first did not arrive. | Run the work again. |
+| `SetIsOver` | The set was already published or discarded. | Start a new one. |
+| `Exists` | A file or folder with this name is in the way. | Choose another name. |
+| `NoVersion` | The source gives no version, so shunt could not notice other changes. | Delete the file there and add it again. |
+
+If two parts of a program read a file at different times, only the later version counts. The part that read the older one
+can then replace the newer one.
+
 ## S3 buckets
 
-`shunt.s3` reads buckets on Amazon S3 and on services that work like it, such as Scaleway or MinIO. A bucket that is open
+`shunt.s3` reads and writes buckets on Amazon S3 and on services that work like it, such as Scaleway or MinIO. A bucket that is open
 to everyone needs no keys:
 
 ```blood
@@ -237,7 +366,7 @@ provide {
 
 ## Google buckets
 
-`shunt.gcs` reads buckets on Google Cloud Storage. A bucket that is open to everyone needs no login:
+`shunt.gcs` reads and writes buckets on Google Cloud Storage. A bucket that is open to everyone needs no login:
 
 ```blood
 provide {
@@ -275,7 +404,8 @@ provide {
 - When Google refuses access, the cause has its message. This is never taken for a missing file, and neither is an
   unknown bucket or a closed billing account.
 - If the login may not list the bucket, a missing file is "forbidden". Use `forbidden_is_missing` then.
-- With a key file, shunt asks for a token that can only read. The token of a gcloud login can do everything you can.
+- With a key file, shunt asks for a token that can only read, unless one of the source's folders is writable. The token of
+  a gcloud login can do everything you can.
 - A new key file can take a minute or more to work. Until then, Google may answer `Invalid JWT Signature`.
 - If the reader pays for a bucket, add the project to bill to `Config`, such as `bill_to: .Some("my-project")`.
 - Files that are downloaded whole are compared with Google's checksum. Files that Google stores compressed are refused.
@@ -296,6 +426,7 @@ To open a version yourself, add `versions_in_names: true` to `Config` and write 
 
 - A file whose own name ends in `#` and digits cannot be read then, and listing its folder fails.
 - Listings do not show old versions.
+- Old versions cannot be changed, so a name that ends like this cannot be written.
 - After turning this on or off, use another source name, or another local folder and lockfile. shunt remembers what it
   found under a name before.
 
@@ -458,8 +589,8 @@ let failed_below = shunt.refresh("/data/csv", deep: true)
 
 ### Removing old copies
 
-`shunt.clean` removes the copies of older versions from a local folder, and returns how many bytes they had. Call it
-when no program uses the folder, and outside of the `provide` with `shunt.Remote`:
+`shunt.clean` removes the copies of older versions from a local folder, and what a crash has left of unsent changes. It
+returns how many bytes that was. Call it when no program uses the folder, and outside of the `provide` with `shunt.Remote`:
 
 ```blood
 let freed = shunt.clean("cache", lockfiles: ["data.lock"])?
@@ -488,7 +619,9 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
 - `fetch` gives the bytes of the file or of a range, and the version they came from. A range can be as long as the file.
 - `list` gives what is directly in a folder. Without listings, answer `CannotList`.
 - `abilities` says what your source can do. shunt checks the folder options against it.
-- Pass requests for other source names on to `shunt.Source`, in all four. Write them all out: with `..`, shunt does not
+- To make it writable, let the same layer also provide `shunt.Writer`. [shunt/writer.blood](shunt/writer.blood) says what its
+  three functions have to do. A source that only reads does without.
+- Pass requests for other source names on to `shunt.Source`, and to `shunt.Writer`, in all of them. Write them all out: with `..`, shunt does not
   notice that one is missing.
 - [When something fails](#when-something-fails) tells which failure to answer. `Busy` and `Refused` say nothing about the
   file, and never answer `Missing` for them.
@@ -505,7 +638,8 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
 - Everything outside the listed folders is refused, local disk included. But a library to which you grant `.Fs`
   can bypass shunt and open the real disk.
 - Without `listing: true`, listing a folder fails, and folders inside it are not recognized.
-- Paths with `..` are refused, `lock` always succeeds, and memory mapping fetches the whole file.
+- Paths with `..` are refused, `lock` always succeeds in folders that are only read, and memory mapping fetches the whole
+  file.
 - A date alone does not show whether a file changed: some sites give a new one for the same bytes.
 - Each file is checked separately, so files of one dataset can come from different releases. Only a full commit in a
   Hugging Face address prevents that.
@@ -513,9 +647,10 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
   replies are refused.
 - Blood's TLS code is unaudited and supports only TLS 1.3. Website tokens, session tokens, gcloud logins, Google tokens
   and Hugging Face tokens are sent over it. An S3 secret and the key in a key file are never sent.
+- Locks in a writable folder work between the parts of one program, not between programs.
 - SQLite needs about 20 requests to open a database and 4 per query, so use a client that reuses connections,
-  such as `http.Client.Live`. Reopen the database after it is replaced. WAL mode works unless there is a `-shm`
-  file.
+  such as `http.Client.Live`. Reopen the database after it is replaced. Outside of a set, WAL mode works unless there is a
+  `-shm` file.
 
 ## Development
 
