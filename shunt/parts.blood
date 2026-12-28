@@ -18,8 +18,6 @@ priv struct Sending {
     upload: Writer.Upload
     /// What parts can be copied from.
     base: Option<Base>
-    /// Nothing but copies: the content is the same as that of `base`.
-    is_copy: bool
 }
 
 /// Whether a file goes in parts if the source can do that.
@@ -136,21 +134,15 @@ priv fn bring_part(folders: CheckedFolders, state: Shared<Mutex<State>>, all: Se
         }
         if is_same {
             let copy = Writer.PartContent.Copy { from: base.file.file.clone(), known: base.file.known.clone(), range }
-            match try (ask_again(folder) { => try Writer.send_part(all.upload, i, copy) }) {
-                .Ok(name) => return name.clone(),
-                // The bytes can still be here.
-                .Err(.Changed | .Missing) if !all.is_copy => (),
-                .Err(failure) => fail unsent(failure),
-            }
+            return ask_again(folder) { => try Writer.send_part(all.upload, i, copy) } catch { failure => fail unsent(failure) }
         }
     }
     let content = Writer.PartContent.Bytes(bytes ?? bytes_at(folders, state, all.op, all.path, all.load, range)?)
     ask_again(folder) { => try Writer.send_part(all.upload, i, content) } catch { failure => fail unsent(failure) }
 }
 
-/// Finishes the upload, or removes its parts. Returns false if the file that was to be copied is not there any
-/// more: then the content must be sent.
-priv fn end_upload(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, all: Sending, sent: Vec<Result<str, Cause.Why>>) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+/// Finishes the upload, or removes its parts.
+priv fn end_upload(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, all: Sending, sent: Vec<Result<str, Cause.Why>>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     let folder: view Folder = folders.list[all.folder]
     let names: Vec<str> = []
     for answer in sent {
@@ -158,14 +150,12 @@ priv fn end_upload(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
             .Ok(name) => names.push(name.clone()),
             .Err(why) => {
                 drop_upload(folder, all.upload)
-                if all.is_copy && why is .Source(.Changed) { return false }
                 fail refuse_as(log, all.op, all.path, folder.source, why.clone())
             },
         }
     }
     let now = finished(folder, all.upload, names) catch { why => fail refuse_as(log, all.op, all.path, folder.source, why) }
-    after_change(folder, log, state, all.op, all.path, all.upload.file, .Some(now), .Sum { size: all.upload.size, sha256: sum_of(folders, state, folder, all.op, all.path, all.load, all.upload) })?
-    true
+    after_change(folder, log, state, all.op, all.path, all.upload.file, .Some(now), .Sum { size: all.upload.size, sha256: sum_of(folders, state, folder, all.op, all.path, all.load, all.upload.size) })?
 }
 
 priv fn drop_upload(folder: Folder, upload: Writer.Upload) needs { std.sys.Clock, Writer } { let _ = try (ask_again(folder) { => try Writer.drop_parts(upload) }) }
@@ -196,12 +186,17 @@ priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Sour
 }
 
 /// The fingerprint of a file that arrived in parts, if everything is here and a later read asks for it.
-priv fn sum_of(folders: CheckedFolders, state: Shared<Mutex<State>>, folder: Folder, op: str, path: str, load: Load, upload: Writer.Upload) -> Option<str> needs { std.sys.Fs, std.sys.Clock, Source } {
+priv fn sum_of(folders: CheckedFolders, state: Shared<Mutex<State>>, folder: Folder, op: str, path: str, load: Load, size: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock, Source } {
     if !remembers(folder) || folder.fetch is .Pieces { return .None }
     if base_of_load(state, load) is .Some(base) && !base.is_here { return .None }
     let sum = std.crypto.Sha256.new()
     try {
-        for i in 0..upload.count() { sum.update(bytes_at(folders, state, op, path, load, range_of(upload, i))?) }
+        let at: u64 = 0
+        while at < size {
+            let len = std.num.min(AHEAD, size - at)
+            sum.update(bytes_at(folders, state, op, path, load, Source.Range { from: at, len })?)
+            at += len
+        }
     } catch { _ => return .None }
     .Some(std.enc.hex_32(sum.finish()))
 }

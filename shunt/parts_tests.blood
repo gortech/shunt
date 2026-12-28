@@ -275,18 +275,6 @@ test "a part that only looks changed is copied, but not where nobody knows wheth
     }
 }
 
-test "what was downloaded can be sent under a new name, even if the old file is gone" {
-    let old = numbered(5 * TWO)
-    let server = with_large("f", old)
-    defer Shared.release_mutex<Server>(move server)
-    writing(server) { mut w => w.mishaps.insert(1, .Others("f")) }
-    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { fetch: .Whole, ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
-        assert unsent_after([.Write { path: "/data/f", at: 5, len: 1, byte: 250 }, .Rename { from: "/data/f", to: "/data/g" }])? == ["/data/f: changed"]
-        old[5] = 250
-        assert bytes_at_source(server, "g") == old && at_source(server, "f") == .Some("theirs")
-    }
-}
-
 test "after a part has failed, not all others are sent" {
     let server = with_large("f", [])
     defer Shared.release_mutex<Server>(move server)

@@ -1,0 +1,196 @@
+namespace shunt.s3
+
+/// Amazon's limits. Other services have the same ones, because programs are written for these.
+const SMALLEST_PART: u64 = 5_242_880
+const MOST_PARTS: u64 = 10_000
+const ONE_REQUEST: u64 = 5_000_000_000
+
+/// Copying a part and putting a file together bring no content, but the service can need long for them.
+const WORK_MS: u64 = 300_000
+
+/// Amazon's manual promises all of it. Other services are tested with an upload that is never finished.
+priv fn s3_limits(config: Config, folder: shunt.Source.Place, sample: Option<(shunt.Source.Place, shunt.Source.Described)>) -> shunt.Writer.Limits needs { http.Client, std.sys.Clock } fails { shunt.Source.Error } {
+    let limits = shunt.Writer.Limits { at_once: ONE_REQUEST, parts: .Some(shunt.Writer.PartRules { most: MOST_PARTS, copies: .Some(true) }) }
+    if config.endpoint is .None { return limits }
+    let file = shunt.Source.Place { name: ".shunt-check-${std.sys.Clock.wall().ns}", ..folder.clone() }
+    let key = s3_start(config, file, .None) catch { why => if is_passing(why) { fail why } else { return shunt.Writer.Limits { parts: .None, ..limits } } }
+    let upload = shunt.Writer.Upload { file, key, size: 1, part: 1, was: .None }
+    let answer = try tested(config, upload, sample)
+    let _ = try s3_drop(config, upload)
+    limits.parts = answer?
+    limits
+}
+
+priv fn is_passing(why: shunt.Source.Error) -> bool { why is .Busy(_) | .Unreachable(_) }
+
+priv fn tested(config: Config, upload: shunt.Writer.Upload, sample: Option<(shunt.Source.Place, shunt.Source.Described)>) -> Option<shunt.Writer.PartRules> needs { http.Client } fails { shunt.Source.Error } {
+    let never = shunt.Source.Described { size: 1, version: .Some(NEVER) }
+    if !refuses_to_finish(config, upload)? { return .None }
+    let copies: Option<bool> = .None
+    if sample is .Some((from, _)) {
+        let one = shunt.Source.Range { from: 0, len: 1 }
+        copies = match try s3_send_part(config, upload, 0, .Copy { from: from.clone(), known: never, range: one }) {
+            .Err(.Changed) => .Some(true),
+            .Err(why) if is_passing(why) => fail why,
+            _ => .Some(false),
+        }
+    }
+    .Some(shunt.Writer.PartRules { most: MOST_PARTS, copies })
+}
+
+/// Whether the service says how large the parts are, and puts no file together if the condition does not hold.
+priv fn refuses_to_finish(config: Config, upload: shunt.Writer.Upload) -> bool needs { http.Client } fails { shunt.Source.Error } {
+    let (name, sizes) = try { (s3_send_part(config, upload, 0, .Bytes([0]))?, part_sizes(config, upload)?) } catch { why => if is_passing(why) { fail why } else { return false } }
+    if sizes != [1] { return false }
+    let reply = ask_to_finish(config, upload, [name], ("If-Match", NEVER))?
+    if reply.status >= 200 && reply.status < 300 {
+        let made = shunt.Source.Described { size: 1, version: tag_in(reply) }
+        let _ = s3_change(config, shunt.Writer.Change { file: upload.file.clone(), bytes: .None, was: .Some(made), like: .None }) catch { _ => fail .BadReply("the service put a file together without checking the condition, and the test left the file `${upload.file.name}` in the folder") }
+        return false
+    }
+    if reply.status == 412 || (reply.status == 404 && reason_in(reply) == "NoSuchKey") { return true }
+    if (try s3_refusal(reply)) is .Err(why) && is_passing(why) { fail why }
+    false
+}
+
+priv fn s3_start(config: Config, file: shunt.Source.Place, like: Option<(shunt.Source.Place, shunt.Source.Described)>) -> str needs { http.Client } fails { shunt.Source.Error } {
+    let request = http.ClientRequest.post("${s3_url(config, file)?}?uploads=").with_bytes_body([])
+    // MinIO refuses to copy parts into an upload that has announced checksums, so none are announced.
+    if like is .Some((origin, known)) { keep_details(config, mut request, origin, known)? }
+    let reply = shunt.https.send_change(move request)?
+    s3_refusal(reply)?
+    shunt.https.check_change(reply, 200)?
+    let key = unescaped(between(std.text.from_utf8_lossy(reply.body), "UploadId").get(0) ?? "")?
+    if key.is_empty() { fail .BadReply("the service gave the upload no name") }
+    key
+}
+
+/// The address of an upload. `more` comes first in the question.
+priv fn upload_url(config: Config, upload: shunt.Writer.Upload, more: str) -> str fails { shunt.Source.Error } {
+    let url = "${s3_url(config, upload.file)?}?${more}uploadId="
+    std.url.encode_component(mut url, upload.key)
+    url
+}
+
+priv fn s3_send_part(config: Config, upload: shunt.Writer.Upload, i: u64, content: shunt.Writer.PartContent) -> str needs { http.Client } fails { shunt.Source.Error } {
+    let request = http.ClientRequest.put(upload_url(config, upload, "partNumber=${i + 1}&")?)
+    match content {
+        .Bytes(bytes) => {
+            shunt.https.set_header(mut request, "Content-MD5", std.enc.base64_str(std.crypto.md5(bytes), .Standard))?
+            shunt.https.set_header(mut request, "x-amz-content-sha256", std.enc.hex_32(std.crypto.sha256(bytes)))?
+            let reply = shunt.https.send_change(request.with_bytes_body(bytes.clone()))?
+            s3_refusal(reply)?
+            shunt.https.check_change(reply, 200)?
+            shunt.https.version(reply) ?? fail .BadReply("the service gave the part no ETag")
+        },
+        .Copy { from, known, range } => {
+            let version = known.version.clone() ?? return fail .BadReply("no version to copy from")
+            shunt.https.set_header(mut request, "x-amz-copy-source", copy_source(config, from)?)?
+            shunt.https.set_header(mut request, "x-amz-copy-source-if-match", version)?
+            shunt.https.set_header(mut request, "x-amz-copy-source-range", "bytes=${range.from}-${range.from + range.len - 1}")?
+            let reply = with_inner_error(shunt.https.send_change(request.with_bytes_body([]), WORK_MS)?)
+            s3_refusal(reply)?
+            // [[s3_refusal]] has failed for a missing upload, so it is the file that is gone.
+            shunt.https.check_change(reply, 200) catch { why => fail shunt.https.gone_is_changed(why) }
+            tag_in(reply) ?? fail .BadReply("the service gave the part no ETag")
+        },
+    }
+}
+
+/// The bucket and the encoded name, as the service wants to have them.
+priv fn copy_source(config: Config, from: shunt.Source.Place) -> str fails { shunt.Source.Error } {
+    std.text.strip_prefix(s3_url(config, from)?, service(config)) catch { _ => fail .BadAddress("not in this service: ${from.address}") }
+}
+
+/// A service that works long on a request answers 200 first, and can still report an error in the text.
+priv fn with_inner_error(move reply: http.ClientResponse) -> http.ClientResponse {
+    if reply.status == 200 && std.text.from_utf8_lossy(reply.body).contains("<Error>") {
+        reply.status = match reason_in(reply) {
+            "PreconditionFailed" => 412,
+            "NoSuchKey" | "NoSuchUpload" => 404,
+            "ConditionalRequestConflict" => 409,
+            "InternalError" | "SlowDown" | "ServiceUnavailable" => 503,
+            _ => 400,
+        }
+    }
+    reply
+}
+
+priv fn reason_in(reply: http.ClientResponse) -> str { between(std.text.from_utf8_lossy(reply.body), "Code").get(0) ?? "" }
+
+/// The ETag in the text of a reply.
+priv fn tag_in(reply: http.ClientResponse) -> Option<str> {
+    let tag = unescaped(between(std.text.from_utf8_lossy(reply.body), "ETag").get(0) ?? "") catch { _ => return .None }
+    // Some services leave the quotation marks out here, and a version always has them.
+    let bare = std.text.trim_matches(tag, "\"")
+    if bare.is_empty() || tag.starts_with("W/") { .None } else { .Some("\"$bare\"") }
+}
+
+/// How large each part is that the service has.
+priv fn part_sizes(config: Config, upload: shunt.Writer.Upload) -> Vec<u64> needs { http.Client } fails { shunt.Source.Error } {
+    let sizes: Vec<u64> = []
+    let after = ""
+    loop {
+        let reply = shunt.https.send(http.ClientRequest.get(upload_url(config, upload, after)?), false)?
+        s3_refusal(reply)?
+        shunt.https.check(reply, 200)?
+        let text = std.text.from_utf8_lossy(reply.body)
+        if !text.contains("</ListPartsResult>") { fail .BadReply("the reply is not a list of parts") }
+        for part in between(text, "Part") {
+            if between(part, "PartNumber") != ["${sizes.len() + 1}"] { fail .BadReply("part ${sizes.len() + 1} is missing at the service") }
+            sizes.push(std.num.parse_u64(between(part, "Size").get(0) ?? "") catch { _ => fail .BadReply("a part without a size") })
+        }
+        if between(text, "IsTruncated") != ["true"] { return sizes }
+        let next = "part-number-marker=${sizes.len()}&"
+        if next == after { fail .BadReply("the list of parts goes on, but always at the same place") }
+        after = next
+    }
+}
+
+priv fn ask_to_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<str>, condition: (str, str)) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
+    let text = "<CompleteMultipartUpload>"
+    for i in 0..names.len() { text.push("<Part><PartNumber>${i + 1}</PartNumber><ETag>${names[i]}</ETag></Part>") }
+    text.push("</CompleteMultipartUpload>")
+    let body = std.bytes.of_str(text)
+    let request = http.ClientRequest.post(upload_url(config, upload, "")?)
+    shunt.https.set_header(mut request, "x-amz-content-sha256", std.enc.hex_32(std.crypto.sha256(body)))?
+    shunt.https.set_header(mut request, "x-amz-mp-object-size", "${upload.size}")?
+    shunt.https.set_header(mut request, condition.0, condition.1)?
+    with_inner_error(shunt.https.send_change(request.with_bytes_body(body), WORK_MS)?)
+}
+
+priv fn s3_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
+    let condition: (str, str) = if upload.was is .Some(known) { ("If-Match", known.version.clone() ?? return fail .BadReply("no version to make the change conditional")) } else { ("If-None-Match", "*") }
+    if config.endpoint is .Some(_) {
+        let sizes = part_sizes(config, upload) catch { why => if why is .Refused("NoSuchUpload") { return ours(config, upload, names)? } else { fail why } }
+        for i in 0..names.len() { if i >= sizes.len() || sizes[i] != std.num.min(upload.part, upload.size - i * upload.part) { fail .BadReply("the service did not keep part ${i + 1} as it was asked to") } }
+        // It may have been tested only with the other condition, so this one is not trusted alone.
+        if upload.was is .None && (try s3_describe(s3_url(config, upload.file)?, config.redirects)) is .Ok(_) { return ours(config, upload, names)? }
+    }
+    let reply = ask_to_finish(config, upload, names, condition)?
+    if reply.status == 412 || (reply.status == 404 && reason_in(reply) is "NoSuchKey" | "NoSuchUpload") { return ours(config, upload, names)? }
+    s3_refusal(reply)?
+    shunt.https.check_change(reply, 200)?
+    shunt.Source.Described { size: upload.size, version: tag_in(reply) }
+}
+
+/// The file that is there, if it is the one that these parts give. An earlier answer was lost then.
+priv fn ours(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
+    let now = s3_describe(s3_url(config, upload.file)?, config.redirects) catch { why => fail shunt.https.gone_is_changed(why) }
+    let sums = names.map { name => std.enc.hex_decode_vec(std.text.trim_matches(name, "\"")) ?? [] }
+    if now.size == upload.size && now.version == .Some(s3_version(sums)) { now } else { fail .Changed }
+}
+
+/// S3 makes the version of a file in parts from the MD5 sums of the parts.
+priv fn s3_version(sums: Vec<Vec<u8>>) -> str {
+    let all: Vec<u8> = []
+    for sum in sums { all.append_cloned(sum) }
+    "\"${std.enc.hex_str(std.crypto.md5(all))}-${sums.len()}\""
+}
+
+priv fn s3_drop(config: Config, upload: shunt.Writer.Upload) needs { http.Client } fails { shunt.Source.Error } {
+    let reply = shunt.https.send_change(http.ClientRequest.delete(upload_url(config, upload, "")?))?
+    if reply.status == 404 { return }
+    s3_refusal(reply)?
+    shunt.https.check_change(reply, 204)?
+}

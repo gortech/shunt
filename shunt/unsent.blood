@@ -25,11 +25,10 @@ pub shareable service SetFiles {
     fn close_set(set: u64) -> Departures;
     fn send_change(change: Departure, leaving: Set<str>) -> Option<Cause>;
     /// For a large file, first [[start_large]], then [[send_large_part]] for each part, then [[end_large]]. Without
-    /// an answer from the first one, the file has arrived. If the last one says false, the same again without
-    /// copying.
-    fn start_large(change: Departure, leaving: Set<str>, may_copy: bool) -> Option<Sending> fails { Cause };
+    /// an answer from the first one, the file has arrived.
+    fn start_large(change: Departure, leaving: Set<str>) -> Option<Sending> fails { Cause };
     fn send_large_part(sending: Sending, i: u64) -> Result<str, Cause.Why>;
-    fn end_large(sending: Sending, sent: Vec<Result<str, Cause.Why>>) -> bool fails { Cause };
+    fn end_large(sending: Sending, sent: Vec<Result<str, Cause.Why>>) fails { Cause };
     /// First [[pack]], then [[store_file]] for each large one, then [[deliver]].
     fn pack(list: Vec<Departure>) -> Shipment;
     fn store_file(shipment: Shipment, i: u64) -> Result<Writer.Content, Cause.Why>;
@@ -100,19 +99,15 @@ pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.
 
 /// Sends one large file, with some of its parts at a time, so that it can be larger than the memory.
 priv fn send_large(change: Departure, leaving: Set<str>) needs { SetFiles, std.tasks.Tasks } fails { Cause } {
-    let may_copy = true
-    loop {
-        let .Some(sending) = SetFiles.start_large(change, leaving, may_copy)? else { return }
-        let count = sending.upload.count()
-        let sent: Vec<Result<str, Cause.Why>> = []
-        // In groups, so that not all others are sent after one has failed.
-        while sent.len() < count && !(sent.any { answer => answer.is_err() }) {
-            let from = sent.len()
-            sent.append_move(std.tasks.for_n_bounded(std.num.min(count - from, 8 * PARTS_AT_ONCE), PARTS_AT_ONCE) { n => SetFiles.send_large_part(sending, from + n) })
-        }
-        if SetFiles.end_large(sending, sent)? { return }
-        may_copy = false
+    let .Some(sending) = SetFiles.start_large(change, leaving)? else { return }
+    let count = sending.upload.count()
+    let sent: Vec<Result<str, Cause.Why>> = []
+    // In groups, so that not all others are sent after one has failed.
+    while sent.len() < count && !(sent.any { answer => answer.is_err() }) {
+        let from = sent.len()
+        sent.append_move(std.tasks.for_n_bounded(std.num.min(count - from, 8 * PARTS_AT_ONCE), PARTS_AT_ONCE) { n => SetFiles.send_large_part(sending, from + n) })
     }
+    SetFiles.end_large(sending, sent)?
 }
 
 priv fn first_failed(all: Departures, unit: Unit, failed: Map<u64, Cause>) -> Option<u64> {

@@ -251,17 +251,16 @@ priv fn outgoing(change: Departure) -> Outgoing {
 }
 
 /// Does the first step for a large file, and says whether there are parts to send.
-priv fn start_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>, may_copy: bool) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause } {
+priv fn start_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let turn = object_key(change.node.file)
     take_turn(state, turn)
     defer end_turn(state, turn)
-    let out = outgoing(change)
-    send_or_start(folders, log, state, "publish", mut out, leaving, may_copy) catch { _ => fail passed_on(all, log) }
+    send_or_start(folders, log, state, "publish", outgoing(change), leaving) catch { _ => fail passed_on(all, log) }
 }
 
-priv fn end_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, sending: Sending, sent: Vec<Result<str, Cause.Why>>) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause } {
+priv fn end_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, sending: Sending, sent: Vec<Result<str, Cause.Why>>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let turn = object_key(sending.upload.file)

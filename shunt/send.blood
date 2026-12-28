@@ -22,23 +22,18 @@ priv fn send(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
     let turn = object_key(out.file)
     take_turn(state, turn)
     defer end_turn(state, turn)
-    let may_copy = true
-    loop {
-        let .Some(sending) = send_or_start(folders, log, state, op, mut out, leaving, may_copy)? else { return }
-        let sent: Vec<Result<str, Cause.Why>> = []
-        for i in 0..sending.upload.count() {
-            sent.push(try bring_part(folders, state, sending, i))
-            if sent[i].is_err() { break }
-        }
-        if end_upload(folders, log, state, sending, sent)? { return }
-        out.load = std.mem.replace(mut sending.load, .Gone)
-        may_copy = false
+    let .Some(sending) = send_or_start(folders, log, state, op, move out, leaving)? else { return }
+    let sent: Vec<Result<str, Cause.Why>> = []
+    for i in 0..sending.upload.count() {
+        sent.push(try bring_part(folders, state, sending, i))
+        if sent[i].is_err() { break }
     }
+    end_upload(folders, log, state, sending, sent)?
 }
 
 /// Sends a file in one request, or starts the upload of one that goes in parts. The parts are up to the caller,
 /// who then calls [[end_upload]].
-priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut out: Outgoing, leaving: Set<str>, may_copy: bool) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move out: Outgoing, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     let folder: view Folder = folders.list[out.folder]
     let path = out.path.clone()
     let file = out.file.clone()
@@ -58,15 +53,14 @@ priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
     let rules: Option<Writer.PartRules> = .None
     if goes_in_parts(folders.checks[out.folder], size, base is .Some(_)) {
         // Parts can only be copied inside one source.
-        if !may_copy || (base is .Some(old) && old.file.file.source != file.source) { base = .None }
+        if base is .Some(old) && old.file.file.source != file.source { base = .None }
         let limits = limits_of(folder, state, base.clone().map { move old => (old.file.file, old.file.known) }) catch { failure => fail not_sent(log, op, path, folder, failure) }
         rules = limits.parts
         if rules is .None && size > limits.at_once { fail refuse_as(log, op, path, folder.source, .TooLarge { size, most: limits.at_once }) }
         if !(rules is .Some(can) && can.copies == .Some(true)) { base = .None }
     }
-    let is_copy = base is .Some(old) && is_whole_copy(state, out.load, old)
     let upload = Writer.Upload { file: file.clone(), key: "", size, part: size, was: was.clone() }
-    if rules is .Some(can) { upload.part = part_size(if is_copy { COPIED_PART } else { folders.checks[out.folder].large ?? size }, can.most, size) }
+    if rules is .Some(can) { upload.part = part_size(folders.checks[out.folder].large ?? size, can.most, size) }
     let bytes: Option<Vec<u8>> = .None
     if rules is .None && !deletes {
         bytes = .Some(match std.mem.replace(mut out.load, .Gone) {
@@ -82,7 +76,7 @@ priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
                 if is_same {
                     let sent = match move bytes {
                         .Some(all) => Sent.Bytes(all),
-                        .None => Sent.Sum { size, sha256: sum_of(folders, state, folder, op, path, out.load, upload) },
+                        .None => Sent.Sum { size, sha256: sum_of(folders, state, folder, op, path, out.load, size) },
                     }
                     after_change(folder, log, state, op, path, file, was, sent)?
                     return .None
@@ -98,9 +92,10 @@ priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
         let now_there = there_now(folder, file) catch { failure => fail not_sent(log, op, path, folder, failure) }
         fail if now_there is .Some(_) { not_sent(log, op, path, folder, .Changed) } else { source_failed(log, op, path, folder, .Missing) }
     }
-    if rules is .Some(_) {
+    if rules is .Some(can) {
+        if base is .Some(old) && is_whole_copy(state, out.load, old) { upload.part = part_size(COPIED_PART, can.most, size) }
         upload.key = ask_again(folder) { => try Writer.start_parts(file, like) } catch { failure => fail not_sent(log, op, path, folder, failure) }
-        return .Some(Sending { op: op.clone(), path, folder: out.folder, load: std.mem.replace(mut out.load, .Gone), upload, base, is_copy })
+        return .Some(Sending { op: op.clone(), path, folder: out.folder, load: std.mem.replace(mut out.load, .Gone), upload, base })
     }
     let change = Writer.Change { file: file.clone(), bytes, was, like }
     let now = transmit(folder, log, op, path, folders.checks[out.folder].deleting, change)?

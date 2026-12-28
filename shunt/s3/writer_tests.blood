@@ -158,10 +158,10 @@ test "a service is asked to change a file that is not there, and to delete one o
     provide { std.sys.Clock.Fixed } {
         let (put_url, delete_url) = ("PUT https://s3.test/b/dir/.shunt-check-0", "DELETE https://s3.test/b/dir/.shunt-check-0")
         for gone in [refusal(404, "NoSuchKey"), refusal(412, "PreconditionFailed")] {
-            assert checked(at_service(), .Delete, [gone.clone(), gone.clone()])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: true }), [put_url.clone(), delete_url.clone()])
-            assert checked(at_service(), .Delete, [gone.clone(), reply(204, [], "")])?.0 == .Ok(shunt.Writer.Checks { replacing: true, deleting: false })
+            assert checked(at_service(), .Delete, [gone.clone(), gone.clone()])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: true, large: .Some(SMALLEST_PART) }), [put_url.clone(), delete_url.clone()])
+            assert checked(at_service(), .Delete, [gone.clone(), reply(204, [], "")])?.0 == .Ok(shunt.Writer.Checks { replacing: true, deleting: false, large: .Some(SMALLEST_PART) })
             for level in [shunt.Folder.Level.Add, .Replace] {
-                assert checked(at_service(), level, [gone.clone()])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: false }), [put_url.clone()])
+                assert checked(at_service(), level, [gone.clone()])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: false, large: .Some(SMALLEST_PART) }), [put_url.clone()])
             }
         }
         let (got, sent) = checked(at_service(), .Delete, [written("\"e\"")])?
@@ -188,7 +188,7 @@ test "a service that gives no clear answer about its checks is an error" {
 test "Amazon is not asked about its checks" {
     provide { std.sys.Clock.Fixed } {
         let amazon = Config { endpoint: .None, ..at_service() }
-        assert checked(amazon, .Delete, [])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: true }), [])
+        assert checked(amazon, .Delete, [])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: true, large: .Some(SMALLEST_PART) }), [])
     }
 }
 
@@ -228,7 +228,14 @@ test "what is for another source is passed on" {
         let elsewhere = shunt.Source.Place { source: "other", address: "s3://b", name: "f" }
         assert (try shunt.Writer.checks(elsewhere.clone(), .Add)) == .Err(.NoSource)
         assert (try shunt.Writer.change(shunt.Writer.Change { file: elsewhere.clone(), ..put("f", .None) })) is .Err(.NoSource)
-        assert (try shunt.Writer.same(elsewhere, known("\"v1\""), std.bytes.of_str("hello"))) == .Err(.NoSource)
+        assert (try shunt.Writer.same(elsewhere.clone(), known("\"v1\""), std.bytes.of_str("hello"))) == .Err(.NoSource)
+        let upload = shunt.Writer.Upload { file: elsewhere.clone(), key: "u", size: 1, part: 1, was: .None }
+        assert (try shunt.Writer.limits(elsewhere.clone(), .None)) == .Err(.NoSource)
+        assert (try shunt.Writer.start_parts(elsewhere, .None)) == .Err(.NoSource)
+        assert (try shunt.Writer.send_part(upload, 0, .Bytes([1]))) == .Err(.NoSource)
+        assert (try shunt.Writer.finish_parts(upload, ["a"])) is .Err(.NoSource)
+        assert (try shunt.Writer.drop_parts(upload)) == .Err(.NoSource)
+        assert (try shunt.Writer.version_of_parts("other", [])) == .Err(.NoSource)
         assert http.ClientStubCtrl.request_count() == 0
     }
 }

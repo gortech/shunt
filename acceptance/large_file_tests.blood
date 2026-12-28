@@ -1,0 +1,149 @@
+namespace acceptance
+
+// Large files at a simulated S3, with the part size that Amazon has.
+
+const PART: u64 = 5_242_880
+
+priv fn elsewhere() -> shunt.s3.Config { shunt.s3.Config { endpoint: .Some("https://s3.test"), ..amazon() } }
+
+priv fn large_folder() -> shunt.Folder {
+    shunt.Folder { path: "/data", source: "s3", address: "s3://b/in", fetch: .Pieces, writes: .Delete, retries: shunt.Folder.Retries { tries: 2, first_wait_ms: 1 } }
+}
+
+/// Repeats after a prime number of bytes, so that no two parts are the same.
+priv fn pattern(len: u64) -> Vec<u8> {
+    let piece = numbers(65_521)
+    let out: Vec<u8> = []
+    while out.len() < len { out.append_cloned(piece) }
+    out.truncate(len)
+    out
+}
+
+/// Runs in a set of changes, and returns what did not arrive.
+priv fn in_set(bucket: Shared<Mutex<Bucket>>, config: shunt.s3.Config, folder: shunt.Folder, new: bool) -> str needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs } {
+    provide { NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Buckets(bucket), shunt.Folders([folder.clone()]), shunt.s3.Source("s3", config), shunt.Remote } {
+        let changes = shunt.start()
+        let result = provide { shunt.Unsent(changes.inside()) } { try { if new { std.sys.Fs.write("/data/new file", pattern(8 * PART + 9))? } else { change_middle()? } } }
+        if result is .Err(e) {
+            shunt.discard(move changes)
+            return "$e: ${shunt.Control.last_causes(1)}"
+        }
+        std.text.join(shunt.publish(move changes).map { cause => "${cause.why}" }, "; ")
+    } catch { shunt.Folder.Error { why, .. } => "not started: $why" }
+}
+
+priv fn change_middle() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("/data/f", .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, PART + 7, std.bytes.of_str("!"))?
+}
+
+priv fn with_file() -> Shared<Mutex<Bucket>> { new_bucket([("in/f", pattern(3 * PART + 9))]) }
+
+priv fn changed_file() -> Vec<u8> {
+    let all = pattern(3 * PART + 9)
+    all[PART + 7] = 33
+    all
+}
+
+priv fn asked_for(bucket: Shared<Mutex<Bucket>>) -> Vec<str> { Shared.with_mutex(bucket) { mut b => b.requests.clone() } }
+
+/// Nothing is left of any test or upload.
+priv fn is_clean(bucket: Shared<Mutex<Bucket>>) -> bool { Shared.with_mutex(bucket) { mut b => b.uploads.is_empty() && !b.files.keys().any { name => name.contains("shunt-check") } } }
+
+@timeout(ms: 120_000)
+test "Amazon gets the changed part, and other services are tried out first" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs } {
+        for (config, tests) in [(amazon(), false), (elsewhere(), true)] {
+            let bucket = with_file()
+            defer Shared.release_mutex<Bucket>(move bucket)
+            assert in_set(bucket, config, large_folder(), false) == ""
+            assert stored(bucket, "in/f") == .Some(changed_file()) && is_clean(bucket)
+            let asked = asked_for(bucket)
+            assert asked.any { request => request.contains("shunt-check") } == tests
+            assert asked.filter { request => request.starts_with("PUT in/f?partNumber") }.len() == 4
+            assert in_set(bucket, config, large_folder(), true) == ""
+            assert stored(bucket, "in/new file") == .Some(pattern(8 * PART + 9)) && is_clean(bucket)
+            // The second time, the version tells that it is the same.
+            let before = asked_for(bucket).len()
+            assert in_set(bucket, config, large_folder(), true) == ""
+            assert !asked_for(bucket)[before..].any { request => request.starts_with("POST in/new") }
+        }
+    }
+}
+
+@timeout(ms: 120_000)
+test "a service that cannot do all of it gets the same file in another way" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs } {
+        for (odd, in_parts, sent) in [(Odd.NoParts, false, 0u64), (.FinishesAnyway, false, 0), (.NoCopies, true, 4), (.CopiesAnyVersion, true, 4), (.ReplacesNewFiles, true, 1)] {
+            let bucket = with_file()
+            defer Shared.release_mutex<Bucket>(move bucket)
+            Shared.with_mutex(bucket) { mut b => b.odd = odd }
+            assert in_set(bucket, elsewhere(), large_folder(), false) == ""
+            assert stored(bucket, "in/f") == .Some(changed_file()) && is_clean(bucket)
+            assert asked_for(bucket).contains("PUT in/f") == !in_parts
+        }
+        // Its parts have the wrong size, so the file is not put together.
+        let bucket = with_file()
+        defer Shared.release_mutex<Bucket>(move bucket)
+        Shared.with_mutex(bucket) { mut b => b.odd = .CopiesWholeFiles }
+        assert in_set(bucket, elsewhere(), large_folder(), false).contains("did not keep part 1")
+        assert stored(bucket, "in/f") == .Some(pattern(3 * PART + 9)) && is_clean(bucket)
+    }
+}
+
+/// Another program adds the file as soon as the last part is there.
+priv layer AddedMeanwhile(bucket: Shared<Mutex<Bucket>>): http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if req.url.contains("/new%20file?uploadId=") && http.method_name(req.method) == "GET" { Shared.with_mutex(bucket) { mut b => save(mut b, "in/new file", std.bytes.of_str(THEIRS)) } }
+        http.Client.open(req)?
+    }
+    ..
+}
+
+@timeout(ms: 60_000)
+test "a new file does not replace one that was added while its parts were sent" {
+    let bucket = new_bucket([])
+    defer Shared.release_mutex<Bucket>(move bucket)
+    Shared.with_mutex(bucket) { mut b => b.odd = .ReplacesNewFiles }
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } { provide { Buckets(bucket) } {
+        provide { AddedMeanwhile(bucket), shunt.Folders([large_folder()]), shunt.s3.Source("s3", elsewhere()), shunt.Remote } {
+            assert (try std.sys.Fs.write("/data/new file", pattern(8 * PART + 9))).is_err()
+            assert shunt.Control.why("/data/new file") is .Some(shunt.Cause { why: .Source(.Changed), .. })
+            assert stored(bucket, "in/new file") == .Some(std.bytes.of_str(THEIRS)) && is_clean(bucket)
+        }
+    } }
+}
+
+@timeout(ms: 280_000)
+test "wherever the connection breaks, the bucket has the old file or the new one" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs } {
+        for (new, name, before, after) in [(false, "in/f", Option<Vec<u8>>.Some(pattern(3 * PART + 9)), changed_file()), (true, "in/new file", .None, pattern(8 * PART + 9))] {
+            let whole = with_file()
+            defer Shared.release_mutex<Bucket>(move whole)
+            assert in_set(whole, amazon(), large_folder(), new) == ""
+            for n in 0..asked_for(whole).len() {
+                // One of the last parts is like the others.
+                if asked_for(whole)[n].contains("partNumber=") && !asked_for(whole)[n].contains("partNumber=2&") { continue }
+                for is_done in [false, true] {
+                    for for_good in [false, true] {
+                        let bucket = with_file()
+                        defer Shared.release_mutex<Bucket>(move bucket)
+                        Shared.with_mutex(bucket) { mut b => b.breaks = .Some((n, is_done, for_good)) }
+                        let failed = in_set(bucket, amazon(), large_folder(), new)
+                        let there = stored(bucket, name)
+                        assert failed.is_empty() == !for_good
+                        if failed.is_empty() { assert there == .Some(after.clone()) } else { assert there == before || there == .Some(after.clone()) }
+                        // The answer to the start can be lost, and with it the name of the upload.
+                        if !for_good { assert Shared.with_mutex(bucket) { mut b => b.uploads.len() } <= 1 }
+                        Shared.with_mutex(bucket) { mut b => b.breaks = .None }
+                        if for_good {
+                            assert in_set(bucket, amazon(), large_folder(), new) == ""
+                            assert stored(bucket, name) == .Some(after.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

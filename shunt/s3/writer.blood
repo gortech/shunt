@@ -5,14 +5,14 @@ const NEVER: str = "\"shunt-check\""
 
 /// Amazon's manual promises both checks. Other services are asked to change a file that is not there.
 priv fn s3_checks(config: Config, folder: shunt.Source.Place, level: shunt.Folder.Level) -> shunt.Writer.Checks needs { http.Client, std.sys.Clock } fails { shunt.Source.Error } {
-    if config.endpoint is .None { return shunt.Writer.Checks { replacing: true, deleting: true } }
+    if config.endpoint is .None { return shunt.Writer.Checks { replacing: true, deleting: true, large: .Some(SMALLEST_PART) } }
     let name = ".shunt-check-${std.sys.Clock.wall().ns}"
     let url = s3_url(config, shunt.Source.Place { name: name.clone(), ..folder.clone() })?
     if !refuses(http.ClientRequest.put(url.clone()).with_bytes_body([]))? {
         fail .BadReply("the service replaced a file without checking the condition, and the test left the empty file `$name` in the folder")
     }
     let deleting = level is .Delete && refuses(http.ClientRequest.delete(url))?
-    shunt.Writer.Checks { replacing: true, deleting }
+    shunt.Writer.Checks { replacing: true, deleting, large: .Some(SMALLEST_PART) }
 }
 
 priv fn refuses(move request: http.ClientRequest) -> bool needs { http.Client } fails { shunt.Source.Error } {
@@ -34,8 +34,6 @@ priv fn s3_change(config: Config, change: shunt.Writer.Change) -> Option<shunt.S
         ("If-None-Match", "*")
     }
     let request = if change.bytes is .Some(bytes) {
-        // shortcut: one PUT takes at most 5 GB, and Amazon refuses more. Add multipart uploads when
-        // programs write files of that size.
         let upload = http.ClientRequest.put(url).with_bytes_body(bytes.clone())
         let digest = std.crypto.sha256(bytes)
         shunt.https.set_header(mut upload, "x-amz-content-sha256", std.enc.hex_32(digest))?

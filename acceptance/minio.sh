@@ -42,7 +42,7 @@ mc admin policy create it writes /dev/stdin <<'POLICY'
 {
     "Version": "2012-10-17",
     "Statement": [
-        { "Effect": "Allow", "Action": ["s3:GetObject", "s3:ListBucket", "s3:PutObject", "s3:DeleteObject"], "Resource": ["arn:aws:s3:::written", "arn:aws:s3:::written/*"] }
+        { "Effect": "Allow", "Action": ["s3:GetObject", "s3:ListBucket", "s3:PutObject", "s3:DeleteObject", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload"], "Resource": ["arn:aws:s3:::written", "arn:aws:s3:::written/*"] }
     ]
 }
 POLICY
