@@ -47,6 +47,17 @@ mc admin policy create it writes /dev/stdin <<'POLICY'
 }
 POLICY
 mc admin policy attach it writes --user writer
+# This one may not look at the parts of an upload.
+mc admin user add it plain plain-secret
+mc admin policy create it writes-whole /dev/stdin <<'POLICY'
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        { "Effect": "Allow", "Action": ["s3:GetObject", "s3:ListBucket", "s3:PutObject", "s3:DeleteObject"], "Resource": ["arn:aws:s3:::written", "arn:aws:s3:::written/*"] }
+    ]
+}
+POLICY
+mc admin policy attach it writes-whole --user plain
 mc mb it/dropbox
 printf 'there already' | mc pipe it/dropbox/old.txt
 mc admin user add it blind blind-secret
