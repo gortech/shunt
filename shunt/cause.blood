@@ -118,10 +118,16 @@ priv fn source_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folde
 /// A folder walk skips what is "not found" or "permission denied". Every other failure must stop it,
 /// and a forbidden listing never says that the folder is missing.
 priv fn failure_as_told(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Source.Error) -> std.sys.IoError {
-    let code = match failure {
-        .Missing => std.os.ENOENT,
-        .Forbidden => std.os.EACCES,
+    let why = Cause.Why.Source(failure)
+    let code = code_of(why)
+    refuse(log, op, path, folder.source, why, code)
+}
+
+priv fn code_of(why: Cause.Why) -> i32 {
+    match why {
+        .Source(.Missing) => std.os.ENOENT,
+        .Source(.Forbidden) | .LevelTooLow => std.os.EACCES,
+        .Exists => std.os.EEXIST,
         _ => std.os.EIO,
     }
-    refuse(log, op, path, folder.source, .Source(failure), code)
 }

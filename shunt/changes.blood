@@ -280,7 +280,7 @@ priv fn rename_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     if place_text(folders, i) is .Some(place) && place_text(folders, j) == .Some(place.clone()) {
         return send_together(folders, log, state, op, [
             Parcel { folder: j, path: to.clone(), file: new, load: .Bytes(bytes), origin: .Some(old.clone()) },
-            Parcel { folder: i, path: from.clone(), file: old.clone(), load: .Nothing, was },
+            Parcel { folder: i, path: from.clone(), file: old.clone(), load: .Gone, was },
         ])?
     }
     send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, bytes: .Some(bytes), like: origin })?

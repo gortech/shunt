@@ -151,6 +151,9 @@ priv fn is_whole(text: str) -> bool {
     (text.len() == 40 || text.len() == 64) && std.enc.is_lower_hex(text)
 }
 
+/// The repository as web addresses name it.
+priv fn repo_path(place: Place) -> str { if place.kind == "models" { place.repo.clone() } else { "${place.kind}/${place.repo}" } }
+
 priv fn api_url(place: Place, question: str) -> str fails { shunt.Source.Error } {
     let url = shunt.https.file_url(SITE, "api/${place.kind}/${place.repo}/$question")?
     url.push("/")
@@ -207,8 +210,7 @@ priv fn ask_about_names(token: str, place: Place, names: Vec<str>, dates: bool, 
     let request = http.ClientRequest.post(api_url(place, "paths-info")?).with_json(Question { paths: names.clone(), expand: dates })
     let reply = shunt.https.send(move request, redirects)?
     hf_refusal(reply, token, [], .Missing)?
-    shunt.https.check(reply, 200)?
-    let items = std.json.decode<Vec<Item>>(std.text.from_utf8_lossy(reply.body)) catch { _ => fail .BadReply("the reply does not describe a file") }
+    let items = decoded_reply<Vec<Item>>(reply, "the reply does not describe a file")?
     let open: Set<str> = Set.new()
     for name in names { let _ = open.insert(name.clone()) }
     for item in items { if !open.remove(item.path) { fail .BadReply("the reply is about another file") } }
@@ -243,8 +245,7 @@ priv fn parts_of(version: str) -> (str, str) fails { shunt.Source.Error } {
 
 priv fn hf_fetch(token: str, place: Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client } fails { shunt.Source.Error } {
     let (commit, hash) = parts_of(known.version ?? "")?
-    let kind = if place.kind == "models" { "" } else { "${place.kind}/" }
-    let url = shunt.https.file_url(SITE, "$kind${place.repo}/resolve/$commit/${place.path}")?
+    let url = shunt.https.file_url(SITE, "${repo_path(place)}/resolve/$commit/${place.path}")?
     // The version is in the address. It is no ETag, so `known` goes on without one.
     let unversioned = shunt.Source.Described { size: known.size, version: .None }
     let reply = shunt.https.ask_for_file(url, unversioned, range, true)?

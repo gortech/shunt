@@ -24,8 +24,8 @@ pub const MINE: str = "from this program"
 /// The rules for changes that this source breaks, one per line. No line means that all is well.
 ///
 /// `reset` gives the server the file `f` with the text [[OLD]] and nothing else, `put` brings it into trouble,
-/// and `now` tells what a file has there. With `asks_first`, the source compares everything before it sends a
-/// change on top of that, so more is known when the connection fails, and less when the service does.
+/// and `now` tells what a file has there. A source with `asks_first` reads what is there before it
+/// sends a change, so a lost connection then tells more, and a failure of the service itself tells less.
 pub fn broken_writing_rules(source: str, address: str, asks_first: bool, reset: () -> (), put: (Trouble) -> (), now: (str) -> Option<str>) -> str needs { std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
     let lines: Vec<str> = []
     for which in [shunt.Folder.Data.Newest, .Kept, .Recording("/data.lock")] {

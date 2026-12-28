@@ -222,7 +222,7 @@ priv fn pack_departures(folders: CheckedFolders, state: Shared<Mutex<State>>, li
     packed(folders, state, "publish", list.map { change =>
         let node: view Node = change.node
         let origin = if change.like is .Some((from, _)) { Option<Source.Place>.Some(from.clone()) } else { Option<Source.Place>.None }
-        Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: if node.draft is .Some(id) { .Draft(id) } else { .Nothing }, origin, was: .Some(node.was.clone()) }
+        Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: if node.draft is .Some(id) { .Draft(id) } else { .Gone }, origin, was: .Some(node.was.clone()) }
     })
 }
 

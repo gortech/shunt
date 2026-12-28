@@ -223,8 +223,7 @@ test "an answer to a commit says whether it can have been made" {
             (reply(200, [], "{\"commitOid\":\"x\"}"), .MayHaveArrived(.Unreachable("the answer to the commit cannot be read")), true),
         ]
         for (next, why, sent) in cases {
-            serve_branch([], [])
-            http.ClientStubCtrl.clear_routes()
+            clean()
             on("${API}commit/main", next.clone())
             on("${API}revision/main?expand%5B%5D=sha", reply(200, [], "{\"sha\":\"$OLD\"}"))
             on("${API}paths-info/$OLD", reply(200, [], "[]"))
@@ -236,8 +235,7 @@ test "an answer to a commit says whether it can have been made" {
             assert got == .Err(shunt.Writer.Failure { why: why.clone(), base: if sent { .Some(OLD) } else { .None } })
         }
         // The commit was made, and what is there now cannot be asked.
-        serve_branch([], [])
-        http.ClientStubCtrl.clear_routes()
+        clean()
         on("${API}commit/main", reply(200, [], "{\"commitOid\":\"$NEW\"}"))
         on("${API}revision/main?expand%5B%5D=sha", reply(200, [], "{\"sha\":\"$OLD\"}"))
         on("${API}paths-info/$OLD", reply(200, [], "[]"))
@@ -347,7 +345,7 @@ test "a large file is stored before the commit, and the storage gets no token" {
             on(STORAGE, reply(upload, [("Location", STORAGE)], "SignatureDoesNotMatch"))
             on("${HUB}o/n/verify", reply(verify, [], ""))
             let got = "${try shunt.Writer.store(file, std.bytes.of_str("hello"))}"
-            assert got.contains(want) || got == want
+            assert got.contains(want)
             assert !got.contains("t0ken") && !got.contains("s1gned") && !got.contains("Ok")
         }
     }

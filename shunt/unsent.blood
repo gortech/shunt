@@ -24,9 +24,9 @@ pub shareable service SetFiles {
     fn discard_set(set: u64);
     fn close_set(set: u64) -> Departures;
     fn send_change(change: Departure, leaving: Set<str>) -> Option<Cause>;
-    /// These three send the files of a place that changes in one step.
+    /// First [[pack]], then [[store_file]] for each large one, then [[deliver]].
     fn pack(list: Vec<Departure>) -> Shipment;
-    fn store_file(shipment: Shipment, i: u64) -> Result<str, Cause.Why>;
+    fn store_file(shipment: Shipment, i: u64) -> Result<Writer.Content, Cause.Why>;
     fn deliver(shipment: Shipment) -> Vec<Option<Cause>>;
     fn hold(change: Departure, why: str) -> Cause;
     fn end_changes(all: Departures);
@@ -69,17 +69,17 @@ pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.
     let failed: Map<u64, Cause> = Map.new()
     for step in all.steps {
         let ready: Vec<u64> = []
-        let places: Vec<Unit> = []
+        let together: Vec<Unit> = []
         for at in step {
             let unit: view Unit = all.units[at]
             let missing = if unit.deletes { failed.keys().get_cloned(0) } else { first_failed(all, unit, failed) }
             if missing is .Some(other) {
                 for i in unit.files { failed.insert(i, SetFiles.hold(all.list[i], "${all.list[other].node.path} did not arrive")) }
-            } else if unit.together { places.push(unit.to_owned()) } else { ready.push(unit.files[0]) }
+            } else if unit.together { together.push(unit.to_owned()) } else { ready.push(unit.files[0]) }
         }
         let answers = std.tasks.for_n_bounded(ready.len(), 32) { n => SetFiles.send_change(all.list[ready[n]], all.leaving) }
         for n in 0..ready.len() { if answers[n] is .Some(cause) { failed.insert(ready[n], cause.clone()) } }
-        for unit in places {
+        for unit in together {
             let said = send_unit(unit.files.map { i => all.list[i].clone() })
             for n in 0..said.len() { if said[n] is .Some(cause) { failed.insert(unit.files[n], cause.clone()) } }
         }
@@ -102,8 +102,8 @@ priv fn send_unit(list: Vec<Departure>) -> Vec<Option<Cause>> needs { SetFiles, 
     let shipment = SetFiles.pack(list)
     for group in groups_of(shipment.large) {
         if !shipment.failed.is_empty() { break }
-        let keys = std.tasks.for_n_bounded(group.len(), GROUP_FILES) { n => SetFiles.store_file(shipment, group[n]) }
-        for n in 0..group.len() { put_key(mut shipment, group[n], keys[n]) }
+        let stored = std.tasks.for_n_bounded(group.len(), GROUP_FILES) { n => SetFiles.store_file(shipment, group[n]) }
+        for n in 0..group.len() { put_stored(mut shipment, group[n], stored[n]) }
     }
     SetFiles.deliver(shipment)
 }

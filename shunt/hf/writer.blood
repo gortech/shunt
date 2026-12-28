@@ -203,8 +203,7 @@ priv fn modes_of(token: str, place: Place, samples: Vec<Sample>) -> Vec<Mode> ne
 /// Uploads a large file with Git LFS. Its key is its SHA-256.
 priv fn hf_store(token: str, place: Place, bytes: Vec<u8>) -> str needs { http.Client } fails { shunt.Source.Error } {
     let object = Object { oid: std.enc.hex_32(std.crypto.sha256(bytes)), size: bytes.len() }
-    let kind = if place.kind == "models" { "" } else { "${place.kind}/" }
-    let question = http.ClientRequest.post(shunt.https.file_url(SITE, "$kind${place.repo}.git/info/lfs/objects/batch")?)
+    let question = http.ClientRequest.post(shunt.https.file_url(SITE, "${repo_path(place)}.git/info/lfs/objects/batch")?)
         .with_json(Batch { branch: Ref { name: place.branch.clone() }, objects: [object.clone()] })
     shunt.https.set_header(mut question, "Accept", LFS_TYPE)?
     shunt.https.set_header(mut question, "Content-Type", LFS_TYPE)?
@@ -240,7 +239,7 @@ priv fn action_request(method: http.Method, action: Action) -> http.ClientReques
 priv fn hf_change(token: str, locks: Vec<std.sync.Mutex<bool>>, parts: Vec<shunt.Writer.Part>, base: Option<str>) -> Vec<Option<shunt.Source.Described>> needs { http.Client } fails { shunt.Writer.Failure } {
     let places: Vec<Place> = []
     for i in 0..parts.len() { places.push(hf_place(parts[i].file) catch { why => fail for_file(i, why) }) }
-    locks[std.hash.crc32c(std.bytes.of_str(branch_key(places[0]))).to_u64() % LOCKS].with { mut _changing => change_branch(token, places, parts, base)? }
+    locks[lock_of(branch_key(places[0]))].with { mut _changing => change_branch(token, places, parts, base)? }
 }
 
 priv fn change_branch(token: str, places: Vec<Place>, parts: Vec<shunt.Writer.Part>, base: Option<str>) -> Vec<Option<shunt.Source.Described>> needs { http.Client } fails { shunt.Writer.Failure } {
@@ -282,7 +281,7 @@ priv fn change_branch(token: str, places: Vec<Place>, parts: Vec<shunt.Writer.Pa
         let item = after.lookup(places[i].path)
         // Hugging Face adds the names of large files to this one.
         let is_there = is_done(parts[i], item) || places[i].path == ".gitattributes"
-        if parts[i].content is .Gone || !is_there { out.push(.None) } else if item is .Some(file) {
+        if !(parts[i].content is .Gone) && is_there && item is .Some(file) {
             out.push(.Some(described(file, branch.branch) catch { why => fail shunt.Writer.Failure { why: .MayHaveArrived(why), base: maybe } }))
         } else { out.push(.None) }
     }
@@ -384,7 +383,7 @@ priv fn commit(token: str, places: Vec<Place>, parts: Vec<shunt.Writer.Part>, to
         why => fail if reply.status >= 500 || reply.status == 408 { unsure(parent, why) } else { for_all(why) }
     }
     if reply.status != 200 { shunt.https.check(reply, 200) catch { why => fail for_all(why) } }
-    let made = decoded_reply<Made>(reply, "") catch { _ => fail unsure(parent, .Unreachable("the answer to the commit cannot be read")) }
+    let made = decoded_reply<Made>(reply, "") catch { _ => Made { commit: "" } }
     if !is_whole(made.commit) { fail unsure(parent, .Unreachable("the answer to the commit cannot be read")) }
     made.commit
 }

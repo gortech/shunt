@@ -152,15 +152,11 @@ test "after a lost answer, a step is sent again only while nobody else has chang
 /// the new file.
 priv layer Writer.Meanwhile(server: Shared<Mutex<Server>>, what: str): Writer needs { Writer } {
     fn change_together(source: str, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } {
-        let calls = Shared.with_mutex(server) { mut s =>
-            s.asked += 1000
-            s.asked / 1000
-        }
-        if what == "lost" && calls == 1 {
+        if what == "lost" && base is .None {
             writing(server) { mut w => w.answers_to_lose = 0 }
             fail Writer.Failure { why: .MayHaveArrived(.Unreachable("no answer")), base: .Some(Shared.with_mutex(server) { mut s => "${s.writer.moves}" }) }
         }
-        if what == "busy, then deleted" && calls == 2 {
+        if what == "busy, then deleted" && base is .Some(_) && at_source(server, "new") is .Some(_) {
             elsewhere(server, "new", .None)
             fail Writer.Failure { why: .Source(.Busy("too many requests")) }
         }

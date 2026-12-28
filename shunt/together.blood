@@ -7,8 +7,7 @@ namespace shunt
 priv enum Load {
     Bytes(Vec<u8>)
     Draft(u64)
-    /// The file is deleted.
-    Nothing
+    Gone
 }
 
 /// One file on its way to a place that changes together.
@@ -46,22 +45,13 @@ priv fn send_together(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
     take_turns(state, turns)
     defer end_turns(state, turns)
     let shipment = packed(folders, state, op, move list)
-    for (i, _) in shipment.large.clone() { put_key(mut shipment, i, try store_large(folders, state, shipment, i)) }
+    for (i, _) in shipment.large.clone() { put_stored(mut shipment, i, try store_large(folders, state, shipment, i)) }
     let answers = delivered(folders, state, mut shipment)
     for i in 0..answers.len() {
         if answers[i] is .Some(why) && !(why is .Held(_)) {
             let parcel: view Parcel = shipment.list[i]
             fail refuse(log, op, parcel.path, parcel.file.source, why.clone(), code_of(why))
         }
-    }
-}
-
-priv fn code_of(why: Cause.Why) -> i32 {
-    match why {
-        .Source(.Missing) => std.os.ENOENT,
-        .Source(.Forbidden) | .LevelTooLow => std.os.EACCES,
-        .Exists => std.os.EEXIST,
-        _ => std.os.EIO,
     }
 }
 
@@ -100,7 +90,7 @@ priv fn fail_all(mut shipment: Shipment, why: Cause.Why) { for i in 0..shipment.
 /// The content that the source gets, with only its first bytes, and what must be there now.
 priv fn checked_parcel(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> (Writer.Content, Option<Source.Described>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
     let folder: view Folder = folders.list[parcel.folder]
-    let deletes = parcel.load is .Nothing
+    let deletes = parcel.load is .Gone
     if folder.writes is .Nothing || (deletes && folder.writes != .Delete) { fail .LevelTooLow }
     let seen = parcel.was.clone() ?? (quietly { log => try basis(folder, log, state, 0, op, parcel.path, parcel.file) }?)
     let .There(known) = seen else {
@@ -130,7 +120,7 @@ priv fn size_of_load(state: Shared<Mutex<State>>, load: Load) -> u64 {
     match load {
         .Bytes(bytes) => bytes.len(),
         .Draft(id) => Shared.with_mutex(state) { mut s => draft_size(s, id) },
-        .Nothing => 0,
+        .Gone => 0,
     }
 }
 
@@ -143,7 +133,7 @@ priv fn first_bytes(state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec
             if got is .None { fail .SetIsOver }
             std.bytes.Bytes.into_vec(move into)
         },
-        .Nothing => [],
+        .Gone => [],
     }
 }
 
@@ -151,7 +141,7 @@ priv fn bytes_of(state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec<u8
     match parcel.load {
         .Bytes(bytes) => bytes.clone(),
         .Draft(id) => quietly { log => try draft_bytes(log, state, op, parcel.path, id) }?,
-        .Nothing => [],
+        .Gone => [],
     }
 }
 
@@ -165,17 +155,17 @@ priv fn quietly<T>(work: (Shared<Mutex<Log>>) -> Result<T, std.sys.IoError>) -> 
     }
 }
 
-/// Brings one large file to the source, and returns its key.
-priv fn store_large(folders: CheckedFolders, state: Shared<Mutex<State>>, shipment: Shipment, i: u64) -> str needs { std.sys.Fs, std.sys.Clock, Writer } fails { Cause.Why } {
+/// Brings one large file to the source, and returns what the change names it by.
+priv fn store_large(folders: CheckedFolders, state: Shared<Mutex<State>>, shipment: Shipment, i: u64) -> Writer.Content needs { std.sys.Fs, std.sys.Clock, Writer } fails { Cause.Why } {
     let parcel: view Parcel = shipment.list[i]
     let bytes = bytes_of(state, shipment.op, parcel)?
-    ask_again(folders.list[parcel.folder]) { => try Writer.store(parcel.file, bytes) } catch { failure => fail unsent(failure) }
+    let key = ask_again(folders.list[parcel.folder]) { => try Writer.store(parcel.file, bytes) } catch { failure => fail unsent(failure) }
+    .Stored { key, size: bytes.len() }
 }
 
-priv fn put_key(mut shipment: Shipment, i: u64, key: Result<str, Cause.Why>) {
-    let size = (shipment.large.find { entry => entry.0 == i } ?? (i, 0)).1
-    match key {
-        .Ok(text) => { shipment.parts[i].content = .Stored { key: text.clone(), size } },
+priv fn put_stored(mut shipment: Shipment, i: u64, stored: Result<Writer.Content, Cause.Why>) {
+    match stored {
+        .Ok(content) => { shipment.parts[i].content = content.clone() },
         .Err(why) => shipment.failed.insert(i, why.clone()),
     }
 }
