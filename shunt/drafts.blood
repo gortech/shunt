@@ -2,9 +2,11 @@ namespace shunt
 
 /// Content that is not at the source yet.
 priv struct Draft {
-    /// The local file with the bytes. Without one, they are in `bytes`.
+    /// The local file with the bytes of `own`, each piece at its place.
     local: Option<str>
-    bytes: Vec<u8> = []
+    /// The pieces of [[PIECE]] bytes that were written, by number. Without a local file, their bytes are here,
+    /// up to the last one that was written. Everything else is zeros.
+    own: Map<u64, Vec<u8>> = Map.new()
     size: u64
     modified: std.time.Timestamp
     /// The same as before the file was copied here: databases compare it.
@@ -230,7 +232,6 @@ priv fn new_draft(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<S
             let fd = std.sys.Fs.open(file, .CreateNew)?
             defer std.sys.Fs.close_quiet(move fd)
             std.sys.Fs.write_all(fd, bytes)?
-            bytes = []
             local = .Some(file)
         } catch { e => fail keep_failed(log, op, path, folder, e.kind) }
     }
@@ -238,7 +239,8 @@ priv fn new_draft(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<S
         .Some(file) => (file.modified, file.inode),
         .None => (std.sys.Clock.wall(), identity(top_of(folder), Source.Described { size: id, version: .Some("unsent") })),
     }
-    let draft = Draft { local, bytes, size, modified, inode, origin: origin.clone(), is_change: copied is .None }
+    let draft = Draft { local, size, modified, inode, origin: origin.clone(), is_change: copied is .None }
+    put_pieces(mut draft, 0, bytes)
     Shared.with_mutex(state) { mut s => s.drafts.insert(id, move draft) }
     id
 }
@@ -270,7 +272,7 @@ priv fn read_draft(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str
         let .Some(draft) = s.drafts.get_view(id) else { return false }
         n = std.num.min(len, std.u64.saturating_sub(draft.size, at))
         local = draft.local.clone()
-        if local is .None && n > 0 { into.push_bytes(draft.bytes.view_of()[at..at + n]) }
+        if local is .None { push_pieces(draft, at, at + n, mut into) }
         true
     }
     if !is_there { return .None }
@@ -294,6 +296,42 @@ priv fn read_draft(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str
     .Some(done)
 }
 
+/// Notes the pieces that `bytes` belong to, and keeps the bytes unless they are in a local file.
+priv fn put_pieces(mut draft: Draft, start: u64, bytes: [u8]) {
+    let done: u64 = 0
+    while done < bytes.len {
+        let i = (start + done) / PIECE
+        let from = (start + done) % PIECE
+        let n = std.num.min(PIECE - from, bytes.len - done)
+        if draft.local is .Some(_) { draft.own.insert(i, []) } else {
+            let piece = draft.own.remove(i) ?? []
+            if piece.len() < from + n { piece.resize_u8(from + n, 0) }
+            piece.copy_from_slice(from, bytes, done, n)
+            draft.own.insert(i, move piece)
+        }
+        done += n
+    }
+}
+
+/// Appends the bytes from `at` up to `end` from memory.
+priv fn push_pieces(draft: Draft, start: u64, end: u64, mut into: std.bytes.Bytes) {
+    let at = start
+    while at < end {
+        let from = at % PIECE
+        let stop = std.num.min(end - at + from, PIECE)
+        let before = into.len()
+        if draft.own.get_view(at / PIECE) is .Some(piece) && piece.len() > from { into.push_bytes(piece.view_of()[from..std.num.min(stop, piece.len())]) }
+        into.resize(before + stop - from, 0)
+        at += stop - from
+    }
+}
+
+/// Forgets what is behind `size`.
+priv fn cut_pieces(mut draft: Draft, size: u64) {
+    draft.own.retain { i, _ => i * PIECE < size }
+    let _ = draft.own.modify(size / PIECE) { mut piece => piece.truncate(size % PIECE) }
+}
+
 /// The bytes of a draft that is open or on its way, so that it can only be gone with its set.
 priv fn draft_bytes(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let into = std.bytes.Bytes.new()
@@ -313,12 +351,11 @@ priv fn write_draft(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: st
     // Without any bytes, a position after the end must not make the file longer.
     if bytes.len == 0 { return }
     let now = std.sys.Clock.wall()
-    let local = local_of(state, id)
     let turn = "draft $id"
-    if local is .Some(_) { take_turn(state, turn) }
-    defer if local is .Some(_) { end_turn(state, turn) }
+    take_turn(state, turn)
+    defer end_turn(state, turn)
     let start = at ?? (Shared.with_mutex(state) { mut s => draft_size(s, id) })
-    if local is .Some(file) {
+    if local_of(state, id) is .Some(file) {
         try {
             let fd = std.sys.Fs.open(file, .ReadWrite)?
             defer std.sys.Fs.close_quiet(move fd)
@@ -328,14 +365,8 @@ priv fn write_draft(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: st
     }
     let is_there = Shared.with_mutex(state) { mut s =>
         s.drafts.modify(id) { mut draft =>
-            // In memory, another task can have added something since.
-            let from = at ?? draft.size
-            let end = from + bytes.len
-            if local is .None {
-                if draft.bytes.len() < end { draft.bytes.resize_u8(end, 0) }
-                draft.bytes.copy_from_slice(from, bytes, 0, bytes.len)
-            }
-            draft.size = std.num.max(draft.size, end)
+            put_pieces(mut draft, start, bytes)
+            draft.size = std.num.max(draft.size, start + bytes.len)
             touch(mut draft, now)
         }
     }
@@ -345,9 +376,9 @@ priv fn write_draft(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: st
 priv fn cut_draft(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64, size: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let now = std.sys.Clock.wall()
     let turn = "draft $id"
+    take_turn(state, turn)
+    defer end_turn(state, turn)
     if local_of(state, id) is .Some(file) {
-        take_turn(state, turn)
-        defer end_turn(state, turn)
         // What is cut off must not be read any more, and what is added not yet.
         Shared.with_mutex(state) { mut s => let _ = s.drafts.modify(id) { mut draft => draft.size = std.num.min(draft.size, size) } }
         try {
@@ -358,7 +389,7 @@ priv fn cut_draft(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str,
     }
     let is_there = Shared.with_mutex(state) { mut s =>
         s.drafts.modify(id) { mut draft =>
-            if draft.local is .None { draft.bytes.resize_u8(size, 0) }
+            cut_pieces(mut draft, size)
             draft.size = size
             touch(mut draft, now)
         }

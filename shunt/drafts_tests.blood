@@ -1,0 +1,54 @@
+namespace shunt
+
+/// Changes an open file at random, and does the same to a plain list of bytes. Returns the first difference.
+priv fn random_changes(path: str, seed: u64, move plain: Vec<u8>, steps: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let random = std.rand.seeded(seed)
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    for step in 0..steps {
+        // Many places and lengths are at the edge of a piece.
+        let near = random.below(5) * PIECE + random.below(3)
+        let at = std.num.min(if random.below(2) == 0 { std.u64.saturating_sub(near, 1) } else { random.below(4 * PIECE) }, plain.len() + 2 * PIECE)
+        let len = if random.below(3) == 0 { PIECE + random.below(PIECE) } else { 1 + random.below(300) }
+        match random.below(8) {
+            0 => {
+                std.sys.Fs.truncate(fd, at)?
+                plain.resize_u8(at, 0)
+            },
+            1 | 2 | 3 => {
+                let bytes = Vec.filled<u8>(len, (1 + step % 250).to_u8())
+                let done: u64 = 0
+                while done < len { done += std.sys.Fs.write_at(fd, at + done, bytes[done..])? }
+                if plain.len() < at + len { plain.resize_u8(at + len, 0) }
+                plain.copy_from_slice(at, bytes, 0, len)
+            },
+            _ => {
+                let into = std.bytes.Bytes.new()
+                let want = plain[std.num.min(at, plain.len())..std.num.min(at + len, plain.len())].to_vec()
+                let got = std.sys.Fs.read_at(fd, at, len, mut into)?
+                if got != want.len() || std.bytes.Bytes.into_vec(move into) != want { return "step $step: other bytes from $at on" }
+            },
+        }
+        if std.sys.Fs.size(fd)? != plain.len() { return "step $step: another size" }
+    }
+    if std.sys.Fs.read(path)? != plain { "at the end: other bytes" } else { "" }
+}
+
+priv fn numbered(len: u64) -> Vec<u8> { [(i * 31 % 251).to_u8() for i in 0..len] }
+
+test "a file that a set changes at any place is like a plain list of bytes" {
+    for keep in [Folder.Keep.Memory, .Folder("/kept")] {
+        for seed in 1..=6 {
+            let bytes = numbered(3 * PIECE + 100)
+            let server = serving("f", "")
+            defer Shared.release_mutex<Server>(move server)
+            Shared.with_mutex(server) { mut s => s.files.insert("f", bytes.clone()) }
+            provide { std.sys.MemFs, Folders([Folder { keep: keep.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                let changes = start()
+                errdefer discard(move changes)
+                provide { Unsent(changes.inside()) } { assert random_changes("/data/f", seed, bytes.clone(), 60)? == "" }
+                discard(move changes)
+            }
+        }
+    }
+}
