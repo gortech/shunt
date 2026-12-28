@@ -37,7 +37,6 @@ pub layer HuggingFace(hub: Shared<Mutex<Hub>>): http.Client needs { http.Client,
     ..
 }
 
-/// Makes a commit, as another program would.
 pub fn commit_to(mut h: Hub, message: str, files: Vec<(str, Option<Vec<u8>>, bool)>) {
     let next = h.history[h.history.len() - 1].clone()
     for (name, bytes, is_large) in files {

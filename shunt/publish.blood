@@ -191,7 +191,7 @@ priv fn units_of(folders: CheckedFolders, list: Vec<Departure>) -> Vec<Unit> {
         let at = unit_of[i]
         // Deletions of single files go last in any case.
         if node.was is .Missing || is_last(units[at]) { continue }
-        for other in moved.lookup(object_key(node.file)) ?? [] { if other != at { units[at].after.push(other) } }
+        for other in moved.lookup(object_key(node.file)) ?? [] { if other != at && !units[at].after.contains(other) { units[at].after.push(other) } }
     }
     units
 }
@@ -217,16 +217,14 @@ priv fn steps_of(units: Vec<Unit>) -> Vec<Vec<u64>> {
     steps
 }
 
-/// The files of a place that changes in one step, checked and ready.
 priv fn pack_departures(folders: CheckedFolders, state: Shared<Mutex<State>>, list: Vec<Departure>) -> Shipment needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     packed(folders, state, "publish", list.map { change =>
         let node: view Node = change.node
-        let origin = if change.like is .Some((from, _)) { Option<Source.Place>.Some(from.clone()) } else { Option<Source.Place>.None }
+        let origin = change.like.clone().map { move found => found.0 }
         Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: if node.draft is .Some(id) { .Draft(id) } else { .Gone }, origin, was: .Some(node.was.clone()) }
     })
 }
 
-/// Sends them, and returns for each why it did not arrive.
 priv fn deliver_departures(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, move shipment: Shipment) -> Vec<Option<Cause>> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     let turns = shipment.list.map { parcel => object_key(parcel.file) }
     take_turns(state, turns)

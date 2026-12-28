@@ -91,7 +91,6 @@ priv struct Refusal {
     message: str = ""
 }
 
-/// A line of a commit.
 @derive(std.Json)
 priv struct Line<T> {
     key: str
@@ -272,10 +271,10 @@ priv fn change_branch(token: str, places: Vec<Place>, parts: Vec<shunt.Writer.Pa
         }
         todo.push(i)
     }
-    let (now, maybe) = if todo.is_empty() { (parent.clone(), base.clone()) } else { (commit(token, places, parts, todo, parent)?, Option<str>.Some(parent.clone())) }
+    let (now, sent_on) = if todo.is_empty() { (parent.clone(), base.clone()) } else { (commit(token, places, parts, todo, parent)?, Option<str>.Some(parent.clone())) }
     let left = [places[i].path.clone() for i in 0..parts.len() if !(parts[i].content is .Gone)]
     let after = items_at(token, branch, now, left, true) catch {
-        why => fail shunt.Writer.Failure { why: if todo.is_empty() { shunt.Cause.Why.Source(why.clone()) } else { shunt.Cause.Why.MayHaveArrived(why.clone()) }, base: maybe }
+        why => fail shunt.Writer.Failure { why: if todo.is_empty() { shunt.Cause.Why.Source(why.clone()) } else { shunt.Cause.Why.MayHaveArrived(why.clone()) }, base: sent_on }
     }
     let out: Vec<Option<shunt.Source.Described>> = []
     for i in 0..parts.len() {
@@ -284,7 +283,7 @@ priv fn change_branch(token: str, places: Vec<Place>, parts: Vec<shunt.Writer.Pa
             out.push(.None)
             continue
         }
-        let known = described_after(parts[i], path, after.lookup(path), branch.branch) catch { why => fail shunt.Writer.Failure { why: .MayHaveArrived(why), base: maybe } }
+        let known = described_after(parts[i], path, after.lookup(path), branch.branch) catch { why => fail shunt.Writer.Failure { why: .MayHaveArrived(why), base: sent_on } }
         out.push(.Some(known))
     }
     out
@@ -320,7 +319,6 @@ priv fn names_and_folders(places: Vec<Place>) -> Vec<str> {
     all
 }
 
-/// What is at a commit under these names. Those that are not there are left out.
 priv fn items_at(token: str, place: Place, commit: str, names: Vec<str>, dates: bool) -> Map<str, Item> needs { http.Client } fails { shunt.Source.Error } {
     let there: Map<str, Item> = Map.new()
     let start: u64 = 0
@@ -356,7 +354,6 @@ priv fn is_as_seen(part: shunt.Writer.Part, item: Option<Item>) -> bool {
 
 priv fn hash_of(item: Item) -> str { if item.lfs is .Some(real) { real.oid.clone() } else { item.oid.clone() } }
 
-/// Whether a folder has only files that are about to go.
 priv fn only_these(token: str, folder: Place, gone: Set<str>) -> bool needs { http.Client } fails { shunt.Source.Error } {
     let (items, _) = read_folder(token, folder, .None)?
     for item in items {
@@ -397,7 +394,6 @@ priv fn commit(token: str, places: Vec<Place>, parts: Vec<shunt.Writer.Part>, to
     made.commit
 }
 
-/// The commit may have been made on top of `parent`.
 priv fn unsure(parent: str, why: shunt.Source.Error) -> shunt.Writer.Failure { shunt.Writer.Failure { why: .MayHaveArrived(why.clone()), base: .Some(parent.clone()) } }
 
 priv fn add_line<T: std.Json>(mut body: std.bytes.Bytes, key: str, move value: T) {
@@ -420,7 +416,6 @@ priv fn message_for(places: Vec<Place>, parts: Vec<shunt.Writer.Part>, todo: Vec
     "Change ${todo.len()} files"
 }
 
-/// A name on one line that is not too long.
 priv fn in_message(path: str) -> str {
     let line = std.text.replace(std.text.replace(path, "\n", " "), "\r", " ")
     if line.len() <= 100 { return line }

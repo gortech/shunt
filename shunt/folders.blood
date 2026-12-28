@@ -75,7 +75,6 @@ pub struct Folder {
 
 priv struct CheckedFolders {
     list: Vec<Folder>
-    /// What the service of each folder checks.
     checks: Vec<Writer.Checks>
 }
 

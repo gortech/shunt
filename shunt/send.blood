@@ -19,8 +19,9 @@ priv fn send(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
     let folder: view Folder = folders.list[out.folder]
     let path = out.path.clone()
     if folders.checks[out.folder].together is .Some(_) {
-        let load = match std.mem.take(mut out.bytes) { .Some(bytes) => Load.Bytes(bytes), .None => Load.Gone }
-        return send_together(folders, log, state, op, [Parcel { folder: out.folder, path, file: out.file.clone(), load, origin: if out.like is .Some((origin, _)) { .Some(origin.clone()) } else { .None }, was: out.was.clone() }])?
+        let load = if std.mem.take(mut out.bytes) is .Some(bytes) { Load.Bytes(bytes) } else { Load.Gone }
+        let origin = out.like.clone().map { move found => found.0 }
+        return send_together(folders, log, state, op, [Parcel { folder: out.folder, path, file: out.file.clone(), load, origin, was: out.was.clone() }])?
     }
     if folder.writes is .Nothing || (out.bytes is .None && folder.writes != .Delete) { fail level_too_low(log, op, path, folder) }
     let turn = object_key(out.file)

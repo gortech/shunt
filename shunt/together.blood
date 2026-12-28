@@ -55,7 +55,7 @@ priv fn send_together(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
     }
 }
 
-/// Does everything that comes before the bytes are read: checks each file, and asks which ones are large.
+/// Checks each file, and asks which ones are large.
 priv fn packed(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, move list: Vec<Parcel>) -> Shipment needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     let shipment = Shipment { op: op.clone(), list, parts: [], large: [], failed: Map.new() }
     let samples: Vec<Writer.Sample> = []
@@ -156,7 +156,6 @@ priv fn quietly<T>(work: (Shared<Mutex<Log>>) -> Result<T, std.sys.IoError>) -> 
     }
 }
 
-/// Brings one large file to the source, and returns what the change names it by.
 priv fn store_large(folders: CheckedFolders, state: Shared<Mutex<State>>, shipment: Shipment, i: u64) -> Writer.Content needs { std.sys.Fs, std.sys.Clock, Writer } fails { Cause.Why } {
     let parcel: view Parcel = shipment.list[i]
     let bytes = bytes_of(state, shipment.op, parcel)?
@@ -226,13 +225,11 @@ priv fn arrived(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, p
     .None
 }
 
-/// The failed files, and why the others were not sent.
 priv fn held_back(shipment: Shipment) -> Vec<Option<Cause.Why>> {
     let first = shipment.failed.keys().get_cloned(0) ?? 0
     [.Some(shipment.failed.lookup(i) ?? .Held("${shipment.list[first].path} did not arrive")) for i in 0..shipment.list.len()]
 }
 
-/// Of the folders in a shipment, the one with the most tries.
 priv fn most_patient(folders: CheckedFolders, shipment: Shipment) -> Folder {
     let best = shipment.list[0].folder
     for parcel in shipment.list { if folders.list[parcel.folder].retries.tries > folders.list[best].retries.tries { best = parcel.folder } }

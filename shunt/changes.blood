@@ -285,20 +285,13 @@ priv fn rename_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     }
     send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, bytes: .Some(bytes), like: origin })?
     // Only what was sent under the new name may go: another task can have saved the old one again.
-    send_quietly(folders, state, op, Outgoing { folder: i, path: from.clone(), file: old, bytes: .None, was }) catch {
+    quietly { log => try send(folders, log, state, op, Outgoing { folder: i, path: from.clone(), file: old.clone(), bytes: .None, was: was.clone() }) } catch {
         why => fail refuse(log, op, from, folder.source, match why { .Source(failure) | .MayHaveArrived(failure) => .BothNames(failure.clone()), _ => why.clone() }, std.os.EIO)
     }
 }
 
 priv fn is_folder_without_listing(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, place: Source.Place) -> bool needs { std.sys.Clock, Source } fails { std.sys.IoError } {
     !folder.listing && !everything_below(folder, log, state, set, op, path, place)?.0.is_empty()
-}
-
-/// Sends with a log of its own, for a caller that has more to say about a failure.
-priv fn send_quietly(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, move out: Outgoing) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
-    let log = new_log()
-    defer Shared.release_mutex<Log>(move log)
-    send(folders, log, state, op, move out) catch { _ => fail last_in(log, 1)[0].why.clone() }
 }
 
 /// The two names that change when a set renames a file, and what must still be under the old one.

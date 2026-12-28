@@ -90,7 +90,6 @@ pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.
     out
 }
 
-/// Of the files that a unit waits for, one that has failed.
 priv fn first_failed(all: Departures, unit: Unit, failed: Map<u64, Cause>) -> Option<u64> {
     for other in unit.after { for i in all.units[other].files { if failed.contains(i) { return .Some(i) } } }
     .None

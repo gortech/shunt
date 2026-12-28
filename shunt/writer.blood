@@ -88,9 +88,8 @@ pub shareable service Writer {
     fn store(file: Source.Place, bytes: Vec<u8>) -> str fails { Source.Error };
 
     /// Makes all these changes in one step, or none, and returns for each what is there now, in the same order,
-    /// and nothing for a deletion. A file
-    /// that has its new content already, or is already gone, is fine. If nothing is left to do, it changes
-    /// nothing.
+    /// and nothing for a deletion. A file that has its new content already, or is already gone, is fine. If
+    /// nothing is left to do, it changes nothing.
     ///
     /// shunt tries again after `Busy` and `Unreachable`. With a `base`, an earlier try may have arrived. Then
     /// it may send again only while the source is still in that state. Otherwise it only looks whether
