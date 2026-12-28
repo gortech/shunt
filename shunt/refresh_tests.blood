@@ -1,6 +1,5 @@
 namespace shunt
 
-/// Every kind of folder that remembers something.
 priv fn remembering() -> Vec<Folder> {
     let out: Vec<Folder> = []
     for which in [Folder.Data.Kept, .Recording("/data.lock")] {
@@ -98,7 +97,6 @@ test "when refreshing fails, the program learns why and keeps what it had" {
                 provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([folder.clone()]), Source.Scripted(server), Failing(later, server, why), Remote } {
                     assert std.sys.Fs.read_text("/data/f")? == "older"
                     change(server, "f", "newer!", "v2")
-                    Shared.with_mutex(server) { mut s => s.hides_missing = true }
                     assert refresh("/data/f") == [Cause { op: "refresh", path: "/data/f", source: .Some("far"), why: .Source(why.clone()) }]
                     assert Control.why("/data/f") is .Some(Cause { why: .Source(told), .. }) && told == why
                     let before = requests(server)
@@ -110,14 +108,14 @@ test "when refreshing fails, the program learns why and keeps what it had" {
     }
 }
 
-/// Fails, once `hides_missing` is set, when asked about a file or only when its bytes are asked for.
+/// Fails from the second version on, when asked about a file or only when its bytes are asked for.
 priv layer Failing(later: bool, server: Shared<Mutex<Server>>, why: Source.Error): Source needs { Source } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } {
-        if !later && (Shared.with_mutex(server) { mut s => s.hides_missing }) { fail why.clone() }
+        if !later && (Shared.with_mutex(server) { mut s => s.version == "v2" }) { fail why.clone() }
         Source.describe(file)?
     }
     fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        if later && (Shared.with_mutex(server) { mut s => s.hides_missing }) { fail why.clone() }
+        if later && (Shared.with_mutex(server) { mut s => s.version == "v2" }) { fail why.clone() }
         Source.fetch(file, known, range)?
     }
     ..
@@ -130,7 +128,7 @@ test "a file that is gone is missing after it was refreshed, and its copy stays"
             defer Shared.release_mutex<Server>(move server)
             Shared.with_mutex(server) { mut s => s.hides_missing = hides_missing }
             let used = Folder { forbidden_is_missing, ..folder.clone() }
-            provide { std.sys.MemFs, BelowFs, std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([used]), Source.Scripted(server) } {
+            provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([used]), Source.Scripted(server) } {
                 provide { Remote } {
                     assert std.sys.Fs.read_text("/data/f")? == "older"
                     remove(server, "f")
@@ -343,9 +341,34 @@ test "refreshing keeps the fingerprint that another program added meanwhile" {
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             let _ = read_file(checked_folders([folder.clone()])?, log, mine, "read", "/data/f")?
             let _ = read_file(checked_folders([Folder { fetch: .Whole, ..folder.clone() }])?, log, other, "read", "/data/f")?
+            date(server, .Some(seconds(200)))
             assert refresh_path(checked_folders([folder.clone()])?, log, mine, "/data/f") is .None
             let note = if which is .Kept { read_note("/kept", at_far("f"))? } else { note_in("/data.lock", at_far("f"))? }
             assert note is .Some(.File { sha256: .Some(sha256), .. }) && sha256 == sha256_of(std.bytes.of_str("one"))
+        }
+    }
+}
+
+test "refreshing also replaces what another program noted meanwhile" {
+    for folder in remembering() {
+        if !(folder.keep is .Folder(_) || folder.data is .Recording(_)) { continue }
+        let server = serving("f", "one")
+        defer Shared.release_mutex<Server>(move server)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let (mine, other, later) = (new_state(), new_state(), new_state())
+        defer Shared.release_mutex<State>(move mine)
+        defer Shared.release_mutex<State>(move other)
+        defer Shared.release_mutex<State>(move later)
+        let folders = checked_folders([folder.clone()])?
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+            assert read_file(folders, log, mine, "read", "/data/f")? == std.bytes.of_str("one")
+            change(server, "f", "two", "v2")
+            assert refresh_path(folders, log, other, "/data/f") is .None
+            // The source goes back to the version that the first program still remembers.
+            change(server, "f", "one", "v1")
+            assert refresh_path(folders, log, mine, "/data/f") is .None
+            assert read_file(folders, log, later, "read", "/data/f")? == std.bytes.of_str("one")
         }
     }
 }
@@ -395,12 +418,7 @@ test "a file that is open stays at its version, and does not bring it back" {
 priv layer Source.RefreshedMeanwhile(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, std.sys.Clock, Source } {
     fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
         let got = Source.fetch(file, known, range)?
-        if known.version == .Some("v1") {
-            change(server, "f", "newer", "v2")
-            let log = new_log()
-            defer Shared.release_mutex<Log>(move log)
-            let _ = refresh_path(folders, log, state, "/data/f")
-        }
+        if known.version == .Some("v1") { refresh_now(folders, state, server) }
         got
     }
     ..
@@ -510,10 +528,8 @@ test "refreshing what did not change writes nothing" {
 
 /// Folders are found, but their names cannot be listed now.
 priv layer Unlisted: Source needs { Source } {
-    fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { Source.fetch(file, known, range)? }
     fn list(_folder: Source.Place, _enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { fail .Forbidden }
-    fn abilities(source: str) -> Abilities fails { Source.Error } { Source.abilities(source)? }
+    ..
 }
 
 test "a folder that cannot be listed now stays as it was" {
