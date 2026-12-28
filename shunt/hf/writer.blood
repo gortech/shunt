@@ -160,6 +160,7 @@ priv fn refusal_of_change(reply: http.ClientResponse, token: str) fails { shunt.
     hf_refusal(reply, token, [], .Missing)?
 }
 
+// shortcut: no uploads over Xet, add them when programs write large files to repositories that take nothing else
 /// Hugging Face decides by the size, the first bytes and the rules in the repository.
 priv fn hf_large(token: str, files: Vec<shunt.Writer.Sample>) -> Vec<bool> needs { http.Client } fails { shunt.Writer.Failure } {
     let places: Vec<Place> = []
@@ -278,14 +279,22 @@ priv fn change_branch(token: str, places: Vec<Place>, parts: Vec<shunt.Writer.Pa
     }
     let out: Vec<Option<shunt.Source.Described>> = []
     for i in 0..parts.len() {
-        let item = after.lookup(places[i].path)
-        // Hugging Face adds the names of large files to this one.
-        let is_there = is_done(parts[i], item) || places[i].path == ".gitattributes"
-        if !(parts[i].content is .Gone) && is_there && item is .Some(file) {
-            out.push(.Some(described(file, branch.branch) catch { why => fail shunt.Writer.Failure { why: .MayHaveArrived(why), base: maybe } }))
-        } else { out.push(.None) }
+        let path = places[i].path.clone()
+        if parts[i].content is .Gone {
+            out.push(.None)
+            continue
+        }
+        let known = described_after(parts[i], path, after.lookup(path), branch.branch) catch { why => fail shunt.Writer.Failure { why: .MayHaveArrived(why), base: maybe } }
+        out.push(.Some(known))
     }
     out
+}
+
+priv fn described_after(part: shunt.Writer.Part, path: str, item: Option<Item>, branch: str) -> shunt.Source.Described fails { shunt.Source.Error } {
+    let .Some(there) = item else { fail .BadReply("the commit does not have `$path`") }
+    // Hugging Face adds the names of large files to this one.
+    if !is_done(part, item) && path != ".gitattributes" { fail .BadReply("the commit has other content for `$path` than was sent") }
+    described(there, branch)?
 }
 
 priv fn newest_commit(token: str, place: Place) -> str needs { http.Client } fails { shunt.Source.Error } {
@@ -379,9 +388,9 @@ priv fn commit(token: str, places: Vec<Place>, parts: Vec<shunt.Writer.Part>, to
         why => fail if why is .Unreachable(_) | .BadReply(_) { unsure(parent, why) } else { for_all(why) }
     }
     if reply.status is 409 | 412 { fail for_all(.Busy("status ${reply.status}, another change of this branch came first")) }
-    refusal_of_change(reply, token) catch {
-        why => fail if reply.status >= 500 || reply.status == 408 { unsure(parent, why) } else { for_all(why) }
-    }
+    let is_unsure = reply.status >= 500 || reply.status == 408
+    refusal_of_change(reply, token) catch { why => fail if is_unsure { unsure(parent, why) } else { for_all(why) } }
+    if is_unsure { fail unsure(parent, .Busy("status ${reply.status}")) }
     if reply.status != 200 { shunt.https.check(reply, 200) catch { why => fail for_all(why) } }
     let made = decoded_reply<Made>(reply, "") catch { _ => Made { commit: "" } }
     if !is_whole(made.commit) { fail unsure(parent, .Unreachable("the answer to the commit cannot be read")) }

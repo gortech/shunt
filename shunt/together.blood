@@ -77,9 +77,10 @@ priv fn packed(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, mo
     if asked.is_empty() || !shipment.failed.is_empty() { return shipment }
     let folder = most_patient(folders, shipment)
     match try (ask_writer(folder) { => try Writer.large(shipment.list[0].file.source, samples) }) {
+        .Ok(answers) if answers.len() != asked.len() => fail_all(mut shipment, .Source(.BadReply("the source did not say for each file whether it is large"))),
         .Ok(answers) => { for n in 0..asked.len() { if answers[n] { shipment.large.push((asked[n], samples[n].size)) } } },
         .Err(failure) => {
-            if failure.at is .Some(n) { shipment.failed.insert(asked[n], failure.why.clone()) } else { fail_all(mut shipment, failure.why) }
+            if failure.at is .Some(n) && n < asked.len() { shipment.failed.insert(asked[n], failure.why.clone()) } else { fail_all(mut shipment, failure.why) }
         },
     }
     shipment
@@ -186,12 +187,19 @@ priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut ship
         answer
     })
     let answers = match result {
-        .Ok(now) => now,
+        .Ok(now) => {
+            // Sources come from anyone. A file without an answer must not count as arrived.
+            if now.len() != shipment.parts.len() || !answers_each(shipment, now) {
+                fail_all(mut shipment, .MayHaveArrived(.BadReply("the source did not say for each file what is there now")))
+                return held_back(shipment)
+            }
+            now
+        },
         .Err(failure) => {
             if base is .Some(_) {
                 // Whatever a later try said, the earlier one can still have arrived.
                 fail_all(mut shipment, .MayHaveArrived(if failure.why is .Source(why) | .MayHaveArrived(why) { why.clone() } else { Source.Error.Changed }))
-            } else if failure.at is .Some(i) { shipment.failed.insert(i, failure.why.clone()) } else { fail_all(mut shipment, failure.why) }
+            } else if failure.at is .Some(i) && i < shipment.list.len() { shipment.failed.insert(i, failure.why.clone()) } else { fail_all(mut shipment, failure.why) }
             return held_back(shipment)
         },
     }
@@ -200,15 +208,22 @@ priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut ship
     out
 }
 
+priv fn answers_each(shipment: Shipment, now: Vec<Option<Source.Described>>) -> bool {
+    for i in 0..now.len() { if (now[i] is .None) != (shipment.parts[i].content is .Gone) { return false } }
+    true
+}
+
 /// Brings what shunt remembers in line with a file that was changed. The others have arrived, whatever
 /// happens here.
-priv fn arrived(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel, content: Writer.Content, now: Option<Source.Described>) -> Option<Cause.Why> needs { std.sys.Fs, std.sys.Clock, Source } {
+priv fn arrived(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel, content: Writer.Content, now: Option<Source.Described>) -> Option<Cause.Why> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     let folder: view Folder = folders.list[parcel.folder]
     try {
         let bytes: Option<Vec<u8>> = if content is .Gone || !remembers(folder) { .None } else { .Some(bytes_of(state, op, parcel)?) }
+        // Some services change a file of their own that is sent to them, so these are not its bytes.
+        if bytes is .Some(sent) && now is .Some(known) && (try Writer.same(parcel.file, known, sent)) is .Ok(.Some(false)) { bytes = .None }
         quietly { log => try after_change(folder, log, state, op, parcel.path, parcel.file, now, bytes) }?
     } catch { why => return .Some(why) }
-    if now is .None && !(content is .Gone) { .Some(.Source(.BadReply("the service made the change without this file"))) } else { .None }
+    .None
 }
 
 /// The failed files, and why the others were not sent.

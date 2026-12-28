@@ -218,6 +218,8 @@ test "an answer to a commit says whether it can have been made" {
             (reply(307, [("Location", "/x?a=b")], ""), .Source(.BadReply("status 307, a redirect to /x?...")), false),
             (said(500, "", "broken"), .MayHaveArrived(.Busy("status 500, broken")), true),
             (said(504, "", ""), .MayHaveArrived(.Busy("status 504, no reason given")), true),
+            (said(408, "", ""), .MayHaveArrived(.Busy("status 408, no reason given")), true),
+            (said(524, "", ""), .MayHaveArrived(.Busy("status 524")), true),
             (.Err { kind: .Transport { detail: "cut" } }, .MayHaveArrived(.Unreachable("CUT")), true),
             (reply(200, [], "<html>"), .MayHaveArrived(.Unreachable("the answer to the commit cannot be read")), true),
             (reply(200, [], "{\"commitOid\":\"x\"}"), .MayHaveArrived(.Unreachable("the answer to the commit cannot be read")), true),
@@ -259,7 +261,7 @@ test "a file that the commit does not have is not reported as saved" {
         let cases: Vec<Vec<str>> = [[], [entry("a", 5, OLDER_GIT, NEW)], [folder_entry("a")]]
         for after in cases {
             serve_branch([], after)
-            assert change([part("a", hello(), .None)], .None) == .Ok([.None])
+            assert change([part("a", hello(), .None)], .None) is .Err(failed) && failed.why is .MayHaveArrived(.BadReply(_)) && failed.base == .Some(OLD)
         }
         // Hugging Face adds lines to this file.
         serve_branch([], [entry(".gitattributes", 50, OLDER_GIT, NEW)])

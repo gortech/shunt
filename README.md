@@ -516,8 +516,8 @@ let failed = shunt.publish(move changes)
 saved?
 ```
 
-- Without a set, each saved file is a commit of its own. The history then gets long, and a Space starts again after each
-  one.
+- Without a set, each saved file is a commit of its own. The history then gets long, a Space starts again after each one,
+  and Hugging Face refuses more commits when there were too many in an hour.
 - shunt writes the commit's message, such as `Add 2026-12.csv` or `Change 12 files`.
 - The address must name a branch that is there, or none for `main`. With a tag, a commit or `refs/pr/1`, the program does
   not start.

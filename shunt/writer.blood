@@ -87,7 +87,8 @@ pub shareable service Writer {
     /// the change.
     fn store(file: Source.Place, bytes: Vec<u8>) -> str fails { Source.Error };
 
-    /// Makes all these changes in one step, or none, and returns what is there now, in the same order. A file
+    /// Makes all these changes in one step, or none, and returns for each what is there now, in the same order,
+    /// and nothing for a deletion. A file
     /// that has its new content already, or is already gone, is fine. If nothing is left to do, it changes
     /// nothing.
     ///

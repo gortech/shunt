@@ -395,17 +395,85 @@ test "a large file that was stored is in the lockfile, and a locked run reads it
     }
 }
 
-test "a file that the service left out is an error, and the others have arrived" {
-    let server = serving_all([])
-    defer Shared.release_mutex<Server>(move server)
-    in_one_step(server, 100)
-    writing(server) { mut w => w.leaves_out = .Some("b") }
-    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Add)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
-        let changes = start()
-        let result = provide { Unsent(changes.inside()) } { try { for name in ["a", "b"] { std.sys.write_text("/data/$name", name)? } } }
-        let failed = published(move changes, move result)?
-        assert failed.len() == 1 && failed[0].starts_with("/data/b: ") && failed[0].contains("without this file")
+test "an answer that leaves out a file says nothing about any of them" {
+    for large_from in [1u64, 100] {
+        let server = serving_all([])
+        defer Shared.release_mutex<Server>(move server)
+        in_one_step(server, large_from)
+        writing(server) { mut w => w.answers_short = true }
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Add)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let changes = start()
+            let result = provide { Unsent(changes.inside()) } { try { for name in ["a", "b"] { std.sys.write_text("/data/$name", name)? } } }
+            let failed = published(move changes, move result)?
+            assert failed.len() == 2 && failed.all { line => line.contains("did not say for each file") }
+        }
     }
+}
+
+test "a change is only believed if every file is there and every deleted one is gone" {
+    for (name, claims_gone) in [("a", true), ("b", false)] {
+        let server = serving("b", "old")
+        defer Shared.release_mutex<Server>(move server)
+        in_one_step(server, 100)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
+            provide { Writer.Claiming(name, claims_gone) } {
+                provide { Remote } {
+                    let changes = start()
+                    let result = provide { Unsent(changes.inside()) } { try { std.sys.write_text("/data/a", "a")?; std.sys.Fs.remove("/data/b")? } }
+                    let failed = published(move changes, move result)?
+                    assert failed.len() == 2 && failed.all { line => line.contains("MayHaveArrived") }
+                    assert text_at("/data/a") == "a"
+                }
+            }
+        }
+    }
+}
+
+/// Says something else about one file than what it has done.
+priv layer Writer.Claiming(name: str, is_gone: bool): Writer needs { Writer } {
+    fn change_together(source: str, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } {
+        let now = Writer.change_together(source, parts, base)?
+        for i in 0..parts.len() { if parts[i].file.name == name { now[i] = if is_gone { .None } else { .Some(Source.Described { size: 1, version: .Some("1") }) } } }
+        now
+    }
+    ..
+}
+
+test "a file that the service changed itself is read from there, also if it is as long as before" {
+    for data in [Folder.Data.Newest, .Kept, .Recording("/lock")] {
+        let server = serving_all([])
+        defer Shared.release_mutex<Server>(move server)
+        in_one_step(server, 100)
+        writing(server) { mut w => w.edits = .Some("a") }
+        provide { std.sys.MemFs, Folders([Folder { data: data.clone(), ..open_to(.Add) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            std.sys.write_text("/data/a", "as was")?
+            assert text_at("/data/a") == "edited"
+        }
+    }
+}
+
+test "a large file that cannot be stored holds back its step, and is not called missing" {
+    for (failure, want) in [(Source.Error.Missing, "changed"), (.Refused("no room"), "no room")] {
+        let server = serving_all([])
+        defer Shared.release_mutex<Server>(move server)
+        in_one_step(server, 5)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Add)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
+            provide { Writer.NoRoom(failure) } {
+                provide { Remote } {
+                    let changes = start()
+                    let result = provide { Unsent(changes.inside()) } { try { std.sys.write_text("/data/a", "a")?; std.sys.write_text("/data/b", "large")? } }
+                    assert published(move changes, move result)? == ["/data/a: held", "/data/b: $want"]
+                    assert (try std.sys.write_text("/data/c", "large")).is_err() && reason((why_not("/data/c") ?? .NoVersion)) == want
+                    assert steps_done(server).is_empty() && all_files(server) == ""
+                }
+            }
+        }
+    }
+}
+
+priv layer Writer.NoRoom(failure: Source.Error): Writer needs { Writer } {
+    fn store(_file: Source.Place, _bytes: Vec<u8>) -> str fails { Source.Error } { fail failure.clone() }
+    ..
 }
 
 /// The lockfile is damaged while the change is made.

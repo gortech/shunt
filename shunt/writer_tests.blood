@@ -21,7 +21,10 @@ pub struct Writing {
     /// What each change of a place did, and how often one was asked for.
     together: Vec<str> = []
     asked_together: u64 = 0
-    leaves_out: Option<str> = .None
+    /// Answers for one file less than it was asked about.
+    answers_short: bool = false
+    /// It adds something of its own to this file, which stays as long as it was.
+    edits: Option<str> = .None
     moves: u64 = 0
 }
 
@@ -40,11 +43,14 @@ pub layer Writer.Scripted(server: Shared<Mutex<Server>>): Writer needs { Writer 
             for i in 0..files.len() {
                 if s.writer.broken.lookup(files[i].file.name) is .Some(.Refused(why)) { fail Writer.Failure { why: .Source(.Refused(why)), at: .Some(i) } }
             }
-            files.map { file => file.size >= s.writer.large_from }
+            let all = files.map { file => file.size >= s.writer.large_from }
+            if s.writer.answers_short { let _ = try all.pop() }
+            all
         }
     }
-    fn store(_file: Source.Place, bytes: Vec<u8>) -> str fails { Source.Error } {
+    fn store(file: Source.Place, bytes: Vec<u8>) -> str fails { Source.Error } {
         Shared.with_mutex(server) { mut s =>
+            if s.writer.broken.lookup(file.name) is .Some(failure) { fail failure }
             s.writer.stored.push(bytes.clone())
             "${s.writer.stored.len() - 1}"
         }
@@ -145,14 +151,16 @@ priv fn make_changes(mut s: Server, parts: Vec<Writer.Part>, base: Option<str>) 
     }
     if !todo.is_empty() {
         s.writer.together.push(std.text.join(todo.map { change => "${if change.1 is .None { "delete" } else { "put" }} ${change.0}" }, ", "))
-        for (name, bytes) in todo { if s.writer.leaves_out != .Some(name.clone()) { set_file(mut s, name, bytes) } }
+        for (name, bytes) in todo { set_file(mut s, name, if s.writer.edits == .Some(name.clone()) { .Some(std.bytes.of_str("edited")) } else { bytes }) }
     }
     if std.mem.take(mut s.writer.after_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
     if s.writer.answers_to_lose > 0 {
         s.writer.answers_to_lose -= 1
         fail Writer.Failure { why: .MayHaveArrived(.Unreachable("no answer")), base: .Some(state) }
     }
-    parts.map { part => if s.files.lookup(part.file.name) is .Some(now) { .Some(Source.Described { size: now.len(), version: version_at(s, part.file.name) }) } else { Option<Source.Described>.None } }
+    let all = parts.map { part => if s.files.lookup(part.file.name) is .Some(now) { .Some(Source.Described { size: now.len(), version: version_at(s, part.file.name) }) } else { Option<Source.Described>.None } }
+    if s.writer.answers_short { let _ = try all.pop() }
+    all
 }
 
 priv fn start_of(server: Shared<Mutex<Server>>, folders: Vec<Folder>) -> str {
