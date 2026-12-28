@@ -31,6 +31,17 @@ pub enum Folder.Data {
     Locked(str)
 }
 
+/// What a program may change in a folder. Each level includes the ones before it.
+@derive(Copy, Eq, Show)
+pub enum Folder.Level {
+    Nothing
+    /// Add files that are not there yet.
+    Add
+    Replace
+    /// Delete and rename files, too.
+    Delete
+}
+
 /// How often a source is asked when it is busy or cannot be reached.
 @derive(Copy, Eq)
 pub struct Folder.Retries {
@@ -56,10 +67,16 @@ pub struct Folder {
     /// a missing file then costs two requests.
     pub listing: bool = false
     pub retries: Folder.Retries = Folder.Retries {}
+    pub writes: Folder.Level = .Nothing
+    /// Delete files only if the service itself checks that nobody has changed them. Without this, shunt
+    /// compares directly before it deletes, and a change in that short moment is lost.
+    pub strict: bool = true
 }
 
 priv struct CheckedFolders {
     list: Vec<Folder>
+    /// For each folder, whether its service checks for changes when it deletes.
+    checks_deleting: Vec<bool>
 }
 
 /// How [[Remote]] gets the folders from [[Folders]]. Programs do not need it.
@@ -72,7 +89,7 @@ pub shareable service FolderList {
 /// It is also the end of every chain of sources: a source passes on what is not for it, and what no
 /// source answers ends here. So it must be in the outermost `provide` that installs a source, and only
 /// there. A second one inside hides the sources outside.
-pub layer Folders(list: Vec<Folder>): FolderList, Source fails { Folder.Error } {
+pub layer Folders(list: Vec<Folder>): FolderList, Source, Writer fails { Folder.Error } {
     let checked: CheckedFolders = checked_folders(list)?
 
     fn folders() -> CheckedFolders { checked.clone() }
@@ -84,6 +101,12 @@ pub layer Folders(list: Vec<Folder>): FolderList, Source fails { Folder.Error } 
     fn list(_folder: Source.Place, _enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { fail .NoSource }
 
     fn abilities(_source: str) -> Abilities fails { Source.Error } { fail .NoSource }
+
+    fn checks(_folder: Source.Place, _level: Folder.Level) -> Writer.Checks fails { Source.Error } { fail .NoSource }
+
+    fn change(_source: str, _changes: Vec<Writer.Change>) -> Vec<Option<Source.Described>> fails { Source.Error } { fail .NoSource }
+
+    fn same(_file: Source.Place, _known: Source.Described, _bytes: [u8]) -> Option<bool> fails { Source.Error } { fail .NoSource }
 }
 
 /// A folder that cannot be used as it is set up, or a path that is in no folder.
@@ -109,6 +132,7 @@ priv fn checked_folders(list: Vec<Folder>) -> CheckedFolders fails { Folder.Erro
         if folder.address.is_empty() { fail bad(folder, "no address") }
         if lockfile_of(folder) == .Some("") { fail bad(folder, "no lockfile path") }
         if folder.retries.tries < 1 || folder.retries.tries > 10 { fail bad(folder, "`retries.tries` must be 1 to 10") }
+        if folder.data is .Locked(_) && !(folder.writes is .Nothing) { fail bad(folder, "a locked folder never changes, so it cannot be writable") }
         for other in checked {
             if clean == other.path || clean.starts_with("${other.path}/") || other.path.starts_with("$clean/") {
                 fail bad(folder, "overlaps ${shown(other.path)}")
@@ -116,7 +140,7 @@ priv fn checked_folders(list: Vec<Folder>) -> CheckedFolders fails { Folder.Erro
         }
         checked.push(Folder { path: clean, ..folder.clone() })
     }
-    CheckedFolders { list: checked }
+    CheckedFolders { checks_deleting: checked.map { _ => false }, list: checked }
 }
 
 priv fn lockfile_of(folder: Folder) -> Option<str> {

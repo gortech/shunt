@@ -1,0 +1,39 @@
+namespace shunt
+
+/// Which changes a service makes only if nobody else has changed the file.
+@derive(Copy, Eq, Show)
+pub struct Writer.Checks {
+    pub replacing: bool
+    pub deleting: bool
+}
+
+/// One file that is added, replaced or deleted.
+pub struct Writer.Change {
+    pub file: Source.Place
+    /// The whole new content. Without it, the file is deleted.
+    pub bytes: Option<Vec<u8>>
+    /// What must be there now. Without it, nothing may be there.
+    pub was: Option<Source.Described>
+    /// The file at the same source whose details go along with the bytes: its content type, its caching
+    /// rule, and the notes that people added. Without it, the service chooses its own default.
+    pub like: Option<(Source.Place, Source.Described)>
+}
+
+/// The other half of a [[Source]] that can write. It has the same name, belongs in the same layer, and
+/// passes on in the same way what is not for it. A source that only reads does without.
+pub shareable service Writer {
+    /// What the service checks, for a folder with this level. It must not change any file. It fails when the
+    /// service gives no clear answer.
+    fn checks(folder: Source.Place, level: Folder.Level) -> Writer.Checks fails { Source.Error };
+
+    /// Makes these changes at the source with this name, and returns what is there now, or nothing after a
+    /// deletion, in the same order. It must not follow a redirect.
+    ///
+    /// `Changed` means that something else was there, and that nothing was changed. After `Unreachable`, `Busy`
+    /// or `BadReply`, shunt looks at the file, because it may have arrived.
+    fn change(source: str, changes: Vec<Writer.Change>) -> Vec<Option<Source.Described>> fails { Source.Error };
+
+    /// Whether the file has exactly these bytes, at the version in `known`. `.None` when the service has no
+    /// checksum that tells: shunt then downloads the file.
+    fn same(file: Source.Place, known: Source.Described, bytes: [u8]) -> Option<bool> fails { Source.Error };
+}

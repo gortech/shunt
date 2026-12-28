@@ -43,7 +43,7 @@ pub const OLD: str = "older text"
 ///
 /// `put` brings the server into a situation, at once or right after it has answered one more question,
 /// and returns false when it cannot. [[Lister]] must be installed below the source.
-pub fn broken_rules(source: str, address: str, bad_address: str, put: (Situation, bool) -> bool) -> str needs { std.sys.Clock, shunt.Source, std.sys.Fs } {
+pub fn broken_rules(source: str, address: str, bad_address: str, put: (Situation, bool) -> bool) -> str needs { std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
     let can = shunt.Source.abilities(source) catch { why => return "abilities: $why" }
     let lines: Vec<str> = []
     let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), listing: can.listing }
@@ -137,7 +137,7 @@ priv fn after_refreshing() -> Vec<(Situation, str)> {
 
 /// What the operation gives in this situation, in an empty local folder, and what reading gives when
 /// the server is fine again.
-priv fn tried(folder: shunt.Folder, op: str, now: Situation, later: bool, put: (Situation, bool) -> bool) -> (str, str) needs { std.sys.Clock, shunt.Source, std.sys.Fs } {
+priv fn tried(folder: shunt.Folder, op: str, now: Situation, later: bool, put: (Situation, bool) -> bool) -> (str, str) needs { std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
     provide { std.sys.MemFs } {
         let _ = put(.Fine, false)
         if folder.data is .Locked(lockfile) {

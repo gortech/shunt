@@ -33,18 +33,37 @@ priv fn abilities_at(folders: CheckedFolders, path: str) -> Abilities needs { So
     let folder: view Folder = folders.list[i]
     let .Some(can) = abilities_of(folder)? else { fail unusable(folder, "no source named `${folder.source}` is installed") }
     // The start has refused `listing: true` on a source without listings. Parts of a file cannot be compared with the checksum of the whole.
-    Abilities { listing: folder.listing, checksums: can.checksums && folder.fetch is .Whole, ..can }
+    Abilities { listing: folder.listing, checksums: can.checksums && folder.fetch is .Whole, writes: folder.writes, checks_deleting: folders.checks_deleting[i], ..can }
 }
 
 /// A folder whose source is not installed passes, because a locked one with all its files needs none.
-priv fn usable_folders() -> CheckedFolders needs { FolderList, Source } fails { Folder.Error } {
+priv fn usable_folders() -> CheckedFolders needs { FolderList, Source, Writer } fails { Folder.Error } {
     let folders = FolderList.folders()
-    for folder in folders.list {
+    for i in 0..folders.list.len() {
+        let folder: view Folder = folders.list[i]
         let .Some(can) = abilities_of(folder)? else { continue }
         if folder.listing && !can.listing { fail unusable(folder, "`listing: true`, but the source `${folder.source}` cannot list folders") }
         if folder.fetch is .Pieces && can.versions is .Never { fail unusable(folder, "`fetch: .Pieces`, but the source `${folder.source}` never gives versions") }
+        if !(folder.writes is .Nothing) { folders.checks_deleting[i] = tested(folder)?.deleting }
     }
     folders
+}
+
+/// Without these checks, somebody else's change could be lost without a word.
+priv fn tested(folder: Folder) -> Writer.Checks needs { Writer } fails { Folder.Error } {
+    let checks = Writer.checks(top_of(folder), folder.writes) catch {
+        Source.Error.NoSource => fail unusable(folder, "it is writable, but the source `${folder.source}` can only read"),
+        why => fail unusable(folder, "it is writable, but the source `${folder.source}` does not say whether it checks for changes: $why"),
+    }
+    if !checks.replacing { fail unusable(folder, "it is writable, but the source `${folder.source}` replaces files without checking whether somebody has changed them") }
+    if folder.writes is .Delete && folder.strict && !checks.deleting {
+        fail unusable(folder, "`writes: .Delete`, but the source `${folder.source}` deletes files without checking whether somebody has changed them. With `strict: false`, shunt compares directly before it deletes, and a change in that short moment is lost")
+    }
+    checks
+}
+
+priv fn top_of(folder: Folder) -> Source.Place {
+    Source.Place { source: folder.source.clone(), address: folder.address.clone(), name: "" }
 }
 
 priv fn abilities_of(folder: Folder) -> Option<Abilities> needs { Source } fails { Folder.Error } {

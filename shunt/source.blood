@@ -65,6 +65,10 @@ pub struct Abilities {
     pub old_versions: Abilities.Often
     /// It compares whole files with a checksum that the service publishes.
     pub checksums: bool
+    /// What the program may change. A source leaves this and the next one out: they come from the folder.
+    pub writes: Folder.Level = .Nothing
+    /// The service checks that nobody has changed a file when it deletes it.
+    pub checks_deleting: bool = false
 }
 
 /// Why a source could not answer.

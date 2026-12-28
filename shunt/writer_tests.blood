@@ -1,0 +1,168 @@
+namespace shunt
+
+/// How the scripted source behaves when it is written to.
+pub struct Writing {
+    checks: Result<Writer.Checks, Source.Error> = .Ok(Writer.Checks { replacing: true, deleting: true })
+    /// The levels that `checks` was asked about.
+    asked: Vec<Folder.Level> = []
+    /// Everything that was changed, such as `put a/f` and `delete a/f`.
+    done: Vec<str> = []
+    /// The names whose details went along, `new<old`.
+    likes: Vec<str> = []
+    /// So many answers get lost after the change was made.
+    lost: u64 = 0
+    /// So many requests fail before anything is changed.
+    refused: u64 = 0
+    /// Fails changes of these files, by name.
+    broken: Map<str, Source.Error> = Map.new()
+    /// The connection is gone after so many changes.
+    ends_after: Option<u64> = .None
+    /// What another program saves directly before the next change, or without text deletes.
+    meanwhile: Option<(str, Option<str>)> = .None
+    compares: bool = true
+    compared: Vec<str> = []
+}
+
+pub layer Writer.Scripted(server: Shared<Mutex<Server>>): Writer needs { Writer } {
+    fn checks(_folder: Source.Place, level: Folder.Level) -> Writer.Checks fails { Source.Error } {
+        Shared.with_mutex(server) { mut s =>
+            s.writer.asked.push(level)
+            s.writer.checks.clone()?
+        }
+    }
+    fn change(_source: str, changes: Vec<Writer.Change>) -> Vec<Option<Source.Described>> fails { Source.Error } {
+        Shared.with_mutex(server) { mut s => [make_change(mut s, changes[0])?] }
+    }
+    fn same(file: Source.Place, known: Source.Described, bytes: [u8]) -> Option<bool> fails { Source.Error } {
+        Shared.with_mutex(server) { mut s =>
+            s.writer.compared.push(file.name.clone())
+            if !s.writer.compares { return .None }
+            if version_at(s, file.name) != known.version { fail .Changed }
+            .Some(s.files.lookup(file.name) == .Some(bytes.to_vec()))
+        }
+    }
+}
+
+priv fn version_at(s: Server, name: str) -> Option<str> {
+    if s.files.contains(name) { given(s.versions.lookup(name) ?? s.version) } else { .None }
+}
+
+priv fn set_file(mut s: Server, name: str, bytes: Option<Vec<u8>>) {
+    match bytes {
+        .Some(new) => {
+            s.files.insert(name.clone(), new.clone())
+            s.asked += 1
+            s.versions.insert(name.clone(), "w${s.asked}")
+        },
+        .None => {
+            let _ = s.files.remove(name)
+            let _ = s.versions.remove(name)
+        },
+    }
+}
+
+priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+    let name = change.file.name.clone()
+    if std.mem.take(mut s.writer.meanwhile) is .Some((other, text)) {
+        set_file(mut s, other, if text is .Some(now) { .Some(std.bytes.of_str(now)) } else { .None })
+    }
+    if s.writer.refused > 0 {
+        s.writer.refused -= 1
+        fail .Busy("not now")
+    }
+    if s.writer.broken.lookup(name) is .Some(failure) { fail failure }
+    if s.writer.ends_after is .Some(left) {
+        if left == 0 { fail .Unreachable("the connection is gone") }
+        s.writer.ends_after = .Some(left - 1)
+    }
+    let expected: Option<str> = match change.was { .Some(known) => known.version.clone(), .None => .None }
+    if s.files.contains(name) != (change.was is .Some(_)) || version_at(s, name) != expected {
+        if !(change.bytes is .None && s.writer.checks is .Ok(checks) && !checks.deleting) { fail .Changed }
+    }
+    set_file(mut s, name, change.bytes)
+    s.writer.done.push("${if change.bytes is .None { "delete" } else { "put" }} $name")
+    if change.like is .Some((origin, _)) { s.writer.likes.push("$name<${origin.name}") }
+    if s.writer.lost > 0 {
+        s.writer.lost -= 1
+        fail .Unreachable("no answer")
+    }
+    let .Some(now) = change.bytes else { return .None }
+    .Some(Source.Described { size: now.len(), version: version_at(s, name) })
+}
+
+priv fn start_of(server: Shared<Mutex<Server>>, folders: Vec<Folder>) -> str {
+    try {
+        provide { Folders(folders), Source.Scripted(server), Writer.Scripted(server) } {
+            let _ = usable_folders()?
+            "started"
+        }
+    } catch { Folder.Error { path, why } => "$path: $why" }
+}
+
+priv fn checking(server: Shared<Mutex<Server>>, checks: Result<Writer.Checks, Source.Error>) {
+    Shared.with_mutex(server) { mut s => s.writer.checks = checks.clone() }
+}
+
+test "a folder without a level asks nothing about writing" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    checking(server, .Err(.Unreachable("no route")))
+    assert start_of(server, [data()]) == "started"
+    assert Shared.with_mutex(server) { mut s => s.writer.asked.is_empty() }
+}
+
+test "a source that only reads cannot have a writable folder" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    let why = try {
+        provide { std.sys.MemFs, Folders([Folder { writes: .Add, ..data() }]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } { "started" }
+    } catch { Folder.Error { path, why } => "$path: $why" }
+    assert why == "/data: it is writable, but the source `far` can only read"
+}
+
+test "a locked folder cannot be writable" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    assert start_of(server, [Folder { writes: .Add, data: .Locked("/lock"), ..data() }]).contains("cannot be writable")
+}
+
+test "a service that replaces without checking is refused at every level" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    checking(server, .Ok(Writer.Checks { replacing: false, deleting: true }))
+    for writes in [Folder.Level.Add, .Replace, .Delete] {
+        assert start_of(server, [Folder { writes, strict: false, ..data() }]).contains("replaces files without checking")
+    }
+}
+
+test "a service that deletes without checking is refused only by a strict folder that deletes" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    checking(server, .Ok(Writer.Checks { replacing: true, deleting: false }))
+    assert start_of(server, [Folder { writes: .Replace, ..data() }]) == "started"
+    assert start_of(server, [Folder { writes: .Delete, strict: false, ..data() }]) == "started"
+    assert start_of(server, [Folder { writes: .Delete, ..data() }]).contains("`strict: false`")
+}
+
+test "a start without a clear answer about the checks fails with the reason" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    for failure in [Source.Error.Busy("too much to do"), .Forbidden, .Unreachable("no route")] {
+        checking(server, .Err(failure.clone()))
+        assert start_of(server, [Folder { writes: .Add, ..data() }]).contains("$failure")
+    }
+}
+
+test "each folder is checked for its own level and tells it" {
+    let server = serving("f", "abc")
+    defer Shared.release_mutex<Server>(move server)
+    checking(server, .Ok(Writer.Checks { replacing: true, deleting: false }))
+    let folders: Vec<Folder> = [Folder { writes: .Add, ..data() }, Folder { path: "/more", writes: .Delete, strict: false, ..data() }, Folder { path: "/read", ..data() }]
+    provide { std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        assert Shared.with_mutex(server) { mut s => s.writer.asked.clone() } == [Folder.Level.Add, .Delete]
+        assert Control.abilities("/data")?.writes is .Add
+        assert Control.abilities("/more/x")?.writes is .Delete
+        assert !Control.abilities("/more/x")?.checks_deleting
+        assert Control.abilities("/read")?.writes is .Nothing
+    }
+}

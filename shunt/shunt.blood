@@ -7,7 +7,7 @@ namespace shunt
 ///
 /// Every operation is written out. Forwarding the rest with `..` would send any operation that
 /// is forgotten here, or added to Blood later, to the real disk.
-pub layer Remote: std.sys.Fs, Control needs { std.sys.Fs, std.sys.Clock, FolderList, Source } fails { Folder.Error } {
+pub layer Remote: std.sys.Fs, Control needs { std.sys.Fs, std.sys.Clock, FolderList, Source, Writer } fails { Folder.Error } {
     let folders: CheckedFolders = usable_folders()?
     let log: Shared<Mutex<Log>> = new_log()
     let state: Shared<Mutex<State>> = new_state()
@@ -104,7 +104,7 @@ priv fn look(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
     let (i, name, inner) = match find(folders, path) {
         .File { folder, name } => (folder, name.clone(), false),
         .Inner { folder, name } if folders.list[folder].listing => (folder, name.clone(), true),
-        .Root(folder) => return .Folder(Source.Place { source: folders.list[folder].source.clone(), address: folders.list[folder].address.clone(), name: "" }),
+        .Root(folder) => return .Folder(top_of(folders.list[folder])),
         _ => fail refuse_path(folders, log, op, path, .NotSupported, std.os.ENOTDIR),
     }
     let folder: view Folder = folders.list[i]
