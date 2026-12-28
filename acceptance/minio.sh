@@ -34,6 +34,32 @@ mc admin policy create it reads /dev/stdin <<'POLICY'
 POLICY
 mc admin policy attach it reads --user reader
 
+# Anyone may read and write here, so that the tests can look at what shunt has done.
+mc mb it/written
+mc anonymous set public it/written
+mc admin user add it writer writer-secret
+mc admin policy create it writes /dev/stdin <<'POLICY'
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        { "Effect": "Allow", "Action": ["s3:GetObject", "s3:ListBucket", "s3:PutObject", "s3:DeleteObject"], "Resource": ["arn:aws:s3:::written", "arn:aws:s3:::written/*"] }
+    ]
+}
+POLICY
+mc admin policy attach it writes --user writer
+mc mb it/dropbox
+printf 'there already' | mc pipe it/dropbox/old.txt
+mc admin user add it blind blind-secret
+mc admin policy create it drops /dev/stdin <<'POLICY'
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        { "Effect": "Allow", "Action": ["s3:PutObject"], "Resource": ["arn:aws:s3:::dropbox/*"] }
+    ]
+}
+POLICY
+mc admin policy attach it drops --user blind
+
 keys=$(curl --silent --show-error --fail --aws-sigv4 aws:amz:us-east-1:sts --user reader:reader-secret \
     --data 'Action=AssumeRole&Version=2011-06-15&DurationSeconds=900' "$service/")
 part() { printf '%s' "$keys" | tr -d '\n' | sed "s:.*<$1>\(.*\)</$1>.*:\1:"; }

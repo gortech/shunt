@@ -1,0 +1,87 @@
+namespace acceptance
+
+/// What happens at the server between the moment when the program looks at a file and the moment when its
+/// change arrives.
+@derive(Copy, Eq, Show)
+pub enum Trouble {
+    None
+    /// Another program saves the file, or adds it.
+    Saved
+    Deleted
+    /// The key may read, but not change anything.
+    MayNotWrite
+    /// The key is wrong from now on.
+    Refused
+    Busy(u16)
+    /// The change is made, and then the connection breaks.
+    LostAnswer
+    NoConnection
+}
+
+pub const THEIRS: str = "from another program"
+pub const MINE: str = "from this program"
+
+/// The rules for changes that this source breaks, one per line. No line means that all is well.
+///
+/// `reset` gives the server the file `f` with the text [[OLD]] and nothing else, `put` brings it into trouble,
+/// and `now` tells what a file has there.
+pub fn broken_writing_rules(source: str, address: str, reset: () -> (), put: (Trouble) -> (), now: (str) -> Option<str>) -> str needs { std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
+    let lines: Vec<str> = []
+    for which in [shunt.Folder.Data.Newest, .Kept, .Recording("/data.lock")] {
+        for (op, trouble, want, left) in after_changes() {
+            let name = if op == "add" { "n" } else { "f" }
+            reset()
+            let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), writes: .Delete, data: which.clone(), retries: shunt.Folder.Retries { tries: 2 } }
+            let how = "$op, $trouble, ${data_name(which)}"
+            provide { std.sys.MemFs } {
+                provide { shunt.FolderList = shunt.Folders([folder]), shunt.Remote } {
+                    if (try std.sys.Fs.exists("/data/$name")) != .Ok(name == "f") { lines.push("$how: it is not found before") }
+                    put(trouble)
+                    let got = what_happens(op, "/data/$name")
+                    if got != want { lines.push("$how: $got, not $want") }
+                    put(.None)
+                    let there = now(name) ?? "nothing"
+                    if there != left { lines.push("$how: then the server has $there, not $left") }
+                    let read = std.sys.Fs.read_text("/data/$name") catch { _ => "nothing" }
+                    if want == "done" && read != left { lines.push("$how: then the program reads $read, not $left") }
+                }
+            } catch { shunt.Folder.Error { why, .. } => lines.push("$how: $why") }
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Each change in each trouble, what the program gets, and what the server has then.
+priv fn after_changes() -> Vec<(str, Trouble, str, str)> {
+    let out: Vec<(str, Trouble, str, str)> = [
+        ("add", .None, "done", MINE), ("add", .Saved, "Changed", THEIRS), ("add", .LostAnswer, "done", MINE),
+        ("replace", .None, "done", MINE), ("replace", .Saved, "Changed", THEIRS), ("replace", .Deleted, "Changed", "nothing"), ("replace", .LostAnswer, "done", MINE),
+        ("delete", .None, "done", "nothing"), ("delete", .Saved, "Changed", THEIRS), ("delete", .Deleted, "done", "nothing"), ("delete", .LostAnswer, "done", "nothing"),
+        ("rename", .None, "done", "nothing"),
+    ]
+    for (op, left) in [("add", "nothing"), ("replace", OLD), ("delete", OLD)] {
+        out.push((op.clone(), .MayNotWrite, "Forbidden", left.clone()))
+        out.push((op.clone(), .Refused, "Refused", left.clone()))
+        // For a new name, shunt asks first whether it is a folder, so nothing was sent.
+        out.push((op.clone(), .NoConnection, if op == "add" { "Unreachable" } else { "nobody knows" }, left.clone()))
+        for status in [409u16, 429, 500, 503] { out.push((op.clone(), .Busy(status), "Busy $status", left.clone())) }
+    }
+    out
+}
+
+priv fn what_happens(op: str, path: str) -> str needs { shunt.Control, std.sys.Fs } {
+    try {
+        match op {
+            "delete" => std.sys.Fs.remove(path)?,
+            "rename" => std.sys.Fs.rename(path, "/data/new name")?,
+            _ => std.sys.write_text(path, MINE)?,
+        }
+        "done"
+    } catch {
+        e => match shunt.Control.why(e.path) {
+            .Some(shunt.Cause { why: .Source(failure), .. }) => name_of(failure),
+            .Some(shunt.Cause { why: .MayHaveArrived(_), .. }) => "nobody knows",
+            other => "$other",
+        }
+    }
+}

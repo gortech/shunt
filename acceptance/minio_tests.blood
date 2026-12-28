@@ -129,3 +129,127 @@ test "a folder in a bucket is refreshed, and then its older copies are removed" 
         assert shunt.clean(kept, lockfiles: [lockfile])? == 0
     }
 }
+
+priv fn written_url(name: str) -> str needs { std.sys.Env } { "${setting("SERVICE")}/written/$name" }
+
+/// What anyone sees of a file in the bucket, without shunt.
+priv fn in_bucket(name: str) -> str needs { std.sys.Env, http.Client } fails { http.ClientError } {
+    let reply = http.Client.get(written_url(name))?
+    if reply.status == 200 { std.text.from_utf8_lossy(reply.body) } else { "${reply.status}" }
+}
+
+priv fn writer() -> shunt.s3.Config needs { std.sys.Env } {
+    shunt.s3.Config { endpoint: .Some(setting("SERVICE")), keys: .Some(shunt.s3.Keys { id: "writer", secret: std.Redacted.new("writer-secret") }) }
+}
+
+/// Why a program with this folder does not start.
+priv fn start_with(folder: shunt.Folder, config: shunt.s3.Config) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
+    let folders: Vec<shunt.Folder> = [folder.clone()]
+    provide { shunt.Folders(folders), shunt.s3.Source("private", config), shunt.Remote } { "started" } catch { shunt.Folder.Error { why, .. } => why }
+}
+
+@tag("minio")
+@timeout(ms: 120_000)
+test "files are added, replaced, renamed and deleted in a real bucket" {
+    provide { Here, http.ClientFetch(local()) } {
+        let request = http.ClientRequest.put(written_url("one/logo.png")).with_bytes_body(std.bytes.of_str("old"))
+        let details = [("content-type", "image/png"), ("cache-control", "max-age=60"), ("content-language", "de"), ("content-disposition", "inline"), ("x-amz-meta-note", "two  spaces, and a comma")]
+        for (name, value) in details { request.headers.set(name, value)? }
+        assert http.Client.execute(request)?.status == 200
+        let strict = shunt.Folder { path: "/data", source: "private", address: "s3://written/one", writes: .Delete, listing: true }
+        assert start_with(strict, writer()).contains("`strict: false`")
+        assert start_with(shunt.Folder { writes: .Replace, ..strict.clone() }, writer()) == "started"
+
+        provide { shunt.Folders([shunt.Folder { strict: false, ..strict.clone() }]), shunt.s3.Source("private", writer()), shunt.Remote } {
+            // The checks at the start have left nothing.
+            assert std.sys.Fs.list("/data")?.len() == 1
+            std.sys.write_text("/data/logo.png", "new logo")?
+            std.sys.write_text("/data/sub/a#b %41+é.txt", "odd")?
+            std.sys.Fs.write_atomic("/data/plain.txt", std.bytes.of_str("plain"))?
+            assert in_bucket("one/logo.png")? == "new logo" && in_bucket("one/plain.txt")? == "plain"
+            assert std.sys.Fs.read_text("/data/sub/a#b %41+é.txt")? == "odd"
+            std.sys.Fs.rename("/data/logo.png", "/data/renamed.png")?
+            assert in_bucket("one/logo.png")? == "404"
+            let reply = http.Client.head(written_url("one/renamed.png"))?
+            for (name, value) in details { assert (reply.headers.get(name) ?? "") == value }
+
+            // Somebody else saves the file after this program has read it.
+            assert std.sys.Fs.read_text("/data/plain.txt")? == "plain"
+            assert http.Client.put(written_url("one/plain.txt"), .Bytes { data: std.bytes.of_str("theirs") })?.status == 200
+            assert (try std.sys.write_text("/data/plain.txt", "mine")).is_err()
+            assert (try std.sys.Fs.remove("/data/plain.txt")).is_err()
+            assert shunt.Control.why("/data/plain.txt") is .Some(shunt.Cause { why: .Source(.Changed), .. })
+            assert in_bucket("one/plain.txt")? == "theirs"
+        }
+    }
+}
+
+@tag("minio")
+@timeout(ms: 120_000)
+test "of many programs that replace one file at once, one wins" {
+    provide { Here, http.ClientFetch(local()) } {
+        for name in ["new.txt", "there.txt"] {
+            if name == "there.txt" { assert http.Client.put(written_url("race/$name"), .Bytes { data: std.bytes.of_str("old") })?.status == 200 }
+            let ready: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+            defer Shared.release_mutex<u64>(move ready)
+            let config = writer()
+            let won = std.tasks.for_n_bounded(16, 16) { i =>
+                let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "private", address: "s3://written/race", writes: .Replace }]
+                provide { shunt.Folders(folders), shunt.s3.Source("private", config), shunt.Remote } {
+                    let _ = try std.sys.Fs.exists("/data/$name")
+                    Shared.with_mutex(ready) { mut n => n += 1 }
+                    while Shared.with_mutex(ready, { mut n => n }) < 16 { std.sys.Clock.sleep(std.time.millis(1)) }
+                    (try std.sys.write_text("/data/$name", "program $i")).is_ok()
+                } catch { _ => false }
+            }
+            assert won.filter { it => it }.len() == 1
+            for i in 0..16 { if won[i] { assert in_bucket("race/$name")? == "program $i" } }
+        }
+    }
+}
+
+@tag("minio")
+@timeout(ms: 120_000)
+test "a set of changes arrives in a real bucket, with a database in it" {
+    provide { Here, http.ClientFetch(local()) } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        make_database(tmp.join("items.db")?, "old", 2_000)?
+        assert http.Client.put(written_url("set/items.db"), .Bytes { data: std.sys.Fs.read(tmp.join("items.db")?)? })?.status == 200
+        let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "private", address: "s3://written/set", writes: .Delete, strict: false, listing: true, keep: .Folder(tmp.join("kept")?) }]
+        provide { shunt.Folders(folders), shunt.s3.Source("private", writer()), shunt.Remote } {
+            let changes = shunt.start()
+            let (said, saved) = provide { shunt.Unsent(changes.inside()) } {
+                (two_connections("/data/items.db"), try { for i in 0..100 { std.sys.write_text("/data/many/$i.txt", "file $i")? } })
+            }
+            let before = try http.Client.head(written_url("set/many/1.txt"))
+            let failed = shunt.publish(move changes)
+            saved?
+            assert said == "busy, then 2003 rows" && failed.is_empty()
+            assert before?.status == 404
+            assert row_count("/data/items.db") == "2003 5000 \n"
+            assert std.sys.Fs.list("/data/many")?.len() == 100 && in_bucket("set/many/99.txt")? == "file 99"
+
+            let second = shunt.start()
+            let moved = provide { shunt.Unsent(second.inside()) } { try std.sys.Fs.rename("/data/many", "/data/other") }
+            let left = shunt.publish(move second)
+            moved?
+            assert left.is_empty()
+            let entries = std.sys.Fs.list("/data")?.map { entry => entry.name.clone() }
+            entries.sort()
+            assert entries == ["items.db", "other"] && std.sys.Fs.list("/data/other")?.len() == 100
+        }
+    }
+}
+
+@tag("minio")
+@timeout(ms: 60_000)
+test "a key that may not read cannot write either, and the program learns why" {
+    provide { Here, http.ClientFetch(local()) } {
+        let config = shunt.s3.Config { endpoint: .Some(setting("SERVICE")), keys: .Some(shunt.s3.Keys { id: "blind", secret: std.Redacted.new("blind-secret") }) }
+        provide { shunt.Folders([shunt.Folder { path: "/data", source: "private", address: "s3://dropbox", writes: .Add }]), shunt.s3.Source("private", config), shunt.Remote } {
+            assert (try std.sys.write_text("/data/new.txt", "1")).is_err()
+            assert shunt.Control.why("/data/new.txt") is .Some(shunt.Cause { why: .Source(.Forbidden), .. })
+        }
+    }
+}

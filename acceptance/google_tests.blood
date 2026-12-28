@@ -151,3 +151,40 @@ test "the token from a key file can only read, and a damaged key is refused" {
         assert outcome(read_google("/lenient/readers.txt", spoiled, .Newest)) == "Refused"
     }
 }
+
+@tag("google")
+@timeout(ms: 300_000)
+test "files are added, replaced, renamed and deleted in a Google bucket, also as a set" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        let owner = google("OWNER")
+        let config = account()?
+        assert upload("written/there.txt", std.bytes.of_str("old"), owner)?.status == 200
+        let folder = shunt.Folder { path: "/data", source: "google", address: "gs://${google("FILES")}/written", writes: .Delete, listing: true }
+        provide { shunt.Folders([folder]), shunt.gcs.Source("google", config), shunt.Remote } {
+            std.sys.write_text("/data/new/a#b %41+é.txt", "odd")?
+            assert std.sys.Fs.read_text("/data/new/a#b %41+é.txt")? == "odd"
+            std.sys.write_text("/data/there.txt", "replaced")?
+            std.sys.Fs.rename("/data/there.txt", "/data/renamed.txt")?
+            assert std.sys.Fs.read_text("/data/renamed.txt")? == "replaced" && !std.sys.Fs.exists("/data/there.txt")?
+
+            // Somebody else saves the file after this program has read it.
+            assert upload("written/renamed.txt", std.bytes.of_str("theirs"), owner)?.status == 200
+            assert (try std.sys.write_text("/data/renamed.txt", "mine")).is_err()
+            assert (try std.sys.Fs.remove("/data/renamed.txt")).is_err()
+            assert shunt.Control.why("/data/renamed.txt") is .Some(shunt.Cause { why: .Source(.Changed), .. })
+            assert std.sys.Fs.read_text("/data/renamed.txt")? == "theirs"
+
+            let changes = shunt.start()
+            let saved = provide { shunt.Unsent(changes.inside()) } {
+                try {
+                    for i in 0..40 { std.sys.write_text("/data/many/$i.txt", "file $i")? }
+                    std.sys.Fs.remove("/data/renamed.txt")?
+                }
+            }
+            let failed = shunt.publish(move changes)
+            saved?
+            assert failed.is_empty()
+            assert std.sys.Fs.list("/data/many")?.len() == 40 && !std.sys.Fs.exists("/data/renamed.txt")?
+        }
+    }
+}

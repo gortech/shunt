@@ -33,6 +33,7 @@ priv fn tour(top: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError 
         let _ = try std.sys.Fs.remove("$top/missing")
     }
     out.push("open in a missing file ${open_kind("$top/there/x", .ReadWriteCreate) is .None}")
+    out.push("write into a file ${(try std.sys.Fs.write("$top/there/x", bytes("1"))).is_ok()}")
     out.push("open a folder ${open_kind("$top/dir", .ReadWrite) is .None}")
     // A file that is removed while it is open goes on.
     if true {
@@ -48,6 +49,7 @@ priv fn tour(top: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError 
     out.push("rename ${gave(try std.sys.Fs.rename("$top/there", "$top/dir/moved"))} ${text_at("$top/dir/moved")} ${text_at("$top/there")}")
     out.push("rename over ${gave(try std.sys.Fs.rename("$top/dir/b", "$top/dir/moved"))} ${text_at("$top/dir/moved")}")
     out.push("rename onto itself ${gave(try std.sys.Fs.rename("$top/a", "$top/a"))} ${text_at("$top/a").len()}")
+    out.push("write over a folder ${(try std.sys.Fs.write("$top/dir", bytes("1"))).is_ok()}")
     out.push("rename a missing one ${gave(try std.sys.Fs.rename("$top/no", "$top/yes"))}")
     out.push("list ${listed_at(top)} | ${listed_at("$top/dir")} | ${listed_at("$top/no")}")
     std.sys.Fs.write_atomic("$top/dir/b", bytes("atomic"))?
@@ -60,7 +62,7 @@ priv fn tour(top: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError 
     out.push("rename a folder ${gave(try std.sys.Fs.rename("$top/dir", "$top/moved"))} ${listed_at("$top/moved")} ${listed_at("$top/moved/sub")} ${text_at("$top/moved/sub/c")}")
     out.push("onto a full one ${(try std.sys.Fs.rename("$top/moved", "$top/x")).is_ok()}, into itself ${(try std.sys.Fs.rename("$top/moved", "$top/moved/in")).is_ok()}")
     out.push("the old name ${std.sys.Fs.exists("$top/dir")?} ${std.sys.Fs.exists("$top/dir/b")?} ${text_at("$top/dir/sub/c")}")
-    out.push("remove a tree ${gave(try std.sys.Fs.remove_tree("$top/moved"))}, again ${gave(try std.sys.Fs.remove_tree("$top/moved"))}")
+    out.push("remove a tree ${gave(try std.sys.Fs.remove_tree("$top/moved"))}, again ${gave(try std.sys.Fs.remove_tree("$top/moved"))}, then ${std.sys.Fs.exists("$top/moved")?} ${std.sys.Fs.exists("$top/moved/sub")?} ${listed_at(top)}")
     std.sys.Fs.make_dir_all("$top/moved/sub")?
     std.sys.Fs.write("$top/moved/sub/new", bytes("n"))?
     out.push("list ${listed_at(top)} | ${listed_at("$top/moved")} | ${listed_at("$top/moved/sub")}")
@@ -256,5 +258,22 @@ test "a folder that cannot be listed at the source is not renamed or removed" {
             }
         }
         dropped(move changes4, move result4)?
+    }
+}
+
+test "a set does not mix the version that it saw with a refreshed one" {
+    let server = serving_all([("f", "old"), ("g", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([Folder { data: .Kept, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        provide { Unsent(changes.inside()) } {
+            assert text_at("/data/f") == "old"
+            elsewhere(server, "f", .Some("newer"))
+            assert Control.refresh("/data/f") is .None
+            assert kind_of(try std.sys.Fs.read("/data/f")) is .Some(.Other { .. })
+            assert why_not("/data/f") == .Some(.Source(.Changed))
+        }
+        discard(move changes)
+        assert text_at("/data/f") == "newer"
     }
 }

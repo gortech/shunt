@@ -113,7 +113,7 @@ test "after a lost answer, another program's file is not taken for one's own" {
         writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
         assert kind_of(try std.sys.write_text("/data/f", "new")) is .Some(.Other { .. })
         assert why_not("/data/f") == .Some(.Source(.Unreachable("gone")))
-        elsewhere(server, "f", .Some("her"))
+        writing(server) { mut w => w.meanwhile = .Some(("f", .Some("her"))) }
         assert kind_of(try std.sys.write_text("/data/f", "new")) is .Some(.Other { .. })
         assert why_not("/data/f") == .Some(.Source(.Changed))
     }
@@ -245,7 +245,7 @@ priv fn save_first(folders: CheckedFolders, state: Shared<Mutex<State>>, waiting
 }
 
 test "an answer that was on its way during a save is not remembered" {
-    for how in [Folder.Data.Kept, .Recording("/lock")] {
+    for how in [Folder.Data.Newest, .Kept, .Recording("/lock")] {
         for question in ["list the folder", "list the one above", "refresh the folder", "refresh the file", "look"] {
             let server = serving_all([("dir/old", "1"), ("dir/new", "2")])
             defer Shared.release_mutex<Server>(move server)
@@ -273,11 +273,14 @@ test "an answer that was on its way during a save is not remembered" {
                         _ => { let _ = try stat_path(folders, log, state, 0, "stat", "/data/dir/new") },
                     }
                 }
+                if how is .Newest {
+                    // The next save relies on the last one, and not on the older answer.
+                    write_path(folders, log, state, 0, "write", "/data/dir/new", bytes("last"), .None)?
+                    continue
+                }
                 let names = list_path(folders, log, state, 0, "list", "/data/dir")?.map { entry => entry.name.clone() }
                 assert names == ["new", "old"]
                 assert read_file(folders, log, state, 0, "read", "/data/dir/new")? == bytes("newest")
-                // The next save relies on the last one, and not on the older answer.
-                write_path(folders, log, state, 0, "write", "/data/dir/new", bytes("last"), .None)?
             }
         }
     }
@@ -295,4 +298,56 @@ test "a deletion that was lost on its way back does not delete another program's
         let _ = try std.sys.Fs.remove("/data/f")
         assert at_source(server, "f") == .Some("theirs")
     }
+}
+
+/// Another task of the program saves `dir/new` directly after the first change.
+priv layer Writer.Between(folders: CheckedFolders, state: Shared<Mutex<State>>, waiting: Shared<Mutex<bool>>): Writer needs { std.sys.Clock, std.sys.Fs, Source, Writer } {
+    fn change(source: str, changes: Vec<Writer.Change>) -> Vec<Option<Source.Described>> fails { Source.Error } {
+        let now = Writer.change(source, changes)?
+        save_first(folders, state, waiting)?
+        now
+    }
+    ..
+}
+
+test "a rename does not delete what another task has just saved under the old name" {
+    let server = serving_all([("dir/new", "1")])
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    let waiting = Shared.new_mutex<bool>(true)
+    defer Shared.release_mutex<bool>(move waiting)
+    let folders = checked_folders([open_to(.Delete)])?
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
+        provide { Writer.Between(folders, state, waiting) } {
+            assert kind_of(try rename_path(folders, log, state, 0, "rename", "/data/dir/new", "/data/moved")) is .Some(_)
+        }
+        assert last_in(log, 1)[0].why == .BothNames(.Changed)
+        assert at_source(server, "dir/new") == .Some("newest") && at_source(server, "moved") == .Some("1")
+    }
+}
+
+test "of two answers about one file, a set relies on the first and other code on the last" {
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    let set = provide { std.sys.Clock.Fixed } { start_in(state, 0) }
+    let file = Source.Place { source: "far", address: "x://y", name: "dir/f" }
+    for version in ["1", "2"] { for at in [0u64, set] { tell(state, at, file, .There(Source.Described { size: 1, version: .Some(version.clone()) }), 0) } }
+    let relied = versions_relied_on(state, set, file)
+    assert relied == ("2", "1")
+    let other = Source.Place { name: "dir/g", ..file.clone() }
+    for names in ["f", "f g"] {
+        for at in [0u64, set] { tell_listing(state, at, above(file), names.split(" ").map { name => Source.Entry { name: name.clone(), is_folder: false } }, 0) }
+    }
+    assert Shared.with_mutex(state) { mut s => relied_on(s, set, other) } == .Some(.Missing)
+    assert Shared.with_mutex(state) { mut s => relied_on(s, 0, other) } is .None
+}
+
+priv fn versions_relied_on(state: Shared<Mutex<State>>, set: u64, file: Source.Place) -> (str, str) { (version_relied_on(state, 0, file), version_relied_on(state, set, file)) }
+
+priv fn version_relied_on(state: Shared<Mutex<State>>, set: u64, file: Source.Place) -> str {
+    let seen = Shared.with_mutex(state) { mut s => relied_on(s, set, file) }
+    if seen is .Some(.There(known)) { (known.version ?? "").clone() } else { "none" }
 }
