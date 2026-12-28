@@ -1,6 +1,6 @@
 namespace shunt.hf
 
-/// How to reach Hugging Face. Without a token, only public repositories can be read.
+/// How to reach Hugging Face. Without a token, only public repositories can be read, and nothing can be written.
 pub struct Config {
     /// shunt never looks for a token by itself, and never leaves it out when it is refused.
     pub token: Option<std.Redacted<str>> = .None
