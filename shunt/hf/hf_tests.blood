@@ -79,6 +79,17 @@ priv fn read(folder: shunt.Folder, config: Config, name: str) -> (str, str) need
     } catch { shunt.Folder.Error { why, .. } => (why, "") }
 }
 
+test "a file has the date of the commit that last changed it" {
+    for address in ["hf://datasets/o/n", "hf://datasets/o/n@$OLD"] {
+        for (given, want) in [("2024-01-30T07:41:18.000Z", Option<std.time.Timestamp>.Some(std.time.Timestamp { ns: 1_706_600_478_000_000_000 })), ("d", .None)] {
+            provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", Config {}) } {
+                answer(reply(200, [], "[${std.text.replace(entry("f", 5, HELLO_GIT, OLD), "\"d\"", "\"$given\"")}]"))
+                assert shunt.Source.describe(place(address, "f"))? == shunt.Source.Described { size: 5, version: .Some("$OLD-$HELLO_GIT"), modified: want }
+            }
+        }
+    }
+}
+
 test "an address names a repository, a branch and a folder" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", Config {}) } {
         for (address, repo, branch, start) in [
@@ -169,7 +180,7 @@ test "a repository can use SHA-256 for its commits and hashes" {
             assert read(data(), Config {}, "f").0 == want
             // In the address, it is a commit like any other.
             serve(reply(500, [], ""), reply(200, [], body), commit)
-            on("${HUB}api/datasets/o/n/tree/$commit?limit=1000", reply(200, [], question))
+            on("${HUB}api/datasets/o/n/tree/$commit?expand=true&limit=100", reply(200, [], question))
             let folder = shunt.Folder { address: "hf://datasets/o/n@$commit", ..data() }
             for _ in 0..2 { assert read(folder, Config {}, "f").0 == want }
         }
@@ -193,7 +204,7 @@ test "bytes with another hash are not used, and not kept" {
             serve(about(5, hash, OLD), reply(200, [], "hellO"), OLD)
             let (got, told) = read(shunt.Folder { keep: .Folder("/kept"), ..data() }, Config {}, "f")
             assert got == "Input/output error" && told.contains("do not have the hash")
-            assert !std.sys.Fs.exists("/kept")? || std.sys.Fs.list("/kept")?.is_empty()
+            assert std.sys.Fs.list("/kept")?.all { entry => entry.name == "in_use.lock" }
         }
     }
 }

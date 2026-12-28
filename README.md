@@ -64,12 +64,14 @@ grants: [
 
 What each of them can do:
 
-| | List folders | Notice changes | Get an old version back | Compare whole files with a checksum |
-|---|---|---|---|---|
-| Websites | no | if the site sends a strong `ETag` | no | no |
-| S3 | yes | if the service sends a strong `ETag`, as Amazon does | no | no |
-| Google | yes | yes | if the bucket [keeps old versions](#old-versions) | yes |
-| Hugging Face | yes | yes | as long as the repository's history has it | yes |
+| | List folders | Notice changes | Get an old version back | Compare whole files with a checksum | Give a file's date |
+|---|---|---|---|---|---|
+| Websites | no | if the site sends a strong `ETag` | no | no | if the site sends `Last-Modified` |
+| S3 | yes | if the service sends a strong `ETag`, as Amazon does | no | no | yes |
+| Google | yes | yes | if the bucket [keeps old versions](#old-versions) | yes | yes |
+| Hugging Face | yes | yes | as long as the repository's history has it | yes | yes: when it was last committed |
+
+A file without a date, and every folder, has the date 1 January 1970.
 
 Leave out what you do not read from. `shunt.s3`, `shunt.gcs` and `shunt.hf` need `shunt.https`, so keep it if you use one
 of them. With your own source, you need only `shunt` and no grants.
@@ -90,9 +92,8 @@ of them. With your own source, you need only `shunt` and no grants.
   still give the old version.
 - A file without a version is refused with `.Pieces`. With `.Newest` it is fetched at every open and never saved to a
   folder.
-- Only shunt and the user running the program should be able to write to a `.Folder`. Old versions are never
-  deleted. You can delete the whole folder when no program uses it. If it cannot be written, reads fail.
-
+- Only shunt and the user running the program should be able to write to a `.Folder`. Old versions stay there until
+  you [remove them](#removing-old-copies). If it cannot be written, reads fail.
 - shunt does not start when a source cannot do what an option asks for, such as `listing: true` for a website. The
   `why` of the error `shunt.Folder.Error` tells the reason. Blood shows only the error's name if the program does not catch it.
 - While the program runs, `shunt.Control.abilities("/data")?` tells what can be done in a folder.
@@ -123,7 +124,7 @@ These reasons come from the source:
 | `Missing` | The server says that there is no such file. The program sees "not found". | Check the name. |
 | `Forbidden` | The key is good, but may not read this file. | Ask for access. |
 | `Refused` | The server refuses the key, or does not know the bucket or repository. Or the key is empty, such as from an environment variable that is not set. | Correct the settings. |
-| `Changed` | The file was replaced or deleted after shunt saw it. | Open it again. With `.Kept`, `.Recording` or `.Locked`, [accept the new data](#working-offline-and-with-the-same-data-every-time) first. |
+| `Changed` | The file was replaced or deleted after shunt saw it. | Open it again. With `.Kept` or `.Recording`, [refresh it](#getting-new-data) first. With `.Locked`, refresh it while recording. |
 | `Unreachable` | There was no complete answer, although shunt [tried again](#access-tokens-retries-and-redirects). | Check the connection, or try later. |
 | `Busy` | The server has too much to do, or a problem of its own, although shunt [tried again](#access-tokens-retries-and-redirects). | Try later, or set more tries. |
 | `BadReply` | The answer is damaged or something else than a file, such as [a redirect](#access-tokens-retries-and-redirects). | Look at the text beside it. |
@@ -338,7 +339,8 @@ provide {
 - Without a commit, every open asks for the newest file. Files that are opened before and after a change can then come
   from different commits.
 - Hugging Face limits the number of requests. A token raises the limit. A full commit in the address needs far fewer:
-  shunt asks once about a folder with up to 1,000 entries, or once about each file in a larger one that was not listed.
+  with 100 files in a folder, 1 request tells shunt about all of them, and with 1,000 files, 10. In a folder with more
+  than 1,000 entries, each file that is opened costs one more. If you list it first, it is one for every 100 entries.
 - Make a token that can only read, at <https://huggingface.co/settings/tokens>. It is used only for the folders of its
   own source. shunt does not look for a token, save it or show it in an error, and it never tries without one when a
   token is refused.
@@ -407,8 +409,8 @@ keys goes to the other server. Nobody can use it without the secret key.
 ## Working offline, and with the same data every time
 
 With `data: .Kept`, a file stays as it was when you first read it, and a file that was missing stays missing. shunt
-asks the source only for what it does not have, and never tells you that a file is out of date. To refresh, delete the
-local folder.
+asks the source only for what it does not have, and never tells you that a file is out of date. You decide
+[when to get new data](#getting-new-data).
 
 With a lockfile, only the data you recorded is accepted. Record once, commit `data.lock`, and run locked from then on:
 
@@ -424,24 +426,65 @@ shunt.Folder {
   file that is not in the lockfile. If it was only checked and not read, or read only in `.Pieces`, record again.
 - `.Recording` also adds the names in every folder that is listed. A locked run gets the same names, whatever was added
   or removed since.
-- To accept new data, delete the file's line and record again. A folder can have two lines, one of them with a `/` after
-  its name: delete both. If a folder "changed" because it is gone, delete the line of the folder above it too.
-- A folder that was looked for before `listing` was on is remembered as missing. Refresh it the same way.
+- A folder that was looked for before `listing` was on is remembered as missing until you refresh it.
 - To work offline, use `keep: .Folder`. Only what was read before is there.
 - The lockfile cannot bring old data back: if the file changed and there is no local copy, reading it fails. Only
-  [Google buckets that keep old versions](#old-versions) and [Hugging Face](#hugging-face) can. Give locked data a local
-  folder of its own, so that refreshing something else does not delete the only copy.
+  [Google buckets that keep old versions](#old-versions) and [Hugging Face](#hugging-face) can.
 - The lockfile contains the addresses, so do not put a secret in one.
 - Downloads of whole files are checked by their SHA-256. Files in `.Pieces` rely on the version the source gives.
   Copies of whole files in the local folder are not checked again: if one may be damaged, delete the folder.
+
+### Getting new data
+
+`shunt.refresh` gets the newest version of a file, and returns what failed:
+
+```blood
+// shunt.Folder { path: "/data", source: "noaa", address: "s3://noaa-ghcn-pds", data: .Kept, listing: true }
+let failed = shunt.refresh("/data/ghcnd-countries.txt")
+for cause in failed { std.sys.Stdio.write_out("${cause.path}: ${cause.why}\n")? }
+
+let failed_below = shunt.refresh("/data/csv", deep: true)
+```
+
+- For a folder, it gets the names that are now in it. With `deep: true`, it also refreshes everything below the folder
+  that shunt remembers. A new file is not downloaded until it is read.
+- A changed file is downloaded at once, or when it is read with `.Pieces`. An unchanged one is not downloaded again.
+- What cannot be refreshed stays as it was, and does not stop the others. A file that is gone is "not found" from then on.
+- With `.Recording`, the lockfile gets the new versions. With `.Locked`, refreshing is an error, and with `.Newest`, there
+  is nothing to do.
+- A file that is open keeps its version. So does another program that is running and has seen the file: it gets the new
+  one when it starts again.
+- Without a version from the source, only whole files can be refreshed, and each time they are downloaded again.
+
+### Removing old copies
+
+`shunt.clean` removes the copies of older versions from a local folder, and returns how many bytes they had. Call it
+when no program uses the folder, and outside of the `provide` with `shunt.Remote`:
+
+```blood
+let freed = shunt.clean("cache", lockfiles: ["data.lock"])?
+```
+
+It keeps what `.Kept` uses, every version in the lockfiles that you give, and the version of every file that was saved
+last. Files that are not from shunt stay too.
+
+- It removes nothing and fails while a program uses the folder, when a lockfile cannot be read, and when a lockfile was
+  used with the folder and you did not give it. The error names the lockfile.
+- If a lockfile was deleted or moved, write its old path in `forget`: `shunt.clean("cache", forget: ["old/data.lock"])?`.
+  What only this lockfile needs is then removed.
+- shunt knows a lockfile by its path. If two are used at the same path, such as in two containers or on two Git branches,
+  it cannot tell them apart, and keeps only what the one that is there now needs.
+- A program that may not write to the folder can read from it, but leaves no sign of its lockfile there. Give that one
+  yourself.
+- To remove everything, delete the folder when no program uses it.
 
 ## Your own source
 
 Write a layer of `shunt.Source`. [acceptance/disk_source.blood](acceptance/disk_source.blood) is a short example, without
 settings. In a package, call the layer `Source` and give it a `name` and a `Config`, like the packages here.
 
-- `describe` gives a file's size and version. Give a version only if it changes whenever the bytes do. When only a folder
-  has the name, answer `Missing`.
+- `describe` gives a file's size and version, and its date as `modified` if you know it. Give a version only if it changes
+  whenever the bytes do. When only a folder has the name, answer `Missing`.
 - `fetch` gives the bytes of the file or of a range, and the version they came from. A range can be as long as the file.
 - `list` gives what is directly in a folder. Without listings, answer `CannotList`.
 - `abilities` says what your source can do. shunt checks the folder options against it.
@@ -462,8 +505,8 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
 - Everything outside the listed folders is refused, local disk included. But a library to which you grant `.Fs`
   can bypass shunt and open the real disk.
 - Without `listing: true`, listing a folder fails, and folders inside it are not recognized.
-- Paths with `..` are refused, every file has the same date, `lock` always succeeds, and memory mapping fetches
-  the whole file.
+- Paths with `..` are refused, `lock` always succeeds, and memory mapping fetches the whole file.
+- A date alone does not show whether a file changed: some sites give a new one for the same bytes.
 - Each file is checked separately, so files of one dataset can come from different releases. Only a full commit in a
   Hugging Face address prevents that.
 - Websites and S3 rely on the server's strong `ETag`: a change the server does not report goes unnoticed. Compressed

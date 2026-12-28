@@ -91,7 +91,7 @@ pub fn fetched(move reply: http.ClientResponse, known: shunt.Source.Described, r
 pub fn described(reply: http.ClientResponse) -> shunt.Source.Described fails { shunt.Source.Error } {
     check(reply, 200)?
     let size = std.num.parse_u64(reply.headers.get("Content-Length") ?? "") catch { _ => fail .BadReply("no stated size") }
-    shunt.Source.Described { size, version: version(reply) }
+    shunt.Source.Described { size, version: version(reply), modified: modified(reply) }
 }
 
 /// Asks about a file by its first byte, for servers that refuse HEAD or give no reason then.
@@ -110,13 +110,13 @@ pub fn ask_for_byte(url: str, redirects: bool) -> http.ClientResponse needs { ht
 pub fn described_by_byte(reply: http.ClientResponse) -> shunt.Source.Described fails { shunt.Source.Error } {
     if reply.status == 200 {
         check(reply, 200)?
-        return shunt.Source.Described { size: reply.body.len(), version: version(reply) }
+        return shunt.Source.Described { size: reply.body.len(), version: version(reply), modified: modified(reply) }
     }
     check(reply, 206)?
     let total = std.text.strip_prefix(reply.headers.get("Content-Range") ?? "", "bytes 0-0/") ?? ""
     let size = std.num.parse_u64(total) catch { _ => fail .BadReply("no stated size") }
     if size == 0 { fail .BadReply("a first byte of an empty file") }
-    shunt.Source.Described { size, version: version(reply) }
+    shunt.Source.Described { size, version: version(reply), modified: modified(reply) }
 }
 
 /// Fails unless the reply has this status and plain bytes. A service that says more about its errors
@@ -145,6 +145,8 @@ pub fn version(reply: http.ClientResponse) -> Option<str> {
     let tag = reply.headers.get("ETag") ?? ""
     if tag.len() > 2 && tag.starts_with("\"") && tag.ends_with("\"") { .Some(tag) } else { .None }
 }
+
+priv fn modified(reply: http.ClientResponse) -> Option<std.time.Timestamp> { http.parse_date(reply.headers.get("Last-Modified") ?? "") }
 
 priv fn set_header(mut request: http.ClientRequest, name: str, value: str) fails { shunt.Source.Error } {
     request.headers.set(name, value) catch { _ => fail .BadReply("cannot send $name: $value") }

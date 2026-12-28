@@ -5,6 +5,13 @@ pub shareable service Control {
     /// Fetches one file and keeps it. Returns why it could not. [[fetch_all]] does this for many files.
     fn fetch(path: str) -> Option<Cause>;
 
+    /// Brings one file, or the names in one folder, up to date. Returns why it could not. [[refresh]] does
+    /// this for everything below a folder, too.
+    fn refresh(path: str) -> Option<Cause>;
+
+    /// `path`, and every path below it about which shunt remembers something. [[refresh]] uses it.
+    fn remembered(path: str) -> Result<Vec<str>, Cause>;
+
     /// Why the last operation that failed on this file or folder did so. Give the path exactly as the file
     /// error has it. `.None` when shunt knows of no failure there, or has forgotten it.
     fn why(path: str) -> Option<Cause>;

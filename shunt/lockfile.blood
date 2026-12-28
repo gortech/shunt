@@ -1,7 +1,7 @@
 namespace shunt
 
 /// The first line of every lockfile. A change to the format needs another number.
-const LOCKFILE: str = "{\"shunt_lockfile\":1}"
+const LOCKFILE: str = "{\"shunt_lockfile\":2}"
 
 priv enum LockfileError {
     Unusable(str)
@@ -26,7 +26,7 @@ priv fn load_lockfile(path: str, recording: bool) -> Map<str, (Source.Place, Not
         if lines[i].is_empty() { continue }
         let .Some((file, note)) = from_line(lines[i]) else { fail .Unusable("$path, line ${i + 1}: not an entry") }
         let key = place_key(file)
-        if notes.lookup(key) is .Some((_, other)) && other != note { fail .Unusable("$path, line ${i + 1}: a second entry for ${file.name}") }
+        if notes.lookup(key) is .Some((_, other)) && !agree(other, note) { fail .Unusable("$path, line ${i + 1}: a second entry for ${file.name}") }
         notes.insert(key, (file, note))
     }
     notes
@@ -36,31 +36,39 @@ priv fn load_lockfile(path: str, recording: bool) -> Map<str, (Source.Place, Not
 /// have added a fuller one.
 /// shortcut: every new note rewrites the whole lockfile, batch them if recording gets too slow.
 priv fn add_to_lockfile(path: str, file: Source.Place, note: Note) -> Note needs { std.sys.Fs } fails { LockfileError } {
-    if add_if_current(path, file, note)? is .Some(saved) { return saved }
-    add_to_lockfile(path, file, note)?
-}
-
-/// None when another recording replaced the lockfile while this one waited for its lock. The lock
-/// then belongs to a file that nobody will read any more.
-priv fn add_if_current(path: str, file: Source.Place, note: Note) -> Option<Note> needs { std.sys.Fs } fails { LockfileError } {
     try {
-        let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+        let fd = own_lockfile(path)?
         defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.lock(fd, .Exclusive)?
-        if std.sys.Fs.stat(path)?.inode != std.sys.Fs.stat_fd(fd)?.inode { return .None }
         let notes = load_lockfile(path, true)?
         let key = place_key(file)
         if notes.lookup(key) is .Some((_, old)) {
-            if covers(old, note) { return .Some(old) }
+            if covers(old, note) { return old }
             if !completes(old, note) { fail LockfileError.Differs }
         }
         notes.insert(key, (file.clone(), note.clone()))
-        std.sys.Fs.write_durable(path, std.bytes.of_str(lockfile_text(notes)), .Stable)?
-        .Some(note.clone())
+        save_lockfile(path, notes)?
+        note.clone()
     } catch {
         std.sys.IoError { kind, .. } => fail .Unusable("$path: ${kind.message()}"),
         e => fail e,
     }
+}
+
+/// While the caller has this open, no other recording changes the lockfile.
+priv fn own_lockfile(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    loop {
+        let fd = hold(std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?, .Exclusive)?
+        // Another recording can replace the lockfile while this one waits. The lock then belongs to a
+        // file that nobody will read any more.
+        let current = try { std.sys.Fs.stat(path)?.inode == std.sys.Fs.stat_fd(fd)?.inode }
+        if current is .Ok(true) { return move fd }
+        std.sys.Fs.close_quiet(move fd)
+        if current is .Err(e) { fail e.clone() }
+    }
+}
+
+priv fn save_lockfile(path: str, notes: Map<str, (Source.Place, Note)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_durable(path, std.bytes.of_str(lockfile_text(notes)), .Stable)?
 }
 
 /// Sorted, so that the order in which files are read does not show.

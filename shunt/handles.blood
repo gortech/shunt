@@ -16,6 +16,7 @@ priv struct Opened {
     known: Source.Described
     sha256: Option<str> = .None
     key: str
+    version_name: str = ""
     at: u64 = 0
     /// Where the last read ended, and how many bytes were read in order up to there.
     read_to: u64 = 0
@@ -27,8 +28,11 @@ priv struct State {
     next_fd: i32 = FIRST_FD
     opens: u64 = 0
     kept: Map<str, Vec<u8>> = Map.new()
-    notes: Map<str, Note> = Map.new()
+    notes: Map<str, (Source.Place, Note)> = Map.new()
     loaded_lockfiles: Set<str> = Set.new()
+    /// The local folders that are marked as in use, each with a lockfile, and the locks on them.
+    used: Set<str> = Set.new()
+    locks: Vec<i32> = []
 }
 
 priv fn new_state() -> Shared<Mutex<State>> {
@@ -58,16 +62,22 @@ priv fn begin(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mu
     }
     // Nothing of an empty file is ever fetched, so there is no better moment to note it.
     if opened.known.size == 0 || folder.data is .Recording(_) { note_down(folder, log, state, op, path, opened.file, unhashed(opened.known))? }
-    opened.key = match opened.known.version {
+    set_key(mut opened, match opened.known.version {
         .Some(_) => file_key(opened.file, opened.known),
         .None => Shared.with_mutex(state) { mut s => { s.opens += 1; "open ${s.opens} " } },
-    }
+    })
     opened
 }
 
 /// Fetches a whole file whose fingerprint is not known yet, keeps it and notes it. The bytes are
 /// kept first: a note without them could name a version that nobody has any more.
 priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, noted: bool) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let note = fetch_first(folder, log, state, op, mut opened, noted)?
+    note_down(folder, log, state, op, opened.path, opened.file, note)?
+}
+
+/// Fetches a whole file, keeps it and returns its note. `opened` then has its fingerprint.
+priv fn fetch_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, noted: bool) -> Note needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let known = opened.known.clone()
     let bytes: Vec<u8> = if known.size == 0 { [] } else {
         try {
@@ -75,19 +85,24 @@ priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
         } catch { failure => fail source_failed(log, op, opened.path, folder, gone(folder, failure)) }
     }
     fix_bytes(mut opened, sha256_of(bytes))
-    if known.size > 0 { keep(state, keep_dir(folder, opened), .Whole, piece_key(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
-    note_down(folder, log, state, op, opened.path, opened.file, .File { known, sha256: opened.sha256.clone() })?
+    if known.size > 0 { keep(state, keep_dir(folder, opened), .Whole, piece_entry(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
+    Note.File { known, sha256: opened.sha256.clone() }
 }
 
 priv fn fix_bytes(mut opened: Opened, sha256: str) {
-    opened.key = bytes_key(opened.file, opened.known.size, sha256)
+    set_key(mut opened, bytes_key(opened.file, opened.known.size, sha256))
     opened.sha256 = .Some(sha256.clone())
+}
+
+priv fn set_key(mut opened: Opened, key: str) {
+    opened.version_name = version_name(opened.file, key)
+    opened.key = key.clone()
 }
 
 priv fn finish(state: Shared<Mutex<State>>, opened: Opened) {
     if !reusable(opened) {
         // Only a whole file can be open without a version.
-        Shared.with_mutex(state) { mut s => { let _ = s.kept.remove(piece_key(opened, piece_size(.Whole, opened.known), 0)) } }
+        Shared.with_mutex(state) { mut s => { let _ = s.kept.remove(piece_entry(opened, piece_size(.Whole, opened.known), 0).key) } }
     }
 }
 
@@ -139,7 +154,7 @@ priv fn copy_next(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<S
         while at < stop {
             let next = std.num.min(at + piece, stop)
             let part = if next - at == bytes.len() { std.mem.take(mut bytes) } else { bytes.view_of()[at - start..next - start].to_vec() }
-            keep(state, keep_dir(folder, opened), folder.fetch, piece_key(opened, piece, at / piece), move part) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) }
+            keep(state, keep_dir(folder, opened), folder.fetch, piece_entry(opened, piece, at / piece), move part) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) }
             at = next
         }
     }
@@ -152,7 +167,7 @@ priv fn copy_next(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<S
 priv fn copy_piece(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, start: u64, from: u64, n: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let piece = piece_size(folder.fetch, opened.known)
     let want = std.num.min(piece, opened.known.size - start)
-    copy_kept(state, keep_dir(folder, opened), piece_key(opened, piece, start / piece), want, from, n, mut into) catch {
+    copy_kept(state, keep_dir(folder, opened), piece_entry(opened, piece, start / piece), want, from, n, mut into) catch {
         e => fail keep_failed(log, op, opened.path, folder, e.kind)
     }
 }
@@ -198,6 +213,7 @@ priv fn keep_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder,
 }
 
 priv fn note_of(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {
+    use_local(folder, state) catch { e => fail keep_failed(log, op, path, folder, e.kind) }
     find_note(folder, state, file) catch {
         std.sys.IoError { kind, .. } => fail keep_failed(log, op, path, folder, kind),
         e => fail lockfile_failed(log, op, path, folder, e),
@@ -252,7 +268,7 @@ priv fn replaced(folder: Folder, file: Source.Place, known: Source.Described, fa
     if !(failure is .BadReply(_)) { return false }
     if !((try Source.abilities(file.source)) is .Ok(can) && can.old_versions is .Never) { return false }
     match try (ask_again(folder) { => try Source.describe(file) }) {
-        .Ok(now) => now != known,
+        .Ok(now) => !same_bytes(now, known),
         .Err(why) => why is .Missing,
     }
 }

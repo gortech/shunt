@@ -4,6 +4,13 @@ priv fn stored_in(dir: str, fetch: Folder.Fetch = .Whole) -> Folder {
     Folder { fetch, keep: .Folder(dir.clone()), ..data() }
 }
 
+/// The names of the copies in a local folder, which holds other files too.
+priv fn copies(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names = std.sys.Fs.list(dir)?.map { entry => entry.name.clone() }.filter { name => name.contains("-") }
+    names.sort()
+    names
+}
+
 priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, str> needs { std.sys.Clock, std.sys.Fs } {
     provide { Folders([folder.clone()]), Source.Scripted(server), Remote } {
         match try std.sys.Fs.read("/data/f") {
@@ -75,7 +82,7 @@ test "a new version is fetched and the old entry stays" {
         assert read_once(stored_in("/kept"), server) == .Ok("one")
         change(server, "f", "two!", "v2")
         assert read_once(stored_in("/kept"), server) == .Ok("two!")
-        assert std.sys.Fs.list("/kept")?.len() == 2
+        assert copies("/kept")?.len() == 2
         change(server, "f", "one", "v1")
         assert read_once(stored_in("/kept"), server) == .Ok("one")
         assert fetches(server).len() == 2
@@ -102,7 +109,7 @@ test "a file without a version is never written to the folder" {
         assert read_once(stored_in("/kept"), server) == .Ok("one")
         change(server, "f", "two", "")
         assert read_once(stored_in("/kept"), server) == .Ok("two")
-        assert !std.sys.Fs.exists("/kept")?
+        assert copies("/kept")? == []
     }
 }
 
@@ -111,7 +118,7 @@ test "a damaged entry is fetched again" {
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(stored_in("/kept"), server) == .Ok("the whole file")
-        let path = "/kept/${std.sys.Fs.list("/kept")?[0].name}"
+        let path = "/kept/${copies("/kept")?[0]}"
         let good = std.sys.Fs.read(path)?
         let grown = good.clone()
         grown.push(0)
@@ -132,10 +139,10 @@ test "damaged pieces are fetched again, all in one request" {
         assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text.clone())
         // Nothing left, one wrong byte, and a wrong byte in a piece that also lost its end.
         for (wrong, lost) in [(false, 0u64), (true, 0u64), (true, CHECKSUM)] {
-            for entry in std.sys.Fs.list("/kept")? {
-                let bytes = std.sys.Fs.read("/kept/${entry.name}")?
+            for name in copies("/kept")? {
+                let bytes = std.sys.Fs.read("/kept/$name")?
                 if wrong { bytes[0] = 'x' } else { bytes = [] }
-                std.sys.Fs.write("/kept/${entry.name}", bytes[..bytes.len() - lost].to_vec())?
+                std.sys.Fs.write("/kept/$name", bytes[..bytes.len() - lost].to_vec())?
             }
             assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text.clone())
         }
@@ -199,7 +206,7 @@ test "two programs that save the same file at the same time both succeed" {
         assert fetches(server).len() == 2
         assert read_once(folder, server) == .Ok("same")
         assert fetches(server).len() == 2
-        assert std.sys.Fs.list("/kept")?.len() == 1
+        assert copies("/kept")?.len() == 1
     }
 }
 
@@ -218,7 +225,7 @@ test "keys keep different files and piece sizes apart" {
         assert file_key(file, known) != file_key(other, known)
     }
     let opened = Opened { folder: 0, path: "/data/f", file, known: Source.Described { size: 1, version: .None }, key: "k" }
-    assert piece_key(opened, 65_536, 0) != piece_key(opened, 100_000, 0)
+    assert piece_entry(opened, 65_536, 0).key != piece_entry(opened, 100_000, 0).key
 }
 
 test "the bytes of a file without a version are dropped when it is read or closed" {
@@ -262,5 +269,146 @@ test "files can be kept in a folder next to the program" {
         assert read_once(stored_in(dir), server) == .Ok("one")
         assert read_once(stored_in(dir), server) == .Ok("one")
         assert fetches(server).len() == 1
+    }
+}
+
+test "the names of copies tell which file and version they belong to" {
+    let server = serving("f", pattern(100_000))
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        for version in ["v1", "v2"] {
+            change(server, "f", pattern(100_000), version)
+            for fetch in [Folder.Fetch.Whole, .Pieces] { assert read_once(stored_in("/kept", fetch), server) is .Ok(_) }
+        }
+        let place = short_hash(place_key(at_far("f")))
+        let want: Vec<str> = []
+        for version in ["v1", "v2"] {
+            let key = file_key(at_far("f"), Source.Described { size: 100_000, version: .Some(version.clone()) })
+            for piece in ["100000-0", "65536-0", "65536-1"] { want.push("$place-${short_hash(key)}-$piece") }
+        }
+        want.sort()
+        assert copies("/kept")? == want
+    }
+}
+
+/// The disk below [[Remote]], which a program inside it cannot reach.
+priv service Below {
+    /// Whether nobody uses the local folder.
+    fn is_free(dir: str) -> bool;
+    /// The names of all files there that are no copies.
+    fn others(dir: str) -> Vec<str>;
+}
+
+priv layer BelowFs: Below needs { std.sys.Fs } {
+    fn is_free(dir: str) -> bool { is_free_now(dir) ?? true }
+    fn others(dir: str) -> Vec<str> {
+        let names = (std.sys.Fs.list(dir) ?? []).map { entry => entry.name.clone() }.filter { name => !name.contains("-") }
+        names.sort()
+        names
+    }
+}
+
+priv fn is_free_now(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(in_use_path(dir), .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch { e => if e.kind is .WouldBlock { return false } else { fail e } }
+    true
+}
+
+test "a local folder is in use from the first question until the layer ends" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    for which in [Folder.Data.Newest, .Kept, .Recording("/data.lock"), .Locked("/data.lock")] {
+        for name in ["f", "none", ""] {
+            provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
+                if which is .Locked(_) { let _ = read_once(Folder { data: .Recording("/data.lock"), ..data() }, server) }
+                let folder = Folder { data: which.clone(), ..stored_in("/kept") }
+                provide { Folders([folder.clone()]), Source.Scripted(server) } {
+                    provide { Remote } {
+                        if !name.is_empty() { assert (try std.sys.Fs.read("/data/$name")).is_ok() == (name == "f") }
+                        assert Below.is_free("/kept") == name.is_empty()
+                        // A second user may come and go.
+                        provide { Remote } { let _ = try std.sys.Fs.read("/data/f") }
+                        assert Below.is_free("/kept") == name.is_empty()
+                    }
+                }
+                assert Below.is_free("/kept") && Below.others("/kept").is_empty() == name.is_empty()
+            }
+        }
+    }
+}
+
+test "every lockfile that is used leaves one mark, however its path is written" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
+        std.sys.Fs.make_dir_all("/a/b")?
+        let recording: Vec<Folder> = []
+        for (i, path) in [(0u64, "/a/one.lock"), (1, "/a//one.lock"), (2, "/a/b/../one.lock"), (3, "/a/two.lock")] { recording.push(Folder { path: "/data$i", data: .Recording(path.clone()), ..stored_in("/kept") }) }
+        provide { Folders(recording.clone()), Source.Scripted(server), Remote } {
+            for i in 0..4 { assert std.sys.Fs.read_text("/data$i/f")? == "one" }
+        }
+        assert Below.others("/kept") == marks_and(["/a/one.lock", "/a/two.lock"])
+        for path in ["/a/one.lock", "/a/two.lock"] { assert std.sys.Fs.read_text("/kept/${short_hash(path)}.lockfile")? == path }
+    }
+}
+
+priv fn marks_and(paths: Vec<str>) -> Vec<str> {
+    let names = ["in_use.lock"].to_vec()
+    for path in paths { names.push("${short_hash(path)}.lockfile") }
+    names.sort()
+    names
+}
+
+priv layer ReadOnly(code: i32): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if !(how is .Read) { fail std.sys.io_of(code, path) }
+        std.sys.Fs.open(path, .Read)?
+    }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        if !(how is .Read) { fail std.sys.io_of(code, "") }
+        std.sys.Fs.open_mode_os(path, how, mode)?
+    }
+    fn create_dir_mode(path: str, _mode: u32) fails { std.sys.IoError } { fail std.sys.io_of(code, path) }
+    ..
+}
+
+test "a local folder that may only be read still gives what is in it, and is held if it can be" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    let locked = Folder { data: .Locked("/data.lock"), ..stored_in("/kept") }
+    for code in [std.os.EROFS, std.os.EACCES, std.os.EPERM] {
+        for held in [true, false] {
+            provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
+                assert read_once(Folder { data: .Recording("/data.lock"), ..locked.clone() }, server) == .Ok("one")
+                if !held { std.sys.Fs.remove("/kept/in_use.lock")? }
+                for entry in std.sys.Fs.list("/kept")? { if entry.name.ends_with(".lockfile") { std.sys.Fs.remove("/kept/${entry.name}")? } }
+                provide { ReadOnly(code), Folders([locked.clone()]), Remote } {
+                    assert std.sys.Fs.read_text("/data/f")? == "one"
+                    assert Below.is_free("/kept") == !held
+                }
+                assert Below.others("/kept").len() == if held { 1 } else { 0 }
+            }
+        }
+    }
+}
+
+/// A disk on which no lockfile can be marked, for another reason than missing permissions.
+priv layer NoMarks: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        if to.to_str_lossy().ends_with(".lockfile") { fail std.sys.io(.TimedOut, "") }
+        std.sys.Fs.rename_os(from, to)?
+    }
+    ..
+}
+
+test "a program that cannot mark its lockfile fails, and does not keep the local folder locked" {
+    let server = serving("f", "one")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
+        provide { NoMarks, Folders([Folder { data: .Recording("/data.lock"), ..stored_in("/kept") }]), Source.Scripted(server), Remote } {
+            assert (try std.sys.Fs.read("/data/f")).is_err() && Below.is_free("/kept") && requests(server) == 0
+            assert Below.others("/kept") == ["in_use.lock"]
+        }
     }
 }

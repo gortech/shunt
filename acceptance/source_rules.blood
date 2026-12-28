@@ -18,6 +18,8 @@ pub enum Situation {
     OldVersionKept
     /// `f` was replaced, and the server gives the new bytes to whoever asks for the old version.
     SameSize
+    /// `f` has a newer date, and is the same otherwise.
+    OnlyDate
     Longer
     Shorter
     Busy(u16)
@@ -78,6 +80,14 @@ pub fn broken_rules(source: str, address: str, bad_address: str, put: (Situation
             }
         }
     }
+    for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+        for which in [shunt.Folder.Data.Kept, .Recording("/data.lock")] {
+            for (now, want) in after_refreshing() {
+                let (got, _) = tried(shunt.Folder { fetch, data: which.clone(), ..folder.clone() }, "refresh", now, false, put)
+                if got != "not produced" && got != want { lines.push("$now, refreshed, ${if fetch == .Whole { "whole" } else { "in pieces" }}, ${data_name(which)}: $got, not $want") }
+            }
+        }
+    }
     if !can.listing { lines.push("not produced: listings") }
     let names = not_produced.items()
     names.sort()
@@ -103,7 +113,7 @@ priv fn expected(can: shunt.Abilities, whole: bool, locked: bool, forbidden_is_m
     let wrong = if can.checksums && whole { "BadReply" } else if locked && whole { "Changed" } else { "other bytes" }
     let later: Vec<(Situation, str)> = [
         (.NoFile, "Changed"), (.GoneAndHidden, gone), (.Replaced, "Changed"), (.OldVersionKept, "old bytes"),
-        (.SameSize, "Changed"), (.Longer, "Changed"), (.Shorter, "Changed"), (.CutShort, "BadReply"), (.WrongByte, wrong),
+        (.SameSize, "Changed"), (.OnlyDate, "old bytes"), (.Longer, "Changed"), (.Shorter, "Changed"), (.CutShort, "BadReply"), (.WrongByte, wrong),
     ]
     for (now, want) in later { out.push(("read", now, true, want.clone())) }
     if !locked {
@@ -115,6 +125,14 @@ priv fn expected(can: shunt.Abilities, whole: bool, locked: bool, forbidden_is_m
         }
     }
     out
+}
+
+/// What refreshing `f` says in each situation, and what is read then.
+priv fn after_refreshing() -> Vec<(Situation, str)> {
+    [
+        (.Replaced, ", other bytes"), (.SameSize, ", other bytes"), (.Longer, ", other bytes"), (.OnlyDate, ", old bytes"), (.NoFile, ", not found"),
+        (.NotAllowed, "Forbidden, old bytes"), (.Refused, "Refused, old bytes"), (.Busy(503), "Busy 503, old bytes"), (.NoConnection, "Unreachable, old bytes"),
+    ]
 }
 
 /// What the operation gives in this situation, in an empty local folder, and what reading gives when
@@ -129,6 +147,7 @@ priv fn tried(folder: shunt.Folder, op: str, now: Situation, later: bool, put: (
         }
         // Only the list of folders: as a source, it would hide the ones that the caller installed.
         provide { shunt.FolderList = shunt.Folders([folder.clone()]), shunt.Remote } {
+            if op == "refresh" && seen_by_program("read") != "old bytes" { return ("it cannot be read before", "") }
             if !put(now, later && !(folder.data is .Locked(_))) { return ("not produced", "") }
             let got = seen_by_program(op)
             let _ = put(.Fine, false)
@@ -138,6 +157,15 @@ priv fn tried(folder: shunt.Folder, op: str, now: Situation, later: bool, put: (
 }
 
 priv fn seen_by_program(op: str) -> str needs { shunt.Control, std.sys.Fs } {
+    if op == "refresh" {
+        let said = shunt.Control.refresh("/data/f")
+        let why = match said {
+            .Some(shunt.Cause { why: .Source(failure), .. }) => name_of(failure),
+            .Some(_) => "$said",
+            .None => "",
+        }
+        return "$why, ${seen_by_program("read")}"
+    }
     let got = try {
         match op {
             "exists" => "${std.sys.Fs.exists("/data/f")?}",

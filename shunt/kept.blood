@@ -22,9 +22,22 @@ priv fn bytes_key(file: Source.Place, size: u64, sha256: str) -> str {
     "${place_key(file)}${joined(["sha256", sha256.clone(), "$size"])}"
 }
 
-/// Names one piece. The size is part of the name, so pieces cut differently are never mixed up.
-priv fn piece_key(opened: Opened, size: u64, index: u64) -> str {
-    "${opened.key}$size $index"
+/// What the local folder holds under one file name, and what tells it apart from everything else.
+priv struct Entry {
+    file_name: str
+    key: str
+}
+
+priv fn short_hash(text: str) -> str { std.enc.hex_32(std.crypto.sha256(text))[..32].clone() }
+
+/// How the file names of all copies of one version begin: [[clean]] tells by them what belongs together.
+priv fn version_name(file: Source.Place, key: str) -> str {
+    "${short_hash(place_key(file))}-${short_hash(key)}"
+}
+
+/// One piece. The size is part of it, so pieces cut differently are never mixed up.
+priv fn piece_entry(opened: Opened, size: u64, index: u64) -> Entry {
+    Entry { file_name: "${opened.version_name}-$size-$index", key: "${opened.key}$size $index" }
 }
 
 priv fn reusable(opened: Opened) -> bool {
@@ -45,10 +58,10 @@ priv fn keep_dir(folder: Folder, opened: Opened) -> Option<str> {
     }
 }
 
-priv fn copy_kept(state: Shared<Mutex<State>>, dir: Option<str>, key: str, size: u64, from: u64, n: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    if dir is .Some(path) { return copy_stored(path, key, size, from, n, mut into)? }
+priv fn copy_kept(state: Shared<Mutex<State>>, dir: Option<str>, entry: Entry, size: u64, from: u64, n: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir is .Some(path) { return copy_stored(path, entry, size, from, n, mut into)? }
     Shared.with_mutex(state) { mut s =>
-        match s.kept.get_view(key) {
+        match s.kept.get_view(entry.key) {
             .Some(bytes) => {
                 into.push_bytes(bytes.view_of()[from..from + n])
                 true
@@ -58,20 +71,17 @@ priv fn copy_kept(state: Shared<Mutex<State>>, dir: Option<str>, key: str, size:
     }
 }
 
-priv fn keep(state: Shared<Mutex<State>>, dir: Option<str>, fetch: Folder.Fetch, key: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn keep(state: Shared<Mutex<State>>, dir: Option<str>, fetch: Folder.Fetch, entry: Entry, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     if dir is .Some(path) {
         return match fetch {
-            .Whole => store(path, key, move bytes)?,
-            .Pieces => store_piece(path, key, move bytes)?,
+            .Whole => store(path, entry, move bytes)?,
+            .Pieces => store_piece(path, entry, move bytes)?,
         }
     }
-    Shared.with_mutex(state) { mut s => s.kept.insert(key.clone(), std.mem.take(mut bytes)) }
+    Shared.with_mutex(state) { mut s => s.kept.insert(entry.key.clone(), std.mem.take(mut bytes)) }
 }
 
-/// A key can hold any character, so its hash is the file name.
-priv fn entry_path(dir: str, key: str) -> str {
-    "$dir/${std.enc.hex_32(std.crypto.sha256(key))}"
-}
+priv fn entry_path(dir: str, entry: Entry) -> str { "$dir/${entry.file_name}" }
 
 /// What follows an entry's bytes. It names the entry and its size, so a file that is cut short,
 /// or that belongs to another entry, is not taken for it.
@@ -79,19 +89,19 @@ priv fn entry_end(key: str, size: u64) -> str {
     "\n$key $size\n"
 }
 
-priv fn copy_stored(dir: str, key: str, size: u64, from: u64, n: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(entry_path(dir, key), .Read) catch {
+priv fn copy_stored(dir: str, entry: Entry, size: u64, from: u64, n: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(entry_path(dir, entry), .Read) catch {
         e => {
             if e.kind is .NotFound { return false }
             fail e
         }
     }
     defer std.sys.Fs.close_quiet(move fd)
-    let want = entry_end(key, size)
+    let want = entry_end(entry.key, size)
     let stored = std.sys.Fs.size(fd)?
     if stored == size + want.len() + CHECKSUM {
         let bytes = std.sys.Fs.read_exact_at(fd, 0, stored)?
-        if bytes[size..] != std.bytes.of_str(piece_end(key, bytes[..size])) { return false }
+        if bytes[size..] != std.bytes.of_str(piece_end(entry.key, bytes[..size])) { return false }
         into.push_bytes(bytes.view_of()[from..from + n])
         return true
     }
@@ -102,11 +112,11 @@ priv fn copy_stored(dir: str, key: str, size: u64, from: u64, n: u64, mut into: 
 }
 
 /// Saves an entry so that it is complete or absent even after a power loss.
-priv fn store(dir: str, key: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn store(dir: str, entry: Entry, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     make_private_dir(dir)?
     let size = bytes.len()
-    bytes.append_move(std.bytes.of_str(entry_end(key, size)))
-    std.sys.Fs.write_durable(entry_path(dir, key), bytes, .Stable)?
+    bytes.append_move(std.bytes.of_str(entry_end(entry.key, size)))
+    std.sys.Fs.write_durable(entry_path(dir, entry), bytes, .Stable)?
 }
 
 /// A line break and the SHA-256 of a piece.
@@ -119,11 +129,85 @@ priv fn piece_end(key: str, bytes: [u8]) -> str {
 
 /// Saves a piece without waiting for the disk, which took longer than fetching when there are many.
 /// A power loss can damage it, and the checksum then shows that.
-priv fn store_piece(dir: str, key: str, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn store_piece(dir: str, entry: Entry, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     make_private_dir(dir)?
-    let end = piece_end(key, bytes)
+    let end = piece_end(entry.key, bytes)
     bytes.append_move(std.bytes.of_str(end))
-    std.sys.Fs.write_atomic(entry_path(dir, key), bytes)?
+    std.sys.Fs.write_atomic(entry_path(dir, entry), bytes)?
+}
+
+/// Held by every program that uses the local folder, so that [[clean]] keeps away from it. The system lets
+/// go of it when a program crashes.
+priv fn in_use_path(dir: str) -> str { "$dir/in_use.lock" }
+
+/// Marks the folder's local folder as in use, and the lockfile as one that needs what is in it. This comes
+/// before anything in there is read or written. A program that may not write there goes on without.
+priv fn use_local(folder: Folder, state: Shared<Mutex<State>>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Folder(dir) = folder.keep else { return }
+    let lockfile = lockfile_of(folder)
+    let used = joined([dir.clone(), (lockfile ?? "").clone()])
+    let done = Shared.with_mutex(state) { mut s => s.used.contains(used) }
+    if done { return }
+    let lock = share(dir)?
+    if lockfile is .Some(path) {
+        mark(dir, path) catch {
+            e => if !may_not_write(e) {
+                if lock is .Some(raw) { std.sys.Fs.close_quiet(std.os.from_raw(raw)) }
+                fail e
+            }
+        }
+    }
+    Shared.with_mutex(state) { mut s =>
+        if lock is .Some(raw) { s.locks.push(raw) }
+        let _ = s.used.insert(used.clone())
+    }
+}
+
+priv fn share(dir: str) -> Option<i32> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = try {
+        make_private_dir(dir)?
+        std.sys.Fs.open(in_use_path(dir), .ReadWriteCreateNoFollow)?
+    } catch {
+        e => {
+            if !may_not_write(e) { fail e }
+            std.sys.Fs.open(in_use_path(dir), .Read) catch { _ => return .None }
+        }
+    }
+    .Some(std.os.into_raw(hold(move fd, .Shared)?))
+}
+
+/// Locks an open file, and closes it when that fails.
+priv fn hold(move fd: std.os.Fd, how: std.os.FlockMode) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.lock(fd, how) catch {
+        e => {
+            std.sys.Fs.close_quiet(move fd)
+            fail e
+        }
+    }
+    move fd
+}
+
+priv fn may_not_write(e: std.sys.IoError) -> bool {
+    e.kind is .Denied | .NotPermitted || (e.kind is .Other { code } && code == std.os.EROFS)
+}
+
+priv fn let_go(state: Shared<Mutex<State>>) needs { std.sys.Fs } {
+    let locks = Shared.with_mutex(state) { mut s => std.mem.take(mut s.locks) }
+    for lock in locks { std.sys.Fs.close_quiet(std.os.from_raw(lock)) }
+}
+
+/// The mark holds the lockfile's path.
+priv fn mark(dir: str, lockfile: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Where there is no such folder, there is no lockfile either.
+    let path = full_path(lockfile) catch { e => if e.kind is .NotFound { return } else { fail e } }
+    let at = "$dir/${short_hash(path)}.lockfile"
+    if !std.sys.Fs.exists(at)? { std.sys.Fs.write_durable(at, std.bytes.of_str(path), .Stable)? }
+}
+
+/// The same for every way to write the path. The file itself may not be there yet.
+priv fn full_path(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let above = std.path.parent(path) ?? ""
+    std.path.join(std.sys.Fs.resolve(if above.is_empty() { "." } else { above })?, std.path.file_name(path) ?? "")
 }
 
 priv fn make_private_dir(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {

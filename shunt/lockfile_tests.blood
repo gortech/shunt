@@ -61,7 +61,7 @@ test "a lockfile does not show the order in which files were read" {
         assert to_line(at_far("a/"), .Listing([Source.Entry { name: "b", is_folder: false }, Source.Entry { name: "c", is_folder: true }])) == "{$place:\"a/\",\"names\":[\"b\",\"c/\"]}"
         assert to_line(at_far("a/"), .Listing([])) == "{$place:\"a/\",\"names\":[]}"
         assert to_line(at_far("a/"), .Forbidden) == "{$place:\"a/\",\"forbidden\":true}"
-        assert std.sys.Fs.read_text("/one.lock")? == "{\"shunt_lockfile\":1}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"b\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"c\",\"missing\":true}\n"
+        assert std.sys.Fs.read_text("/one.lock")? == "{\"shunt_lockfile\":2}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"b\",\"missing\":true}\n{\"source\":\"far\",\"address\":\"x://y\",\"name\":\"c\",\"missing\":true}\n"
     }
 }
 
@@ -82,7 +82,7 @@ test "a lockfile that cannot be read is refused by line and left alone" {
         let place = "\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a\""
         let inside = "\"source\":\"far\",\"address\":\"x://y\",\"name\":\"a/\""
         for (text, where) in [
-            ("{\"shunt_lockfile\":2}\n$good\n", "line 1"),
+            ("{\"shunt_lockfile\":1}\n$good\n", "line 1"),
             ("$good\n", "line 1"),
             ("$LOCKFILE\n${good[..20]}\n", "line 2"),
             ("$LOCKFILE\n$good\n<<<<<<< HEAD\n", "line 3"),

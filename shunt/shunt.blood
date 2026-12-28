@@ -11,8 +11,11 @@ pub layer Remote: std.sys.Fs, Control needs { std.sys.Fs, std.sys.Clock, FolderL
     let folders: CheckedFolders = usable_folders()?
     let log: Shared<Mutex<Log>> = new_log()
     let state: Shared<Mutex<State>> = new_state()
+    defer let_go(state)
 
     fn fetch(path: str) -> Option<Cause> { fetch_path(folders, log, state, path) }
+    fn refresh(path: str) -> Option<Cause> { refresh_path(folders, log, state, path) }
+    fn remembered(path: str) -> Result<Vec<str>, Cause> { remembered_paths(folders, log, state, path) }
     fn why(path: str) -> Option<Cause> { why_in(log, path) }
     fn last_causes(most: u64) -> Vec<Cause> { last_in(log, most) }
     fn abilities(path: str) -> Abilities fails { Folder.Error } { abilities_at(folders, path)? }
@@ -167,9 +170,9 @@ priv fn read_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     std.bytes.Bytes.into_vec(move into)
 }
 
-/// A source gives no date, so every file has the same one.
+/// Without a date from the source, it is that of 1970: there is no way to say that it is unknown.
 priv fn stat_of(file: Source.Place, known: Source.Described) -> std.sys.Stat {
-    std.sys.Stat { kind: .File, len: known.size, modified: std.time.Timestamp { ns: 0 }, inode: identity(file, known), nlink: 1 }
+    std.sys.Stat { kind: .File, len: known.size, modified: known.modified ?? std.time.Timestamp { ns: 0 }, inode: identity(file, known), nlink: 1 }
 }
 
 priv fn stat_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> std.sys.Stat needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {

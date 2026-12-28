@@ -47,6 +47,10 @@ test "unchanged code finds the same files in a private bucket as in a local fold
                     for i in 0..same.contract.len() { assert got.contract[i] == same.contract[i] }
                     for i in 0..same.folders.len() { assert got.folders[i] == same.folders[i] }
                     assert got.queries == same.queries
+                    provide { shunt.Folders([folder.clone()]), shunt.s3.Source("private", used), shunt.Remote } {
+                        let file = files.keys()[0].clone()
+                        assert std.sys.Clock.wall().ns - std.sys.Fs.stat("/data$file")?.modified.ns < 600_000_000_000
+                    }
                 }
             }
         }
@@ -94,5 +98,34 @@ test "a private bucket lets the right keys in and says why it refuses others" {
             let failed = shunt.fetch_all(["/data/open.txt", "/data/denied.txt", "/data/open.txt"])
             assert failed.len() == 1 && failed[0].path == "/data/denied.txt" && failed[0].why == .Source(.Forbidden)
         }
+    }
+}
+
+priv fn put_dated(name: str, text: str) needs { std.sys.Env, http.Client } fails { http.ClientError } {
+    assert http.Client.put("${setting("SERVICE")}/files/dated/$name", .Bytes { data: std.bytes.of_str(text) })?.status == 200
+}
+
+@tag("minio")
+@timeout(ms: 60_000)
+test "a folder in a bucket is refreshed, and then its older copies are removed" {
+    provide { Here } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let (kept, lockfile) = (tmp.join("kept")?, tmp.join("data.lock")?)
+        provide { http.ClientFetch(local()) } {
+            put_dated("a.csv", "first")?
+            let folder = shunt.Folder { path: "/data", source: "private", address: "s3://files/dated", keep: .Folder(kept.clone()), data: .Recording(lockfile.clone()), listing: true }
+            provide { shunt.Folders([folder]), shunt.s3.Source("private", shunt.s3.Config { endpoint: .Some(setting("SERVICE")), keys: .Some(reader()) }), shunt.Remote } {
+                assert std.sys.Fs.read_text("/data/a.csv")? == "first" && std.sys.Fs.list("/data")?.len() == 1
+                put_dated("a.csv", "second")?
+                put_dated("b.csv", "other")?
+                assert std.sys.Fs.read_text("/data/a.csv")? == "first"
+                assert shunt.refresh("/data", deep: true) == []
+                assert std.sys.Fs.read_text("/data/a.csv")? == "second" && std.sys.Fs.read_text("/data/b.csv")? == "other"
+            }
+        }
+        assert (try shunt.clean(kept)).is_err()
+        assert shunt.clean(kept, lockfiles: [lockfile.clone()])? > 0
+        assert shunt.clean(kept, lockfiles: [lockfile])? == 0
     }
 }

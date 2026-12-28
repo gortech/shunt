@@ -129,9 +129,10 @@ priv fn damaged(now: Situation, text: str) -> str {
 priv fn file_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
     let text = text_in(now)
     let etag = "\"${if text == OLD { "1" } else { "2" }}\""
+    let date = ("Last-Modified", if now is .OnlyDate { "Tue, 02 Jan 2024 00:00:00 GMT" } else { "Mon, 01 Jan 2024 00:00:00 GMT" })
     if now is .Replaced && req.headers.get("If-Match") is .Some(asked) && asked != etag { return said(412, [], "") }
-    if http.method_name(req.method) == "HEAD" { return said(200, [("ETag", etag), ("Content-Length", "${text.len()}")], "") }
-    bytes_reply(now, req, [("ETag", etag)], text)
+    if http.method_name(req.method) == "HEAD" { return said(200, [("ETag", etag), date, ("Content-Length", "${text.len()}")], "") }
+    bytes_reply(now, req, [("ETag", etag), date], text)
 }
 
 priv fn bytes_reply(now: Situation, req: http.ClientRequest, pairs: Vec<(str, str)>, text: str) -> http.StubReply {
@@ -222,12 +223,12 @@ priv fn hf_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
 }
 
 /// Google and Hugging Face have the version in the address, so they cannot ignore it. Hugging Face
-/// refuses whole repositories, and never single files.
+/// refuses whole repositories, and never single files. Both give a new version with every new date.
 priv fn can_be(kind: str, now: Situation) -> bool {
     match now {
         .NotAllowed | .GoneAndHidden => kind != "hf",
         .OldVersionKept => kind is "gcs" | "hf",
-        .SameSize | .Longer | .Shorter => kind is "web" | "s3",
+        .SameSize | .OnlyDate | .Longer | .Shorter => kind is "web" | "s3",
         .WebPage | .OddName => kind != "web",
         _ => true,
     }
@@ -271,7 +272,7 @@ test "Google follows the rules for every source" {
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
         provide { Scripted(server), shunt.Folders([]), Lister, shunt.gcs.Source("gcs", shunt.gcs.Config { login: .Some(.Token(std.Redacted.new("t"))) }) } {
-            assert broken_rules("gcs", "gs://b", "s3://b") { now, later => bring(server, now, later) } == "not produced: Situation.Longer\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
+            assert broken_rules("gcs", "gs://b", "s3://b") { now, later => bring(server, now, later) } == "not produced: Situation.Longer\nnot produced: Situation.OnlyDate\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
         }
     }
 }
@@ -281,7 +282,7 @@ test "Hugging Face follows the rules for every source" {
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}) } {
         provide { Scripted(server), shunt.Folders([]), Lister, shunt.hf.Source("hf", shunt.hf.Config { token: .Some(std.Redacted.new("t")) }) } {
-            let none = "not produced: Situation.GoneAndHidden\nnot produced: Situation.Longer\nnot produced: Situation.NotAllowed\nnot produced: Situation.NotAllowed in a listing\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
+            let none = "not produced: Situation.GoneAndHidden\nnot produced: Situation.Longer\nnot produced: Situation.NotAllowed\nnot produced: Situation.NotAllowed in a listing\nnot produced: Situation.OnlyDate\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
             assert broken_rules("hf", "hf://datasets/o/n", "s3://b") { now, later => bring(server, now, later) } == none
         }
     }

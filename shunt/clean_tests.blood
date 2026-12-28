@@ -1,0 +1,224 @@
+namespace shunt
+
+/// Gives the copies that are new the date `t`, as if they had been saved then.
+priv fn saved_at(t: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in copies("/kept")? {
+        if std.sys.Fs.stat("/kept/$name")?.modified == seconds(0) { std.sys.Fs.set_times("/kept/$name", .Omit, .At { value: seconds(t) })? }
+    }
+}
+
+priv fn keep_version(folder: Folder, server: Shared<Mutex<Server>>, version: i64) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    change(server, "f", text_of(version), "v$version")
+    assert read_once(folder, server) == .Ok(text_of(version))
+    saved_at(version)?
+}
+
+priv fn text_of(version: i64) -> str { "$version".repeat(100_000) }
+
+priv fn everything(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? { out.push("${entry.name} ${if entry.kind is .Dir { "" } else { sha256_of(std.sys.Fs.read("$dir/${entry.name}")?) }}") }
+    out.sort()
+    out
+}
+
+/// What cleaning says when it refuses. It must then leave everything as it was.
+priv fn refused_cleaning(given: Clean) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let before = everything("/kept")?
+    let why = match try clean("/kept", given) { .Ok(freed) => "freed $freed", .Err(e) => e.why.clone() }
+    assert everything("/kept")? == before
+    why
+}
+
+priv fn locked_in(lockfile: str, fetch: Folder.Fetch) -> Folder { Folder { data: .Locked(lockfile.clone()), ..stored_in("/kept", fetch) } }
+
+priv fn recorded_in(lockfile: str, fetch: Folder.Fetch) -> Folder { Folder { data: .Recording(lockfile.clone()), ..stored_in("/kept", fetch) } }
+
+test "cleaning leaves the version that was saved last" {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
+        let server = serving("f", "")
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+            for version in 1i64..4 { keep_version(stored_in("/kept", fetch), server, version)? }
+            if fetch is .Pieces {
+                // The first piece of the last version is older than the versions between.
+                let first = copies("/kept")?.filter { name => (try std.sys.Fs.stat("/kept/$name")) is .Ok(stat) && stat.modified == seconds(3) }
+                std.sys.Fs.set_times("/kept/${first[0]}", .Omit, .At { value: seconds(1) })?
+            }
+            let before = size_of_copies()?
+            let freed = clean("/kept")?
+            assert freed == before - size_of_copies()? && freed > 200_000 && copies("/kept")?.len() == if fetch is .Whole { 1 } else { 2 }
+            assert clean("/kept")? == 0
+            let fetched = fetches(server).len()
+            assert read_once(stored_in("/kept", fetch), server) == .Ok(text_of(3)) && fetches(server).len() == fetched
+        }
+    }
+}
+
+priv fn size_of_copies() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sum: u64 = 0
+    for name in copies("/kept")? { sum += std.sys.Fs.stat("/kept/$name")?.len }
+    sum
+}
+
+test "cleaning leaves what a program keeps, and the newer copy of another one" {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
+        let server = serving("f", "")
+        defer Shared.release_mutex<Server>(move server)
+        let (kept, newest) = (kept_in("/kept", fetch), stored_in("/kept", fetch))
+        provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+            for version in 1i64..5 { keep_version(if version == 2 { kept.clone() } else { newest.clone() }, server, version)? }
+            assert clean("/kept")? > 0
+            assert offline(kept) == text_of(2)
+            let fetched = fetches(server).len()
+            assert read_once(newest, server) == .Ok(text_of(4)) && fetches(server).len() == fetched
+        }
+    }
+}
+
+test "cleaning leaves every copy that a lockfile needs, whole and in pieces" {
+    let server = serving("f", "")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        // The second recording adds the fingerprint, so one line names both kinds of copies.
+        for fetch in [Folder.Fetch.Pieces, .Whole] { keep_version(recorded_in("/data.lock", fetch), server, 1)? }
+        for version in 2i64..4 { for fetch in [Folder.Fetch.Pieces, .Whole] { keep_version(stored_in("/kept", fetch), server, version)? } }
+        assert clean("/kept", lockfiles: ["/data.lock"])? > 0
+        // Both kinds of the first version, and both of the last one, which were saved together.
+        assert copies("/kept")?.len() == 6
+        for fetch in [Folder.Fetch.Pieces, .Whole] { assert offline(locked_in("/data.lock", fetch)) == text_of(1) }
+    }
+}
+
+test "a lockfile that was forgotten stops the cleaning" {
+    let server = serving("f", "")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        keep_version(recorded_in("/project/data.lock", .Whole), server, 1)?
+        keep_version(stored_in("/kept"), server, 2)?
+        assert refused_cleaning(Clean {})?.contains("/project/data.lock was used")
+        assert refused_cleaning(Clean { forget: ["/other.lock"] })?.contains("/project/data.lock was used")
+        // The project moves, and one cleaning is told so.
+        std.sys.Fs.rename("/project", "/moved")?
+        assert refused_cleaning(Clean { lockfiles: ["/moved/data.lock"] })?.contains("/project/data.lock was used")
+        assert clean("/kept", lockfiles: ["/moved/data.lock"], forget: ["/project/data.lock"])? == 0
+        assert refused_cleaning(Clean {})?.contains("/moved/data.lock was used")
+        assert offline(locked_in("/moved/data.lock", .Whole)) == text_of(1)
+        // Then nobody needs the old version any more.
+        assert clean("/kept", forget: ["/moved//data.lock"])? > 0
+        assert copies("/kept")?.len() == 1 && Below.others("/kept") == marks_and([])
+        assert clean("/kept")? == 0
+    }
+}
+
+test "a lockfile that cannot be read stops the cleaning" {
+    let server = serving("f", "")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        keep_version(recorded_in("/data.lock", .Whole), server, 1)?
+        keep_version(stored_in("/kept"), server, 2)?
+        let good = std.sys.Fs.read("/data.lock")?
+        for (bad, why) in [(std.bytes.of_str(""), "line 1"), (good[..good.len() - 9].to_vec(), "line 2"), (std.bytes.of_str("notes"), "not a lockfile"), ([0xff], "not text")] {
+            std.sys.Fs.write("/data.lock", bad)?
+            assert refused_cleaning(Clean { lockfiles: ["/data.lock"] })?.contains(why)
+        }
+        std.sys.Fs.remove("/data.lock")?
+        for path in ["/data.lock", "/nowhere/data.lock"] { assert refused_cleaning(Clean { lockfiles: [path.clone()], forget: if path == "/data.lock" { [] } else { ["/data.lock"] } })?.contains(path) }
+    }
+}
+
+/// Lets a program inside [[Remote]] try to clean the disk below it.
+priv service Cleaner { fn try_it(dir: str) -> str; }
+
+priv layer CleanerBelow: Cleaner needs { std.sys.Fs } {
+    fn try_it(dir: str) -> str { match try clean(dir) { .Ok(freed) => "freed $freed", .Err(e) => e.why.clone() } }
+}
+
+test "a folder that a program uses is not cleaned" {
+    let server = serving("f", "")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, CleanerBelow } {
+        for version in 1i64..3 { keep_version(stored_in("/kept"), server, version)? }
+        let before = everything("/kept")?
+        provide { Folders([stored_in("/kept")]), Source.Scripted(server), Remote } {
+            assert std.sys.Fs.exists("/data/f")?
+            assert Cleaner.try_it("/kept") == "a program is using it"
+            // Here, the program's own disk is the remote one.
+            assert (try clean("/kept")) is .Err(e) && e.why.contains("outside of `shunt.Remote`")
+        }
+        assert everything("/kept")? == before
+        assert Cleaner.try_it("/kept").starts_with("freed 100")
+    }
+}
+
+test "cleaning touches nothing that is not from shunt" {
+    let hash = "0123456789abcdef".repeat(2)
+    let names = ["letter.txt", "a-b-1-2", "$hash-$hash-1-x", "$hash-$hash-x-1", "$hash-$hash-1-", "$hash-$hash-1", "$hash-$hash-1-2-3", "$hash-$hash-1-+2", "$hash-${hash[..31]}-1-2", "${hash.upper()}-$hash-1-2", "$hash-$hash-1-2.txt", "$hash", ".$hash-$hash-1-2.blood-tmp-1-1", "letter.lockfile", "letter.note",
+        // The first of these is a copy. Both are newer than the names above, which look nearly like copies.
+        "$hash-${"f".repeat(32)}-1-2", "${hash.upper()}-${"f".repeat(32)}-1-2"]
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/kept/$hash-folder")?
+        for i in 0..names.len() {
+            std.sys.Fs.write("/kept/${names[i]}", [1])?
+            std.sys.Fs.set_times("/kept/${names[i]}", .Omit, .At { value: seconds(i.to_i64()) })?
+        }
+        assert refused_cleaning(Clean {})? == "shunt keeps nothing there"
+        std.sys.Fs.write("/kept/in_use.lock", [])?
+        assert refused_cleaning(Clean {})? == "freed 0"
+        assert (try clean("/nowhere")) is .Err(e) && e.why == "shunt keeps nothing there"
+    }
+}
+
+/// A disk on which a program is killed when it removes the next file after `left` others.
+priv layer KilledAfter(left: Shared<Mutex<u64>>): std.sys.Fs needs { std.sys.Fs } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        let stops = Shared.with_mutex(left) { mut n => if n == 0 { true } else { n -= 1; false } }
+        if stops { fail std.sys.io(.TimedOut, path) }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+test "a cleaning that is cut off does no harm, and the next one ends it" {
+    for removals in 0..6 {
+        let server = serving("f", "")
+        defer Shared.release_mutex<Server>(move server)
+        let left = Shared.new_mutex<u64>(removals)
+        defer Shared.release_mutex<u64>(move left)
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
+            keep_version(recorded_in("/old.lock", .Pieces), server, 1)?
+            std.sys.Fs.rename("/old.lock", "/new.lock")?
+            keep_version(kept_in("/kept", .Pieces), server, 2)?
+            for version in 3i64..6 { keep_version(stored_in("/kept", .Pieces), server, version)? }
+            // Four pieces go, and then the mark of the lockfile that moved.
+            let got = provide { KilledAfter(left) } { try clean("/kept", lockfiles: ["/new.lock"], forget: ["/old.lock"]) }
+            assert got.is_ok() == (removals == 5)
+            assert (try clean("/kept", forget: ["/old.lock"])) is .Err(e) && e.why.contains("/new.lock was used")
+            assert offline(locked_in("/new.lock", .Pieces)) == text_of(1)
+            assert offline(kept_in("/kept", .Pieces)) == text_of(2)
+            let _ = clean("/kept", lockfiles: ["/new.lock"], forget: ["/old.lock"])?
+            assert copies("/kept")?.len() == 6 && Below.others("/kept").contains("notes.lock")
+            assert offline(locked_in("/new.lock", .Pieces)) == text_of(1)
+        }
+    }
+}
+
+test "every file of a recording can still be read after a cleaning" {
+    let server = serving("0", "old 0")
+    defer Shared.release_mutex<Server>(move server)
+    for i in 1..20 { change(server, "$i", "old $i", "v1") }
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        let read_all = Folder { data: .Recording("/data.lock"), ..stored_in("/kept") }
+        provide { Folders([read_all.clone()]), Source.Scripted(server), Remote } { for i in 0..20 { let _ = std.sys.Fs.read("/data/$i")? } }
+        saved_at(1)?
+        for i in 0..20 { change(server, "$i", "newer $i", "v2") }
+        provide { Folders([stored_in("/kept")]), Source.Scripted(server), Remote } { for i in 0..10 { let _ = std.sys.Fs.read("/data/$i")? } }
+        saved_at(2)?
+        assert copies("/kept")?.len() == 30
+        assert clean("/kept", lockfiles: ["/data.lock"])? == 0
+        assert clean("/kept", forget: ["/data.lock"])? > 0
+        // The last copy of a file stays, whatever version it is.
+        assert copies("/kept")?.len() == 20
+    }
+}
