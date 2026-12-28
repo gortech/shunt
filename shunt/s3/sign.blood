@@ -62,9 +62,10 @@ priv fn sign(keys: Keys, region_name: str, mut request: http.ClientRequest) need
     let headers: Vec<(str, str)> = [("host", host)]
     for entry in request.headers.entries() {
         let name = std.text.ascii_lower_str(entry.name)
-        // Proxies rewrite this one, which would break the signature.
-        if name == "accept-encoding" { continue }
         let value = request.headers.get(name) ?? ""
+        // Proxies rewrite the first, and services read letters with accents differently, which would break the
+        // signature. Only the names with `x-amz-` have to be signed.
+        if name == "accept-encoding" || (!name.starts_with("x-amz-") && !std.text.is_ascii(value)) { continue }
         headers.push((name, value))
     }
     headers.sort_by { a, b => std.Ord.cmp(a.0, b.0) }

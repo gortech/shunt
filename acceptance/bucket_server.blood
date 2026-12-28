@@ -7,8 +7,6 @@ pub struct Bucket {
     /// The number of the last version.
     pub last: u64 = 1
     pub trouble: Trouble = .None
-    /// How many changes were made.
-    pub changes: u64 = 0
 }
 
 pub layer Buckets(bucket: Shared<Mutex<Bucket>>): http.Client needs { http.Client, http.ClientStubCtrl } {
@@ -39,7 +37,6 @@ priv fn in_the_way(b: Bucket, forbidden: http.StubReply, refused: http.StubReply
 priv fn changed_to(mut b: Bucket, name: str, bytes: Option<Vec<u8>>, expected: u64, fine: http.StubReply) -> http.StubReply {
     let now = if b.files.lookup(name) is .Some((_, version)) { version } else { 0 }
     if now != expected { return said(412, [], "") }
-    b.changes += 1
     match bytes {
         .Some(new) => save(mut b, name, new),
         .None => { let _ = b.files.remove(name) },
@@ -182,4 +179,10 @@ priv fn uploaded(body: Vec<u8>) -> Option<(str, Vec<u8>)> {
     if about > middle || start > body.len() - end.len() { return .None }
     let object = std.json.decode<Uploaded>(std.text.from_utf8_lossy(body[about..middle])) catch { _ => return .None }
     .Some((object.name, body[start..body.len() - end.len()].to_vec()))
+}
+
+priv fn said(status: u16, pairs: Vec<(str, str)>, body: str) -> http.StubReply {
+    let headers = http.ClientHeaders.new()
+    for (name, value) in pairs { headers.set(name, value) catch { _ => assert false } }
+    .Ok { status, headers, body: std.bytes.of_str(body) }
 }

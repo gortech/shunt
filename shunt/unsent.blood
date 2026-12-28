@@ -1,7 +1,7 @@
 namespace shunt
 
-/// How [[Unsent]] reaches the files of a set. [[Remote]] provides it, and programs do not need it. Everything
-/// that takes a path is here. A descriptor knows its set.
+/// How [[Unsent]], [[publish]] and [[discard]] reach a set. [[Remote]] provides it, and programs only have to
+/// name it. Every file operation that takes a path is here. A descriptor knows its set.
 pub shareable service SetFiles {
     fn read_in(set: u64, op: str, path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError };
     fn open_in(set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 fails { std.sys.IoError };
@@ -15,12 +15,16 @@ pub shareable service SetFiles {
     fn rename_in(set: u64, op: str, from: str, to: str) fails { std.sys.IoError };
     fn remove_in(set: u64, op: str, path: str) fails { std.sys.IoError };
     fn remove_tree_in(set: u64, path: str) fails { std.sys.IoError };
-    fn date_in(set: u64, op: str, path: str, date: std.sys.FileTime) fails { std.sys.IoError };
     /// The path as text, or the error for one that is not text.
     fn text_of(op: str, path: std.path.OsPath) -> str fails { std.sys.IoError };
     fn start_inside(set: u64) -> u64;
     /// Whether the set has changed this file, so that the source has nothing to say about it.
     fn is_changed_in(set: u64, path: str) -> bool;
+    fn discard_set(set: u64);
+    fn close_set(set: u64) -> Departures;
+    fn send_change(change: Departure, leaving: Set<str>) -> Option<Cause>;
+    fn hold(change: Departure, why: str) -> Cause;
+    fn end_changes(all: Departures);
 }
 
 /// Changes that are sent together, or never. Give them to [[publish]] or to [[discard]]: a program that
@@ -43,30 +47,31 @@ pub fn start() -> Changes needs { Control } { Changes { set: Control.start_set()
 pub fn Changes.inside(changes: Changes) -> Inside { Inside { set: changes.set } }
 
 /// Throws the changes away. The remote files stay as they were.
-pub fn discard(move changes: Changes) needs { Control } {
+pub fn discard(move changes: Changes) needs { SetFiles } {
     let Changes { set } = move changes
-    Control.discard_set(set)
+    SetFiles.discard_set(set)
 }
 
 /// Sends the changes, 32 files at a time, and returns what did not arrive: none means that everything did.
 /// A failure does not stop the others, but files are deleted only if everything else has arrived. Files that
-/// arrived stay. Run the same work again to send the rest.
+/// arrived stay. Run the work again to send the rest, but
+/// work that renames or deletes must first look what is already done.
 ///
 /// Nothing is sent while a changed file is still open for writing. Afterwards the set is over in any case.
-pub fn publish(move changes: Changes) -> Vec<Cause> needs { Control, std.tasks.Tasks } {
+pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.Tasks } {
     let Changes { set } = move changes
-    let all = Control.close_set(set)
+    let all = SetFiles.close_set(set)
     let failed: Map<u64, Cause> = Map.new()
     for step in all.steps {
         let ready: Vec<u64> = []
         for i in step {
-            let missing = all.after[i].filter { other => failed.contains(other) }
-            if missing.is_empty() { ready.push(i) } else { failed.insert(i, Control.hold(all.list[i], "${all.list[missing[0]].path} did not arrive")) }
+            let missing = if i < all.after.len() { all.after[i].find { other => failed.contains(other) } } else { failed.keys().get_cloned(0) }
+            if missing is .Some(other) { failed.insert(i, SetFiles.hold(all.list[i], "${all.list[other].node.path} did not arrive")) } else { ready.push(i) }
         }
-        let answers = std.tasks.for_n_bounded(ready.len(), 32) { n => Control.send_change(all.list[ready[n]]) }
+        let answers = std.tasks.for_n_bounded(ready.len(), 32) { n => SetFiles.send_change(all.list[ready[n]], all.leaving) }
         for n in 0..ready.len() { if answers[n] is .Some(cause) { failed.insert(ready[n], cause.clone()) } }
     }
-    Control.end_changes(all)
+    SetFiles.end_changes(all)
     let out = all.failed.clone()
     for i in 0..all.list.len() { if failed.lookup(i) is .Some(cause) { out.push(cause) } }
     out
@@ -84,11 +89,6 @@ pub layer Unsent(inside: Inside): std.sys.Fs, Control needs { std.sys.Fs, Contro
     fn last_causes(most: u64) -> Vec<Cause> { Control.last_causes(most) }
     fn abilities(path: str) -> Abilities fails { Folder.Error } { Control.abilities(path)? }
     fn start_set() -> u64 { SetFiles.start_inside(inside.set) }
-    fn discard_set(set: u64) { Control.discard_set(set) }
-    fn close_set(set: u64) -> Departures { Control.close_set(set) }
-    fn send_change(change: Departure) -> Option<Cause> { Control.send_change(change) }
-    fn hold(change: Departure, why: str) -> Cause { Control.hold(change, why) }
-    fn end_changes(all: Departures) { Control.end_changes(all) }
 
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { bytes_in(inside.set, "read", path)? }
     fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { SetFiles.read_in(inside.set, "read_into", path, mut into)? }
@@ -141,9 +141,9 @@ pub layer Unsent(inside: Inside): std.sys.Fs, Control needs { std.sys.Fs, Contro
     fn rename(from: str, to: str) fails { std.sys.IoError } { SetFiles.rename_in(inside.set, "rename", from, to)? }
     fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { SetFiles.rename_in(inside.set, "rename_os", SetFiles.text_of("rename_os", from)?, SetFiles.text_of("rename_os", to)?)? }
     fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } { SetFiles.copy_in(inside.set, from, to, opts)? }
-    fn set_times(path: str, _atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } { SetFiles.date_in(inside.set, "set_times", path, mtime)? }
-    fn set_times_nofollow(path: str, _atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } { SetFiles.date_in(inside.set, "set_times_nofollow", path, mtime)? }
-    // Remote folders cannot do these three, with or without a set.
+    // Remote folders cannot do these, with or without a set.
+    fn set_times(path: str, atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } { std.sys.Fs.set_times(path, atime, mtime)? }
+    fn set_times_nofollow(path: str, atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } { std.sys.Fs.set_times_nofollow(path, atime, mtime)? }
     fn symlink(target: str, link: str) fails { std.sys.IoError } { std.sys.Fs.symlink(target, link)? }
     fn exchange(from: str, to: str) fails { std.sys.IoError } { std.sys.Fs.exchange(from, to)? }
     fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { std.sys.Fs.link_os(from, to)? }

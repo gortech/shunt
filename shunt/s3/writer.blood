@@ -32,11 +32,12 @@ priv fn refuses(move request: http.ClientRequest) -> bool needs { http.Client } 
 
 priv fn s3_change(config: Config, change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { http.Client } fails { shunt.Source.Error } {
     let url = s3_url(config, change.file)?
-    // Without a version, the condition would be left out, and anything could be overwritten.
-    let expected: Option<str> = if change.was is .Some(known) {
-        .Some(known.version.clone() ?? return fail .BadReply("no version to make the change conditional"))
+    // Without a condition, anything could be overwritten.
+    let (condition, value): (str, str) = if change.was is .Some(known) {
+        ("If-Match", known.version.clone() ?? return fail .BadReply("no version to make the change conditional"))
     } else {
-        .None
+        if change.bytes is .None { fail .BadReply("no version to make the change conditional") }
+        ("If-None-Match", "*")
     }
     let request = if change.bytes is .Some(bytes) {
         // shortcut: one PUT takes at most 5 GB, and Amazon refuses more. Add multipart uploads when
@@ -48,14 +49,14 @@ priv fn s3_change(config: Config, change: shunt.Writer.Change) -> Option<shunt.S
         // Buckets with Object Lock ask for it.
         shunt.https.set_header(mut upload, "x-amz-sdk-checksum-algorithm", "SHA256")?
         if change.like is .Some((origin, known)) { keep_details(config, mut upload, origin, known)? }
-        if expected is .None { shunt.https.set_header(mut upload, "If-None-Match", "*")? }
         upload
     } else {
-        if expected is .None { fail .BadReply("no version to make the change conditional") }
         http.ClientRequest.delete(url)
     }
-    if expected is .Some(version) { shunt.https.set_header(mut request, "If-Match", version)? }
-    let reply = shunt.https.send_change(move request)?
+    shunt.https.set_header(mut request, condition, value)?
+    let reply = shunt.https.send_change(move request) catch {
+        why => fail if why is .Unreachable(text) && change.bytes is .Some(_) { shunt.Source.Error.Unreachable("$text${reason_for_silence(config, change.file)}") } else { why.clone() }
+    }
     s3_refusal(reply)?
     // [[s3_refusal]] has failed for a missing bucket, so it is the file that is gone.
     if reply.status == 404 { fail .Changed }
@@ -67,12 +68,18 @@ priv fn s3_change(config: Config, change: shunt.Writer.Change) -> Option<shunt.S
     .Some(shunt.Source.Described { size: bytes.len(), version: shunt.https.version(reply) })
 }
 
+/// A service can refuse a large file and hang up before it has read all of it, so that its answer is lost. A
+/// small request, which changes nothing, gets one.
+priv fn reason_for_silence(config: Config, file: shunt.Source.Place) -> str needs { http.Client } {
+    match try refuses(http.ClientRequest.put(s3_url(config, shunt.Source.Place { name: "${file.name}.shunt-check", ..file.clone() }) catch { _ => return "" }).with_bytes_body([])) {
+        .Err(why) if !(why is .Unreachable(_)) => "; a test without the file's content was answered with: $why",
+        _ => "",
+    }
+}
+
 /// What a replaced, renamed or copied file keeps.
 priv fn is_kept(name: str) -> bool {
-    match name {
-        "content-type" | "cache-control" | "expires" | "content-disposition" | "content-language" => true,
-        _ => name.starts_with("x-amz-meta-"),
-    }
+    name is "content-type" | "cache-control" | "expires" | "content-disposition" | "content-language" || name.starts_with("x-amz-meta-")
 }
 
 /// A PUT makes a new object, so what people set on the file has to be sent again.
@@ -83,6 +90,7 @@ priv fn keep_details(config: Config, mut upload: http.ClientRequest, origin: shu
     let _ = shunt.https.described_by_byte(reply) catch {
         why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
     }
+    if reply.headers.contains("x-amz-missing-meta") { fail .BadReply("some of the file's details cannot be read, so they would be lost") }
     for entry in reply.headers.entries() {
         let name = std.text.ascii_lower_str(entry.name)
         if !is_kept(name) { continue }

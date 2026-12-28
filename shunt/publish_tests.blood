@@ -2,7 +2,7 @@ namespace shunt
 
 /// Publishes the changes, if the work with them went well, and returns `path: reason` for everything that did
 /// not arrive.
-priv fn published(move changes: Changes, move result: Result<(), std.sys.IoError>) -> Vec<str> needs { Control, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn published(move changes: Changes, move result: Result<(), std.sys.IoError>) -> Vec<str> needs { SetFiles, std.tasks.Tasks } fails { std.sys.IoError } {
     if result.is_err() { discard(move changes) } else { return publish(move changes).map { cause => "${cause.path}: ${reason(cause.why)}" } }
     result?
     []
@@ -312,20 +312,329 @@ test "a set without changes sends nothing" {
 }
 
 test "a file can become a folder, and a folder a file" {
-    let server = serving_all([("x", "1"), ("dir/a", "2"), ("dir/sub/b", "3")])
+    for how in [Folder.Data.Newest, .Kept, .Recording("/lock")] {
+        let server = serving_all([("x", "1"), ("dir/a", "2"), ("dir/sub/b", "3")])
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { listing: true, data: how.clone(), ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            assert text_at("/data/x") == "1" && listed_at("/data") == "dir/ x" && listed_at("/data/dir") == "a sub/"
+            let changes = start()
+            let result = try {
+                provide { Unsent(changes.inside()) } {
+                    std.sys.Fs.remove("/data/x")?
+                    std.sys.Fs.make_dir_all("/data/x")?
+                    std.sys.Fs.write("/data/x/y", bytes("new"))?
+                    assert listed_at("/data/x") == "y"
+                    std.sys.Fs.remove_tree("/data/dir")?
+                    std.sys.Fs.write("/data/dir", bytes("new"))?
+                }
+            }
+            assert published(move changes, move result)?.is_empty()
+            assert all_files(server) == "dir=new x/y=new"
+            assert text_at("/data/dir") == "new" && text_at("/data/x/y") == "new"
+            assert listed_at("/data") == "dir x/" && listed_at("/data/x") == "y"
+        }
+    }
+}
+
+test "what a program saw in a set still counts after it" {
+    for ends in ["discard", "publish"] {
+        let server = serving_all([("read", "old"), ("blind", "old")])
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let changes = start()
+            provide { Unsent(changes.inside()) } {
+                assert text_at("/data/read") == "old"
+                let _ = try std.sys.Fs.write("/data/blind", bytes("mine"))
+            }
+            for name in ["read", "blind"] { elsewhere(server, name, .Some("theirs")) }
+            if ends == "discard" { discard(move changes) } else { assert publish(move changes).len() == 1 }
+            assert kind_of(try std.sys.write_text("/data/read", "mine")) is .Some(.Other { .. })
+            assert at_source(server, "read") == .Some("theirs")
+            // The program has never looked at this one, so running the same work again is enough.
+            std.sys.write_text("/data/blind", "mine")?
+        }
+    }
+}
+
+test "after a set, the newer one of two answers counts" {
+    let server = serving_all([("f", "one"), ("g", "one")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        assert provide { Unsent(changes.inside()) } { text_at("/data/f") } == "one"
+        for name in ["f", "g", "new"] { elsewhere(server, name, .Some("two")) }
+        assert text_at("/data/f") == "two" && text_at("/data/g") == "two" && listed_at("/data") == "f g new"
+        discard(move changes)
+        std.sys.write_text("/data/f", "mine")?
+
+        elsewhere(server, "g", .Some("three"))
+        elsewhere(server, "newer", .Some("three"))
+        let later = start()
+        assert provide { Unsent(later.inside()) } { "${text_at("/data/g")} ${listed_at("/data")}" } == "three f g new newer"
+        discard(move later)
+        for name in ["g", "newer"] { std.sys.write_text("/data/$name", "mine")? }
+    }
+}
+
+test "a set works with what is there now, whatever was listed before it" {
+    let server = serving_all([("dir/a", "1")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        for lists in [true, false] {
+            for round in 0..3 {
+                elsewhere(server, "dir/a", .Some("$round"))
+                let before = listed_at("/data/dir")
+                for name in ["b$round", "c$round"] { elsewhere(server, "dir/$name", .Some("theirs")) }
+                let changes = start()
+                let result = try {
+                    provide { Unsent(changes.inside()) } {
+                        if lists {
+                            assert listed_at("/data/dir") != before
+                            std.sys.Fs.remove("/data/dir/b$round")?
+                            std.sys.Fs.write("/data/dir/c$round", bytes("mine"))?
+                        }
+                        std.sys.Fs.remove_tree("/data/dir")?
+                    }
+                }
+                assert published(move changes, move result)?.is_empty()
+                assert all_files(server) == ""
+            }
+        }
+    }
+}
+
+test "a temporary file that a crash has left in the bucket can be removed and renamed in a set" {
+    let server = serving_all([(".f.blood-tmp-1-2", "one"), (".g.blood-tmp-1-2", "two")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
+                std.sys.Fs.remove("/data/.f.blood-tmp-1-2")?
+                std.sys.Fs.rename("/data/.g.blood-tmp-1-2", "/data/g")?
+            }
+        }
+        assert published(move changes, move result)?.is_empty()
+        assert all_files(server) == "g=two"
+    }
+}
+
+test "an older answer in a set does not count after it, and a lost local file is an error" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    let folders = checked_folders([Folder { keep: .Folder("/kept"), ..open_to(.Delete) }])?
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
+        let set = start_in(state, 0)
+        // The set asks for the file, and before it gets the answer, other code saves it.
+        let since = number_now(state)
+        let file = Source.Place { name: "f", ..top_of(folders.list[0]) }
+        let old = Source.describe(file)?
+        write_path(folders, log, state, 0, "write", "/data/f", bytes("new"), .None)?
+        tell(state, set, file, .There(old), since)
+        tell_listing(state, set, above(file), [], [], since, false)
+        write_path(folders, log, state, set, "write", "/data/g", bytes("unsent"), .None)?
+        std.sys.Fs.remove_tree("/kept")?
+        assert (try whole_file(folders, log, state, set, "read", "/data/g")).is_err()
+        forget_set(state, set)
+        write_path(folders, log, state, 0, "write", "/data/f", bytes("newer"), .None)?
+    }
+}
+
+test "a file that an inner set only opened stays where it was in the outer one" {
+    for listing in [true, false] {
+        let server = serving_all([("dir/b", "1"), ("dir/sub/c", "2")])
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { listing, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let changes = start()
+            let result = try {
+                provide { Unsent(changes.inside()) } {
+                    let inner = start()
+                    let worked = try {
+                        provide { Unsent(inner.inside()) } { std.sys.Fs.close(std.sys.Fs.open("/data/dir/b", .ReadWrite)?)? }
+                    }
+                    assert published(move inner, move worked)?.is_empty()
+                    assert text_at("/data/dir/b") == "1"
+                    std.sys.Fs.rename("/data/dir", "/data/moved")?
+                }
+            }
+            assert published(move changes, move result)?.is_empty()
+            assert all_files(server) == "moved/b=1 moved/sub/c=2"
+        }
+    }
+}
+
+test "what a set has read of its own changes does not count after it" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
+                for name in ["f", "never"] {
+                    std.sys.Fs.write("/data/$name", bytes("new"))?
+                    assert text_at("/data/$name") == "new"
+                }
+            }
+        }
+        dropped(move changes, move result)?
+        std.sys.write_text("/data/f", "newer")?
+        assert at_source(server, "f") == .Some("newer")
+        assert kind_of(try std.sys.Fs.remove("/data/never")) is .Some(.NotFound)
+    }
+}
+
+test "without listings, a folder that a set has removed is gone after it" {
+    let server = serving_all([])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        std.sys.write_text("/data/dir/x", "1")?
+        let changes = start()
+        let result = try { provide { Unsent(changes.inside()) } { std.sys.Fs.remove_tree("/data/dir")? } }
+        assert published(move changes, move result)?.is_empty()
+        assert !std.sys.Fs.exists("/data/dir")?
+        std.sys.write_text("/data/dir", "a file now")?
+        assert all_files(server) == "dir=a file now"
+    }
+}
+
+test "an inner set can use every name that it was shown" {
+    let server = serving_all([("a", "1")])
     defer Shared.release_mutex<Server>(move server)
     provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         let result = try {
             provide { Unsent(changes.inside()) } {
-                std.sys.Fs.remove("/data/x")?
-                std.sys.Fs.make_dir_all("/data/x")?
-                std.sys.Fs.write("/data/x/y", bytes("new"))?
-                std.sys.Fs.remove_tree("/data/dir")?
-                std.sys.Fs.write("/data/dir", bytes("new"))?
+                std.sys.Fs.write("/data/new", bytes("2"))?
+                let inner = start()
+                let seen = provide { Unsent(inner.inside()) } { "${listed_at("/data")}: ${text_at("/data/new")}" }
+                discard(move inner)
+                assert seen == "a new: 2"
             }
         }
-        assert published(move changes, move result)?.is_empty()
-        assert all_files(server) == "dir=new x/y=new"
+        dropped(move changes, move result)?
+    }
+}
+
+test "tasks that work on the same names in a set do not lose each other's work" {
+    for (one, two) in [("open", "write"), ("open", "remove"), ("open", "rename to it"), ("append", "write"), ("rename dir", "write below"), ("rename", "write")] {
+        let server = serving_all([("dir/f", "old"), ("dir/g", "content of g")])
+        defer Shared.release_mutex<Server>(move server)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        let folders = checked_folders([Folder { listing: true, ..open_to(.Delete) }])?
+        let other = Shared.new_mutex<str>("")
+        defer Shared.release_mutex<str>(move other)
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
+            let set = start_in(state, 0)
+            Shared.with_mutex(other) { mut o => o = two.clone() }
+            provide { Source.Interrupted(folders, state, set, other) } {
+                let f = if one == "append" { "/data/dir/new" } else { "/data/dir/f" }
+                match one {
+                    "open" => { close_file(log, state, open_file(folders, log, state, set, "open", f, .ReadWrite) catch { _ => 0 }) catch { _ => () } },
+                    "append" => close_file(log, state, open_file(folders, log, state, set, "open", f, .Append)?)?,
+                    "rename dir" => rename_path(folders, log, state, set, "rename", "/data/dir", "/data/moved")?,
+                    _ => rename_path(folders, log, state, set, "rename", f, "/data/moved")?,
+                }
+            }
+            let all = close_changes(log, state, set)
+            for step in all.steps { for i in step { assert send_departure(folders, log, state, all.list[i], all.leaving) is .None } }
+            let left = all_files(server)
+            let want = match (one, two) {
+                ("open", "write") => "dir/f=saved dir/g=content of g",
+                ("open", "remove") => "dir/g=content of g",
+                ("open", _) => "dir/f=content of g",
+                ("append", _) => "dir/f=old dir/g=content of g dir/new=saved",
+                ("rename dir", _) => "moved/f=saved moved/g=content of g",
+                _ => "dir/g=content of g moved=saved",
+            }
+            assert "$one, $two: $left" == "$one, $two: $want"
+        }
+    }
+}
+
+/// Another task changes the set, once, while the source is asked for the bytes of a file, or about a new one.
+priv layer Source.Interrupted(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, what: Shared<Mutex<str>>): Source needs { std.sys.Clock, std.sys.Fs, Source, Writer } {
+    fn describe(file: Source.Place) -> Source.Described fails { Source.Error } {
+        let known = try Source.describe(file)
+        if file.name == "dir/new" { meanwhile(folders, state, set, what, file.name)? }
+        known?
+    }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+        let got = Source.fetch(file, known, range)?
+        meanwhile(folders, state, set, what, "dir/f")?
+        got
+    }
+    ..
+}
+
+priv fn meanwhile(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, what: Shared<Mutex<str>>, name: str) needs { std.sys.Clock, std.sys.Fs, Source, Writer } fails { Source.Error } {
+    let now = Shared.with_mutex(what) { mut w => std.mem.take(mut w) }
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    try {
+        match now {
+            "" => (),
+            "remove" => remove_path(folders, log, state, set, "remove", "/data/$name")?,
+            "rename to it" => rename_path(folders, log, state, set, "rename", "/data/dir/g", "/data/$name")?,
+            _ => write_path(folders, log, state, set, "write", "/data/$name", bytes("saved"), .None)?,
+        }
+    } catch { _ => fail .BadReply("the other task failed") }
+}
+
+test "publishing beside tasks that still save sends no empty and no temporary file" {
+    let server = serving_all([])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Live, Folders([open_to(.Add)]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+        for round in 0..30 {
+            let changes = start()
+            let inside = changes.inside()
+            scope {
+                let task_0: std.tasks.Task<(), std.tasks.NoError> = fork { save_many(inside, round, 0) }
+                let task_1: std.tasks.Task<(), std.tasks.NoError> = fork { save_many(inside, round, 1) }
+                let task_2: std.tasks.Task<(), std.tasks.NoError> = fork { save_many(inside, round, 2) }
+                std.sys.Clock.sleep(std.time.nanos(round * 20_000))
+                let _ = publish(move changes)
+                let _ = std.tasks.Task.join(move task_0)
+                let _ = std.tasks.Task.join(move task_1)
+                let _ = std.tasks.Task.join(move task_2)
+            }
+        }
+    }
+    Shared.with_mutex(server) { mut s =>
+        for (name, content) in s.files.entries() { assert content.len() == 5 && !name.contains("tmp") }
+    }
+}
+
+priv fn save_many(inside: Inside, round: u64, task: u64) needs { std.sys.Fs, Control, SetFiles } {
+    provide { Unsent(inside) } {
+        for i in 0..20 {
+            let name = "/data/$round-$task-$i"
+            let _ = try std.sys.Fs.write_atomic(name, bytes("12345"))
+            let saved = try {
+                let fd = std.sys.Fs.open("$name in place", .Truncate)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.write_all(fd, bytes("12345"))?
+            }
+            if saved.is_err() { return }
+        }
+    }
+}
+
+test "changes that this Remote does not know are an error, not a success" {
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let (state, other) = (new_state(), new_state())
+    defer Shared.release_mutex<State>(move state)
+    defer Shared.release_mutex<State>(move other)
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let set = start_in(state, 0)
+        assert close_changes(log, other, set).failed.map { cause => reason(cause.why) } == ["over"]
+        assert close_changes(log, state, set).failed.is_empty()
     }
 }

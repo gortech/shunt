@@ -83,7 +83,7 @@ test "a replaced, renamed or copied file keeps the details" {
     let about = "{\"contentType\":\"image/png\",\"cacheControl\":\"max-age=60\",\"contentDisposition\":\"attachment\",\"contentLanguage\":\"fr\",\"metadata\":{\"note\":\"two  \\\"spaces\\\"\\n\"}}"
     let sent = "{\"name\":\"dir/new\",\"crc32c\":\"mnG7TA==\",\"contentType\":\"image/png\",\"cacheControl\":\"max-age=60\",\"contentDisposition\":\"attachment\",\"contentLanguage\":\"fr\",\"metadata\":{\"note\":\"two  \\\"spaces\\\"\\n\"}}"
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
-        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${STORAGE}b/o/dir%2Fold?fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata&generation=3" }, reply(200, [], about.clone())))
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: "${STORAGE}b/o/dir%2Fold?fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata,metageneration&generation=3" }, reply(200, [], about.clone())))
         answer(stored("8"))
         assert make(like(put("new", "hello", .None), "old")) is .Ok(_)
         assert http.ClientStubCtrl.request_count() == 2
@@ -98,6 +98,20 @@ test "a replaced, renamed or copied file keeps the details" {
         answer(reply(200, [], "{\"contentType\":\"a\\r\\nb\"}"))
         assert make(like(put("new", "hello", .None), "old")) is .Err(.BadReply(_))
         assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "a file is replaced only if its details are the same as when they were read" {
+    let question = "${STORAGE}b/o/dir%2Ff?fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata,metageneration&generation=3"
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
+        for (name, condition) in [("f", "&ifMetagenerationMatch=4"), ("copy", "")] {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: question.clone() }, reply(200, [], "{\"metageneration\":\"4\"}")))
+            answer(stored("8"))
+            assert make(like(put(name, "hello", .Some(known("3"))), "f")) is .Ok(_)
+            assert asked() == ["GET $question", "${UPLOAD}3$condition$FIELDS"]
+            assert !uploaded(1).contains("metageneration")
+        }
     }
 }
 
@@ -163,16 +177,16 @@ priv fn compared(next: http.StubReply) -> Result<Option<bool>, shunt.Source.Erro
         .Ok(same) => .Ok(same),
         .Err(why) => .Err(why.clone()),
     }
-    assert asked() == ["GET ${STORAGE}b/o/dir%2Ff?fields=size,crc32c&ifGenerationMatch=7"]
+    assert asked() == ["GET ${STORAGE}b/o/dir%2Ff?fields=size,md5Hash&ifGenerationMatch=7"]
     got
 }
 
 test "a file is compared by its size and checksum" {
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
         for (body, want) in [
-            ("{\"size\":\"5\",\"crc32c\":\"mnG7TA==\"}", Option<bool>.Some(true)),
-            ("{\"size\":\"5\",\"crc32c\":\"AJeS4A==\"}", .Some(false)),
-            ("{\"size\":\"6\",\"crc32c\":\"mnG7TA==\"}", .Some(false)),
+            ("{\"size\":\"5\",\"md5Hash\":\"XUFAKrxLKna5cZ2REBfFkg==\"}", Option<bool>.Some(true)),
+            ("{\"size\":\"5\",\"md5Hash\":\"eV8yArF8trw9S3cdjGyerw==\"}", .Some(false)),
+            ("{\"size\":\"6\",\"md5Hash\":\"XUFAKrxLKna5cZ2REBfFkg==\"}", .Some(false)),
             ("{\"size\":\"5\"}", .None),
         ] {
             assert compared(reply(200, [], body.clone())) == .Ok(want)

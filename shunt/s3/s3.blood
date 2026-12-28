@@ -5,15 +5,13 @@ namespace shunt.s3
 pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { shunt.Source, shunt.Writer, http.Client, std.sys.Clock } {
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
-        let (bucket, key) = s3_place(config, file)?
-        provide { Signed(config) } { s3_describe(shunt.https.file_url(bucket, key)?, config.redirects)? }
+        provide { Signed(config) } { s3_describe(s3_url(config, file)?, config.redirects)? }
     }
 
     fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.fetch(file, known, range)? }
-        let (bucket, key) = s3_place(config, file)?
         provide { Signed(config) } {
-            let reply = shunt.https.ask_for_file(shunt.https.file_url(bucket, key)?, known, range, config.redirects)?
+            let reply = shunt.https.ask_for_file(s3_url(config, file)?, known, range, config.redirects)?
             s3_refusal(reply)?
             shunt.https.fetched(move reply, known, range)?
         }
@@ -37,11 +35,7 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
 
     fn change(source: str, changes: Vec<shunt.Writer.Change>) -> Vec<Option<shunt.Source.Described>> fails { shunt.Source.Error } {
         if source != name { return shunt.Writer.change(source, changes)? }
-        let done: Vec<Option<shunt.Source.Described>> = []
-        provide { Signed(config) } {
-            for change in changes { done.push(s3_change(config, change)?) }
-        }
-        done
+        provide { Signed(config) } { [s3_change(config, change)? for change in changes] }
     }
 
     fn same(file: shunt.Source.Place, known: shunt.Source.Described, bytes: [u8]) -> Option<bool> fails { shunt.Source.Error } {

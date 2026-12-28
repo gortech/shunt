@@ -17,21 +17,21 @@ priv struct Object {
     language: str = ""
     @std.Json(omit_empty)
     metadata: Map<str, str> = Map.new()
+    /// The version of these details, which is not for an upload.
+    @std.Json(omit_empty)
+    metageneration: str = ""
 }
 
 @derive(std.Json)
 priv struct Sum {
     size: str
-    crc32c: str = ""
+    @std.Json(rename: "md5Hash")
+    md5: str = ""
 }
 
 priv fn change_for(config: Config, held: std.sync.Mutex<Held>, changes: Vec<shunt.Writer.Change>) -> Vec<Option<shunt.Source.Described>> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
     let token = token_for(config, held)?
-    let done: Vec<Option<shunt.Source.Described>> = []
-    provide { shunt.https.WithToken(SITE, token) } {
-        for change in changes { done.push(gcs_change(config, token, change)?) }
-    }
-    done
+    provide { shunt.https.WithToken(SITE, token) } { [gcs_change(config, token, change)? for change in changes] }
 }
 
 priv fn same_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Source.Place, known: shunt.Source.Described, bytes: [u8]) -> Option<bool> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
@@ -51,7 +51,10 @@ priv fn gcs_change(config: Config, token: str, change: shunt.Writer.Change) -> O
     }
     let request = if change.bytes is .Some(bytes) {
         let object = if change.like is .Some((origin, known)) { details_of(config, token, origin, known)? } else { Object {} }
-        upload(config, place.bucket, Object { name, crc32c: crc32c(bytes), ..object }, expected, bytes)?
+        let condition = "ifGenerationMatch=${encoded(expected)}"
+        // Somebody can change the details, too, and the file keeps its version.
+        if change.like is .Some((origin, _)) && origin.address == change.file.address && origin.name == change.file.name && !object.metageneration.is_empty() { condition.push("&ifMetagenerationMatch=${encoded(object.metageneration)}") }
+        upload(config, place.bucket, Object { name, crc32c: crc32c(bytes), metageneration: "", ..object }, condition, bytes)?
     } else {
         http.ClientRequest.delete(storage_url(config, "storage", place.bucket, "o/${encoded(name)}?ifGenerationMatch=${encoded(expected)}"))
     }
@@ -69,7 +72,7 @@ priv fn gcs_change(config: Config, token: str, change: shunt.Writer.Change) -> O
 }
 
 /// One request with two parts: what the file is, and its bytes.
-priv fn upload(config: Config, bucket: str, object: Object, expected: str, bytes: [u8]) -> http.ClientRequest fails { shunt.Source.Error } {
+priv fn upload(config: Config, bucket: str, object: Object, condition: str, bytes: [u8]) -> http.ClientRequest fails { shunt.Source.Error } {
     // Google wants the same type in both parts, and takes this one for a file without any.
     let kind = if object.content_type.is_empty() { "application/octet-stream" } else { object.content_type.clone() }
     if kind.contains("\r") || kind.contains("\n") { fail .BadReply("a content type with a line break") }
@@ -79,7 +82,7 @@ priv fn upload(config: Config, bucket: str, object: Object, expected: str, bytes
     body.push_str("--$line\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$about\r\n--$line\r\nContent-Type: $kind\r\n\r\n")
     body.push_bytes(bytes)
     body.push_str("\r\n--$line--\r\n")
-    let url = storage_url(config, "upload/storage", bucket, "o?uploadType=multipart&ifGenerationMatch=${encoded(expected)}&fields=$DETAILS")
+    let url = storage_url(config, "upload/storage", bucket, "o?uploadType=multipart&$condition&fields=$DETAILS")
     let request = http.ClientRequest.post(url).with_bytes_body(std.bytes.Bytes.into_vec(move body))
     shunt.https.set_header(mut request, "Content-Type", "multipart/related; boundary=$line")?
     request
@@ -98,22 +101,23 @@ priv fn separator(about: str, bytes: [u8]) -> str {
 priv fn details_of(config: Config, token: str, origin: shunt.Source.Place, known: shunt.Source.Described) -> Object needs { http.Client } fails { shunt.Source.Error } {
     let place = gcs_place(origin)?
     let (name, _) = versioned(config, place.name)
-    let question = "o/${encoded(name)}?fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata&generation=${encoded(known.version ?? "")}"
+    let question = "o/${encoded(name)}?fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata,metageneration&generation=${encoded(known.version ?? "")}"
     let text = ask(config, token, storage_url(config, "storage", place.bucket, question)) catch {
         why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
     }
     std.json.decode<Object>(text) catch { _ => fail .BadReply("no details of the file") }
 }
 
-/// Compares with the CRC32C that Google keeps for every file.
+/// Compares with the MD5 that Google keeps for every file that was sent in one piece. Its CRC32C is too short to
+/// rely on when a wrong yes would lose a change.
 priv fn gcs_same(config: Config, token: str, file: shunt.Source.Place, known: shunt.Source.Described, bytes: [u8]) -> Option<bool> needs { http.Client } fails { shunt.Source.Error } {
     let place = gcs_place(file)?
     let (name, _) = versioned(config, place.name)
-    let question = "o/${encoded(name)}?fields=size,crc32c&ifGenerationMatch=${encoded(known.version ?? "")}"
+    let question = "o/${encoded(name)}?fields=size,md5Hash&ifGenerationMatch=${encoded(known.version ?? "")}"
     let text = ask(config, token, storage_url(config, "storage", place.bucket, question)) catch {
         why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
     }
     let sum = std.json.decode<Sum>(text) catch { _ => fail .BadReply("no size") }
-    if sum.crc32c.is_empty() { return .None }
-    .Some(sum.size == "${bytes.len()}" && sum.crc32c == crc32c(bytes))
+    if sum.md5.is_empty() { return .None }
+    .Some(sum.size == "${bytes.len()}" && sum.md5 == std.enc.base64_str(std.crypto.md5(bytes), .Standard))
 }

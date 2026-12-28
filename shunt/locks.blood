@@ -10,26 +10,21 @@ priv struct Lock {
 priv fn lock_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, how: std.os.FlockMode) needs { std.sys.Clock } fails { std.sys.IoError } {
     let opened = opened_as(log, state, "lock", fd)?
     if folders.list[opened.folder].writes is .Nothing { return }
-    if how is .RangeShared { len: 0, .. } | .RangeExclusive { len: 0, .. } | .RangeTestExclusive { len: 0, .. } | .RangeUnlock { len: 0, .. } { fail std.sys.io(.Invalid, opened.path) }
-    let (wanted, waits, only_asks): (Lock, bool, bool) = match how {
-        .Unlock => return unlock(state, fd, .None),
-        .RangeUnlock { start, len } => return unlock(state, fd, .Some((start, end_of(start, len)))),
-        .Shared => (Lock { range: .None, exclusive: false }, true, false),
-        .Exclusive => (Lock { range: .None, exclusive: true }, true, false),
-        .SharedNonBlocking => (Lock { range: .None, exclusive: false }, false, false),
-        .ExclusiveNonBlocking => (Lock { range: .None, exclusive: true }, false, false),
-        .RangeShared { start, len } => (Lock { range: .Some((start, end_of(start, len))), exclusive: false }, false, false),
-        .RangeExclusive { start, len } => (Lock { range: .Some((start, end_of(start, len))), exclusive: true }, false, false),
-        .RangeTestExclusive { start, len } => (Lock { range: .Some((start, end_of(start, len))), exclusive: true }, false, true),
+    let range: Option<(u64, u64)> = match how {
+        .RangeShared { start, len } | .RangeExclusive { start, len } | .RangeTestExclusive { start, len } | .RangeUnlock { start, len } => {
+            if len == 0 { fail std.sys.io(.Invalid, opened.path) }
+            .Some((start, std.u64.saturating_add(start, len)))
+        },
+        _ => .None,
     }
-    while !take_lock(state, fd, wanted, only_asks) {
+    if how is .Unlock | .RangeUnlock { .. } { return unlock(state, fd, range) }
+    let wanted = Lock { range, exclusive: !(how is .Shared | .SharedNonBlocking | .RangeShared { .. }) }
+    while !take_lock(state, fd, wanted, how is .RangeTestExclusive { .. }) {
         // Not a failure that a program would ask about.
-        if !waits || std.tasks.scope_cancelled() { fail std.sys.io(.WouldBlock, opened.path) }
+        if !(how is .Shared | .Exclusive) || std.tasks.scope_cancelled() { fail std.sys.io(.WouldBlock, opened.path) }
         std.sys.Clock.sleep(std.time.millis(1))
     }
 }
-
-priv fn end_of(start: u64, len: u64) -> u64 { if len > std.u64.MAX - start { std.u64.MAX } else { start + len } }
 
 priv fn take_lock(state: Shared<Mutex<State>>, fd: i32, wanted: Lock, only_asks: bool) -> bool {
     Shared.with_mutex(state) { mut s =>

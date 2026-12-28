@@ -221,14 +221,16 @@ the version that the program saw last. If it never looked at the file, that is t
   also for `remove` and `rename`. Everything else needs [a set of changes](#many-changes-together), such as writing in
   the middle of a file, or deleting a whole folder.
 - A replaced, renamed or copied file keeps its content type, its caching rule and the notes that people added to it. Its
-  tags, its own access rules and its storage class are lost.
+  tags, its own access rules, its storage class, its own encryption key and an S3 website redirect are lost.
+- On S3, if somebody edits these details at the same moment as the program replaces the file, their edit is lost.
 - A file that already has the same content is not sent again.
 - If the answer to an upload gets lost, shunt looks whether the file has arrived.
 - Renaming and copying download the file and send it again. The old name is deleted last.
 - A file cannot have the name of a folder, or be inside another file.
+- A folder disappears with its last file. Some buckets also have empty folders of their own. shunt cannot delete these.
 - Tasks of one program that save the same file take turns, and the last one wins.
 - The key must be able to read as well. If the bucket may not be listed, use `forbidden_is_missing`.
-- A file is held in memory while it is sent, and can have up to 5 GB.
+- Sending a file needs several times its size in memory. A file can have up to 5 GB.
 - `std.fs_ops.write_atomic` does not work through shunt. It writes to the real disk.
 
 ### Many changes together
@@ -249,13 +251,16 @@ fn add_month(rows: str) -> Vec<shunt.Cause> needs { std.sys.Fs, shunt.Control, s
 }
 ```
 
-- Inside, everything works as on a disk: writing in place, appending, locks, and renaming or deleting whole folders. Code
-  outside, and everybody else, goes on seeing the old files.
+- Inside, writing in place, appending, locks, and renaming or deleting whole folders work as on a disk. Making links,
+  changing a file's date and `std.sys.Fs.exchange` stay errors. Code outside, and everybody else, goes on seeing the old
+  files.
 - If the code inside fails, `discard` throws its changes away. A program that forgets both `publish` and `discard` does
   not compile.
 - `publish` sends 32 files at a time and returns what did not arrive. An empty list means that everything did.
 - Storage services cannot change several files in one step. So others can see some of the new files before the rest, and
-  after a failure some have arrived. Run the same work again: only what is missing is sent.
+  after a failure some have arrived. Run the work again: what has arrived is not sent twice.
+- Work that renames or deletes must first look what is already done. For example, it renames `data.csv` to `old.csv` only if
+  there is no `old.csv` yet. Otherwise the second run would replace `old.csv` with the new data.
 - Files are deleted last, and only if everything else has arrived. If you renamed a file and wrote a new one under its old
   name, the old content is safe under the new name first.
 - A set keeps each file as it saw it first. If somebody else changes it meanwhile, publishing gives `Changed` for it.
@@ -287,9 +292,9 @@ so nobody can be faster. But not every service does:
 
 - **Amazon and Google** say in their manuals that they check it for adding, replacing and deleting.
 - **MinIO** checks it for adding and replacing. We tested this. It ignores it for deleting.
-- **Other services** are tested by shunt when the program starts, with a request that changes nothing. If one ignores
-  the condition for replacing, or gives no clear answer, the program does not start. This test cannot show whether a
-  service checks it for adding.
+- **Other services** are tested by shunt when the program starts, with a request that must be refused. If one ignores
+  the condition for replacing, or gives no clear answer, the program does not start, and an empty file such as
+  `.shunt-check-1735689600000000000` can be left in the folder. This test cannot show whether a service checks it for adding.
 
 With `writes: .Delete`, the program does not start on a service like MinIO. With `strict: false`, it does: shunt then
 compares the version itself, directly before it deletes. If somebody saves the file in the short moment between the two,
@@ -301,13 +306,14 @@ Besides [the reasons from the source](#when-something-fails), these can come up:
 
 | Reason | What it means | What helps |
 |---|---|---|
+| `ReadOnly` | The folder has no `writes`. | Set it, if the program may change files there. |
 | `LevelTooLow` | The folder's `writes` does not allow this change. | Allow more, if that is what you want. |
 | `NeedsChanges` | This cannot be sent as one finished file. | Use a set of changes. |
 | `Changed` | Somebody else changed the file after the program saw it. | Read it again and repeat the work. With `.Kept` or `.Recording`, [refresh it](#getting-new-data) first. |
 | `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Look at the file later, or save it again. |
-| `BothNames` | A renamed file is there under its new name, but the old one could not be deleted. | Delete the old one. |
+| `BothNames` | A renamed file is there under its new name, but the old one could not be deleted. | Look at the old one. If nobody has saved it again, delete it. |
 | `StillOpen` | A changed file was still open for writing, so nothing was sent. | Close it before publishing. |
-| `Held` | The file was not sent, because another one that must come first did not arrive. | Run the work again. |
+| `Held` | The file was not sent, because another one that must come first did not arrive. Or files swapped their names, which cannot be sent safely. | Run the work again. Swap names in two sets. |
 | `SetIsOver` | The set was already published or discarded. | Start a new one. |
 | `Exists` | A file or folder with this name is in the way. | Choose another name. |
 | `NoVersion` | The source gives no version, so shunt could not notice other changes. | Delete the file there and add it again. |

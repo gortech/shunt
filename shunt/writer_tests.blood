@@ -96,7 +96,7 @@ priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Descr
 
 priv fn start_of(server: Shared<Mutex<Server>>, folders: Vec<Folder>) -> str {
     try {
-        provide { Folders(folders), Source.Scripted(server), Writer.Scripted(server) } {
+        provide { std.sys.Clock.Fixed, Folders(folders), Source.Scripted(server), Writer.Scripted(server) } {
             let _ = usable_folders()?
             "started"
         }
@@ -155,6 +155,8 @@ test "a start without a clear answer about the checks fails with the reason" {
         checking(server, .Err(failure.clone()))
         assert start_of(server, [Folder { writes: .Add, ..data() }]).contains("$failure")
     }
+    // Only the first and the last could go better the next time, so they are asked again.
+    assert Shared.with_mutex(server) { mut s => s.writer.asked.len() } == 7
 }
 
 test "each folder is checked for its own level and tells it" {

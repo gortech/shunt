@@ -103,12 +103,6 @@ priv fn reply_of(kind: str, now: Situation, req: http.ClientRequest) -> http.Stu
     }
 }
 
-priv fn said(status: u16, pairs: Vec<(str, str)>, body: str) -> http.StubReply {
-    let headers = http.ClientHeaders.new()
-    for (name, value) in pairs { headers.set(name, value) catch { _ => assert false } }
-    .Ok { status, headers, body: std.bytes.of_str(body) }
-}
-
 priv fn text_in(now: Situation) -> str {
     match now {
         .Replaced | .SameSize | .OldVersionKept => NEW,

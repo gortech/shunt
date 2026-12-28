@@ -339,7 +339,8 @@ test "of two answers about one file, a set relies on the first and other code on
     assert relied == ("2", "1")
     let other = Source.Place { name: "dir/g", ..file.clone() }
     for names in ["f", "f g"] {
-        for at in [0u64, set] { tell_listing(state, at, above(file), names.split(" ").map { name => Source.Entry { name: name.clone(), is_folder: false } }, 0) }
+        let entries = names.split(" ").map { name => Source.Entry { name: name.clone(), is_folder: false } }
+        for at in [0u64, set] { tell_listing(state, at, above(file), entries, entries, 0, false) }
     }
     assert Shared.with_mutex(state) { mut s => relied_on(s, set, other) } == .Some(.Missing)
     assert Shared.with_mutex(state) { mut s => relied_on(s, 0, other) } is .None
@@ -350,4 +351,146 @@ priv fn versions_relied_on(state: Shared<Mutex<State>>, set: u64, file: Source.P
 priv fn version_relied_on(state: Shared<Mutex<State>>, set: u64, file: Source.Place) -> str {
     let seen = Shared.with_mutex(state) { mut s => relied_on(s, set, file) }
     if seen is .Some(.There(known)) { (known.version ?? "").clone() } else { "none" }
+}
+
+/// The first change arrives, but its answer is lost, and all later ones are refused.
+priv layer Writer.LostOnce(calls: Shared<Mutex<u64>>): Writer needs { Writer } {
+    fn change(source: str, changes: Vec<Writer.Change>) -> Vec<Option<Source.Described>> fails { Source.Error } {
+        let call = Shared.with_mutex(calls) { mut n =>
+            n += 1
+            n
+        }
+        if call > 1 { fail .Forbidden }
+        let _ = Writer.change(source, changes)?
+        fail .Unreachable("no answer")
+    }
+    ..
+}
+
+test "a change that arrived counts, even if the next try is refused" {
+    let server = serving("f", "old")
+    defer Shared.release_mutex<Server>(move server)
+    let calls = Shared.new_mutex<u64>(0)
+    defer Shared.release_mutex<u64>(move calls)
+    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), Writer.LostOnce(calls), std.sys.Clock.Fixed, Remote } {
+        std.sys.write_text("/data/f", "new")?
+        assert Shared.with_mutex(calls) { mut n => n } == 2
+        assert kind_of(try std.sys.write_text("/data/f", "newer")) is .Some(.Denied)
+        assert at_source(server, "f") == .Some("new")
+    }
+}
+
+test "saving an empty file does not overlook what somebody has saved meanwhile" {
+    let server = serving("f", "")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        assert text_at("/data/f") == ""
+        elsewhere(server, "f", .Some("theirs"))
+        assert (try std.sys.write_text("/data/f", "")).is_err()
+        assert at_source(server, "f") == .Some("theirs")
+    }
+}
+
+test "a file that was missing and has come back is not deleted, and not called missing" {
+    let server = serving_all([])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        assert !std.sys.Fs.exists("/data/f")?
+        assert kind_of(try std.sys.Fs.remove("/data/f")) is .Some(.NotFound)
+        assert !std.sys.Fs.exists("/data/f")?
+        elsewhere(server, "f", .Some("theirs"))
+        assert kind_of(try std.sys.Fs.remove("/data/f")) is .Some(.Other { .. })
+        assert why_not("/data/f") == .Some(.Source(.Changed)) && at_source(server, "f") == .Some("theirs")
+    }
+}
+
+test "two local paths to one file share what the program has seen" {
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    let known = Source.Described { size: 1, version: .Some("v1") }
+    tell(state, 0, Source.Place { source: "far", address: "x://b", name: "dir/f" }, .There(known), 0)
+    for (source, address, name, is_same) in [("far", "x://b/dir", "f", true), ("far", "x://b/dir/", "f", true), ("near", "x://b/dir", "f", false), ("far", "x://b/di", "r/f", false)] {
+        let file = Source.Place { source: source.clone(), address: address.clone(), name: name.clone() }
+        assert (Shared.with_mutex(state) { mut s => relied_on(s, 0, file) }) is .Some(_) == is_same
+    }
+}
+
+test "outside of a set, folders come and go with what is at the source" {
+    let server = serving_all([])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        std.sys.Fs.make_dir_all("/data/d")?
+        std.sys.Fs.remove("/data/d")?
+        assert !std.sys.Fs.exists("/data/d")?
+        elsewhere(server, "d/x", .Some("theirs"))
+        assert listed_at("/data/d") == "x" && text_at("/data/d/x") == "theirs"
+    }
+    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        std.sys.write_text("/data/x/y", "one")?
+        std.sys.Fs.remove("/data/x/y")?
+        std.sys.write_text("/data/x", "two")?
+        assert text_at("/data/x") == "two"
+    }
+}
+
+test "a remembered listing does not take back what the program has read since" {
+    let server = serving_all([("a", "1")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([Folder { listing: true, data: .Kept, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        assert listed_at("/data") == "a"
+        elsewhere(server, "new", .Some("theirs"))
+        assert Control.fetch("/data/new") is .None
+        assert text_at("/data/new") == "theirs" && listed_at("/data") == "a"
+        std.sys.write_text("/data/new", "mine")?
+        assert at_source(server, "new") == .Some("mine")
+    }
+}
+
+test "a folder that got a new file while its last one was deleted stays in the remembered listing" {
+    let server = serving_all([("dir/a", "1"), ("b", "2")])
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    let folders = checked_folders([Folder { listing: true, data: .Kept, ..open_to(.Delete) }])?
+    provide { std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
+        for (path, count) in [("/data", 2u64), ("/data/dir", 1)] { assert list_path(folders, log, state, 0, "list", path)?.len() == count }
+        let deleted = number_now(state)
+        // This one is noted first, although it was sent after the deletion.
+        write_path(folders, log, state, 0, "write", "/data/dir/new", bytes("3"), .None)?
+        elsewhere(server, "dir/a", .None)
+        change_listings(folders.list[0], log, state, "remove", "/data/dir/a", Source.Place { name: "dir/a", ..top_of(folders.list[0]) }, false, deleted)?
+        change_listings(folders.list[0], log, state, "remove", "/data/dir/new", Source.Place { name: "dir/new", ..top_of(folders.list[0]) }, false, deleted)?
+        assert list_path(folders, log, state, 0, "list", "/data")?.len() == 2
+    }
+}
+
+test "work that is repeated goes on when others change the same names in between" {
+    let server = serving_all([("in/keep", "1")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        for round in 0..3 {
+            elsewhere(server, "in/go", .Some("round $round"))
+            assert listed_at("/data/in") == "go keep"
+            std.sys.Fs.remove("/data/in/go")?
+        }
+        for round in 0..3 {
+            assert listed_at("/data/in") == "keep"
+            std.sys.write_text("/data/in/next", "round $round")?
+            elsewhere(server, "in/next", .None)
+        }
+    }
+}
+
+test "an empty folder that only the bucket has cannot be removed, and that is said" {
+    let server = serving_all([("empty/", ""), ("z", "1")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        assert (try std.sys.Fs.remove("/data/empty")).is_err()
+        let changes = start()
+        let removed = provide { Unsent(changes.inside()) } { try std.sys.Fs.remove("/data/empty") }
+        discard(move changes)
+        assert removed.is_err()
+    }
 }

@@ -90,7 +90,8 @@ test "what stops a change is told apart" {
                 answer(next.clone())
                 let got = make(change.clone())
                 if want is .Unreachable(_) { assert got is .Err(.Unreachable(_)) } else { assert got == .Err(want.clone()) }
-                assert http.ClientStubCtrl.request_count() == 1
+                // After an upload without an answer comes a small one, to learn the reason.
+                assert http.ClientStubCtrl.request_count() == if want is .Unreachable(_) && change.bytes is .Some(_) { 2 } else { 1 }
                 assert got is .Err(why) && !"$why".contains("AKIA")
             }
             answer(reply(307, [("Location", "https://elsewhere.test/f?sig=s3cret")], ""))
@@ -240,5 +241,31 @@ test "what is for another source is passed on" {
         assert (try shunt.Writer.change("other", [put("f", .None)])) is .Err(.NoSource)
         assert (try shunt.Writer.same(elsewhere, known("\"v1\""), std.bytes.of_str("hello"))) == .Err(.NoSource)
         assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "when the answer to an upload is lost, a request without the content finds the reason" {
+    let lost = http.StubReply.Err { kind: .Transport { detail: "cut" } }
+    for (next, has_reason) in [(refusal(403, "QuotaExceeded"), true), (refusal(412, "PreconditionFailed"), false), (lost.clone(), false)] {
+        provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn([lost.clone(), next.clone()]), shunt.Folders([]), Source("s3", at_service()) } {
+            assert make(put("f", .None)) is .Err(.Unreachable(text)) && text.contains("QuotaExceeded") == has_reason && text.contains("a test") == has_reason
+            // Its condition can never be true, and it is not about the file itself.
+            assert asked() == ["PUT https://s3.test/b/dir/f", "PUT https://s3.test/b/dir/f.shunt-check"]
+            assert sent_header(1, "If-Match") == .Some(NEVER)
+        }
+    }
+}
+
+test "details with accents are sent without being signed, and unreadable ones stop the upload" {
+    let about: Vec<(str, str)> = [("Content-Range", "bytes 0-0/5"), ("ETag", "\"old\""), ("Content-Type", "text/csv"), ("Content-Disposition", "attachment; filename=\"été.csv\"")]
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn([reply(206, about, "h"), written("\"v2\"")]), shunt.Folders([]), Source("s3", at_service()) } {
+        assert make(like(put("new", .None), "old")) is .Ok(_)
+        assert sent_header(1, "Content-Disposition") == .Some("attachment; filename=\"été.csv\"")
+        assert sent_header(1, "Authorization") is .Some(proof) && proof.contains("content-type;host") && !proof.contains("disposition")
+    }
+    about.push(("x-amz-missing-meta", "1"))
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn([reply(206, about, "h")]), shunt.Folders([]), Source("s3", at_service()) } {
+        assert make(like(put("new", .None), "old")) is .Err(.BadReply(_))
+        assert asked().len() == 1
     }
 }

@@ -295,13 +295,15 @@ priv fn replaced(folder: Folder, file: Source.Place, known: Source.Described, fa
 }
 
 priv fn register(state: Shared<Mutex<State>>, move opened: Opened) -> i32 {
-    Shared.with_mutex(state) { mut s =>
-        let fd = s.next_fd
-        while s.files.contains(fd) { fd = after(fd) }
-        s.next_fd = after(fd)
-        s.files.insert(fd, move opened)
-        fd
-    }
+    Shared.with_mutex(state) { mut s => add_open(mut s, move opened) }
+}
+
+priv fn add_open(mut s: State, move opened: Opened) -> i32 {
+    let fd = s.next_fd
+    while s.files.contains(fd) { fd = after(fd) }
+    s.next_fd = after(fd)
+    s.files.insert(fd, move opened)
+    fd
 }
 
 priv fn after(fd: i32) -> i32 {
@@ -320,28 +322,19 @@ priv fn opened_as(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str,
     opened
 }
 
-priv fn size_of(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32) -> u64 fails { std.sys.IoError } {
-    let opened = opened_as(log, state, op, fd)?
-    let .Some(id) = opened.draft else { return opened.known.size }
-    Shared.with_mutex(state) { mut s => if s.drafts.get_view(id) is .Some(draft) { draft.size } else { 0 } }
-}
-
 priv fn close_file(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32) needs { std.sys.Fs } fails { std.sys.IoError } {
     let .Some(opened) = Shared.with_mutex(state) { mut s => s.files.remove(fd) } else {
         fail refuse(log, "close", "", "", .NotOpen, std.os.EBADF)
     }
-    if opened.draft is .Some(id) {
-        if (Shared.with_mutex(state) { mut s => drop_unused(mut s, id) }) is .Some(local) { remove_local([local]) }
-        return
-    }
-    if !opened.key.is_empty() { finish(state, opened) }
+    if opened.draft is .Some(id) { remove_local(Shared.with_mutex(state) { mut s => drop_unused(mut s, id) }) }
+    finish(state, opened)
 }
 
 /// Reads from an open file. A program that reads in order gets extra bytes fetched, but never more
 /// than it has read in order so far, so jumping around costs nothing and stopping early wastes little.
 priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let opened = opened_as(log, state, op, fd)?
-    if opened.draft is .Some(id) { return read_draft(log, state, op, opened.path, id, at, len, mut into)? }
+    if opened.draft is .Some(id) { return read_draft(log, state, op, opened.path, id, at, len, mut into)? ?? fail set_is_over(log, op, opened.path) }
     let size = opened.known.size
     let to = at + std.num.min(len, std.u64.saturating_sub(size, at))
     let extra: u64 = 0
@@ -367,7 +360,7 @@ priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
 /// another thread has read on since: moving back then would give that thread's bytes twice.
 priv fn read_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, max_bytes: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let n = std.num.min(max_bytes, std.sys.READ_SPARE)
-    let size = size_of(log, state, op, fd)?
+    let size = stat_opened(log, state, op, fd)?.len
     let at = move_position(state, fd, n, size)
     read_fd(folders, log, state, op, fd, at, n, mut into) catch {
         e => {

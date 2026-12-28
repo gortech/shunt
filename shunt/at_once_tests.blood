@@ -160,7 +160,8 @@ test "cleaning removes what a crash has left of unsent files" {
         std.sys.Fs.make_dir_all("/kept/unsent-1-2-3")?
         std.sys.Fs.write("/kept/unsent-1-2-3/9", bytes("12345"))?
         std.sys.Fs.write("/kept/in_use.lock", [])?
+        for name in ["unsent-notes", "unsent-1-2-mine", "unsent-1-2", "sent-1-2-3"] { std.sys.Fs.make_dir_all("/kept/$name")? }
         assert clean("/kept")? == 5
-        assert !std.sys.Fs.exists("/kept/unsent-1-2-3")?
+        assert listed_at("/kept") == "in_use.lock sent-1-2-3/ unsent-1-2-mine/ unsent-1-2/ unsent-notes/"
     }
 }
