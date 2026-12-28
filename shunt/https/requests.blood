@@ -94,11 +94,12 @@ pub fn described(reply: http.ClientResponse) -> shunt.Source.Described fails { s
     shunt.Source.Described { size, version: version(reply), modified: modified(reply) }
 }
 
-/// Asks about a file by its first byte, for servers that refuse HEAD or give no reason then.
-/// [[described_by_byte]] reads the reply.
-pub fn ask_for_byte(url: str, redirects: bool) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
+/// Asks about a file by its first byte, for servers that refuse HEAD or give no reason then. With a
+/// `version`, the file must still have it. [[described_by_byte]] reads the reply.
+pub fn ask_for_byte(url: str, version: Option<str>, redirects: bool) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
     let request = http.ClientRequest.get(url)
     request.max_response_bytes = 65_536
+    if version is .Some(wanted) { set_header(mut request, "If-Match", wanted)? }
     let question = request.clone()
     set_header(mut question, "Range", "bytes=0-0")?
     let reply = send(move question, redirects)?
@@ -117,6 +118,21 @@ pub fn described_by_byte(reply: http.ClientResponse) -> shunt.Source.Described f
     let size = std.num.parse_u64(total) catch { _ => fail .BadReply("no stated size") }
     if size == 0 { fail .BadReply("a first byte of an empty file") }
     shunt.Source.Described { size, version: version(reply), modified: modified(reply) }
+}
+
+/// Sends a request that changes something, and gives the reply. It follows no redirect. [[check_change]]
+/// reads the status.
+pub fn send_change(move request: http.ClientRequest) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
+    // The default limits would stop a large upload that is still moving. The one for the headers also
+    // covers sending the body, so it grows with it: 16 KB a second is the slowest that gets through.
+    request.timeout = http.ClientTimeout { total_ms: 0, headers_ms: 30_000 + request.body.len() / 16 }
+    send(move request, false)?
+}
+
+/// Fails unless the change was made, which the service says with `status`.
+pub fn check_change(reply: http.ClientResponse, status: u16) fails { shunt.Source.Error } {
+    if reply.status == 409 { fail .Busy("status 409, another change of this file is under way") }
+    check(reply, status)?
 }
 
 /// Fails unless the reply has this status and plain bytes. A service that says more about its errors
@@ -148,7 +164,8 @@ pub fn version(reply: http.ClientResponse) -> Option<str> {
 
 priv fn modified(reply: http.ClientResponse) -> Option<std.time.Timestamp> { http.parse_date(reply.headers.get("Last-Modified") ?? "") }
 
-priv fn set_header(mut request: http.ClientRequest, name: str, value: str) fails { shunt.Source.Error } {
+/// The value is in the error, so it must not be a secret.
+pub fn set_header(mut request: http.ClientRequest, name: str, value: str) fails { shunt.Source.Error } {
     request.headers.set(name, value) catch { _ => fail .BadReply("cannot send $name: $value") }
 }
 

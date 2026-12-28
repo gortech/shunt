@@ -115,6 +115,46 @@ test "fetch reports the version of its own reply, never the one it asked for" {
     assert fetch(reply(200, [], "abcdefghi")?, asked, .None)?.version == .None
 }
 
+/// A change that the server answers like this.
+priv fn changed(move answer: http.StubReply) -> Result<(), shunt.Source.Error> {
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(move answer) }) } {
+        match try { check_change(send_change(http.ClientRequest.put("https://h.test/f"))?, 200)? } {
+            .Ok(_) => .Ok(()),
+            .Err(why) => .Err(why.clone()),
+        }
+    }
+}
+
+test "a change follows no redirect, and names none that could sign for somebody" {
+    for status in [301u16, 302, 303, 307, 308] {
+        let config = http.ClientStubConfig { default_reply: .Some(reply(status, [("Location", "https://elsewhere.test/f?sig=s3cret")], "")?) }
+        provide { http.Client.Stub(move config) } {
+            let got = try { check_change(send_change(http.ClientRequest.delete("https://h.test/f"))?, 204)? }
+            assert got is .Err(.BadReply(text)) && text.contains("https://elsewhere.test/f?...") && !text.contains("s3cret")
+            assert http.ClientStubCtrl.request_count() == 1
+        }
+    }
+}
+
+test "a change that was refused says why" {
+    assert changed(reply(200, [], "")?) == .Ok(())
+    for (status, want) in [(412u16, shunt.Source.Error.Changed), (403, .Forbidden), (404, .Missing), (201, .BadReply("status 201, not 200"))] {
+        assert changed(reply(status, [], "")?) == .Err(want.clone())
+    }
+    for status in [409u16, 429, 503] { assert changed(reply(status, [], "")?) is .Err(.Busy(_)) }
+}
+
+test "a change has no total time limit, and more time for a larger body" {
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(200, [], "")?) }) } {
+        for len in [0u64, 16_000_000] {
+            let _ = send_change(http.ClientRequest.put("https://h.test/f").with_bytes_body(Vec.filled<u8>(len, 0)))?
+        }
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].timeout == http.ClientTimeout { total_ms: 0 }
+        assert sent[1].timeout == http.ClientTimeout { total_ms: 0, headers_ms: 1_030_000 }
+    }
+}
+
 test "requests carry the range, the version condition, no content encoding and no total time limit" {
     let config = http.ClientStubConfig {
         routes: [http.StubRoute.any(.Any, sized([("ETag", "\"v1\"")])?)],

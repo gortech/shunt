@@ -1,0 +1,113 @@
+namespace shunt.s3
+
+/// A condition that no file meets: an ETag is never this text.
+const NEVER: str = "\"shunt-check\""
+
+priv fn s3_url(config: Config, file: shunt.Source.Place) -> str fails { shunt.Source.Error } {
+    let (bucket, key) = s3_place(config, file)?
+    shunt.https.file_url(bucket, key)?
+}
+
+/// Amazon's manual promises both checks. Other services are asked to change a file that is not there.
+priv fn s3_checks(config: Config, folder: shunt.Source.Place, level: shunt.Folder.Level) -> shunt.Writer.Checks needs { http.Client, std.sys.Clock } fails { shunt.Source.Error } {
+    if config.endpoint is .None { return shunt.Writer.Checks { replacing: true, deleting: true } }
+    let name = ".shunt-check-${std.sys.Clock.wall().ns}"
+    let url = s3_url(config, shunt.Source.Place { name: name.clone(), ..folder.clone() })?
+    if !refuses(http.ClientRequest.put(url.clone()).with_bytes_body([]))? {
+        fail .BadReply("the service replaced a file without checking the condition, and the test left the empty file `$name` in the folder")
+    }
+    let deleting = level is .Delete && refuses(http.ClientRequest.delete(url))?
+    shunt.Writer.Checks { replacing: true, deleting }
+}
+
+/// Whether the service refuses a change whose condition cannot be true.
+priv fn refuses(move request: http.ClientRequest) -> bool needs { http.Client } fails { shunt.Source.Error } {
+    shunt.https.set_header(mut request, "If-Match", NEVER)?
+    let reply = shunt.https.send_change(move request)?
+    s3_refusal(reply)?
+    if reply.status >= 200 && reply.status < 300 { return false }
+    if reply.status != 404 && reply.status != 412 { shunt.https.check_change(reply, 412)? }
+    true
+}
+
+priv fn s3_change(config: Config, change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { http.Client } fails { shunt.Source.Error } {
+    let url = s3_url(config, change.file)?
+    // Without a version, the condition would be left out, and anything could be overwritten.
+    let expected: Option<str> = if change.was is .Some(known) {
+        .Some(known.version.clone() ?? return fail .BadReply("no version to make the change conditional"))
+    } else {
+        .None
+    }
+    let request = if change.bytes is .Some(bytes) {
+        // shortcut: one PUT takes at most 5 GB, and Amazon refuses more. Add multipart uploads when
+        // programs write files of that size.
+        let upload = http.ClientRequest.put(url).with_bytes_body(bytes.clone())
+        let digest = std.crypto.sha256(bytes)
+        shunt.https.set_header(mut upload, "x-amz-content-sha256", std.enc.hex_32(digest))?
+        shunt.https.set_header(mut upload, "x-amz-checksum-sha256", std.enc.base64_str(digest, .Standard))?
+        // Buckets with Object Lock ask for it.
+        shunt.https.set_header(mut upload, "x-amz-sdk-checksum-algorithm", "SHA256")?
+        if change.like is .Some((origin, known)) { keep_details(config, mut upload, origin, known)? }
+        if expected is .None { shunt.https.set_header(mut upload, "If-None-Match", "*")? }
+        upload
+    } else {
+        if expected is .None { fail .BadReply("no version to make the change conditional") }
+        http.ClientRequest.delete(url)
+    }
+    if expected is .Some(version) { shunt.https.set_header(mut request, "If-Match", version)? }
+    let reply = shunt.https.send_change(move request)?
+    s3_refusal(reply)?
+    // [[s3_refusal]] has failed for a missing bucket, so it is the file that is gone.
+    if reply.status == 404 { fail .Changed }
+    let .Some(bytes) = change.bytes else {
+        shunt.https.check_change(reply, 204)?
+        return .None
+    }
+    shunt.https.check_change(reply, 200)?
+    .Some(shunt.Source.Described { size: bytes.len(), version: shunt.https.version(reply) })
+}
+
+/// What a replaced, renamed or copied file keeps.
+priv fn is_kept(name: str) -> bool {
+    match name {
+        "content-type" | "cache-control" | "expires" | "content-disposition" | "content-language" => true,
+        _ => name.starts_with("x-amz-meta-"),
+    }
+}
+
+/// A PUT makes a new object, so what people set on the file has to be sent again.
+priv fn keep_details(config: Config, mut upload: http.ClientRequest, origin: shunt.Source.Place, known: shunt.Source.Described) needs { http.Client } fails { shunt.Source.Error } {
+    let reply = shunt.https.ask_for_byte(s3_url(config, origin)?, known.version, config.redirects)?
+    s3_refusal(reply)?
+    // Also checks the reply. A file that is gone by now is changed, too.
+    let _ = shunt.https.described_by_byte(reply) catch {
+        why => fail if why is .Missing { shunt.Source.Error.Changed } else { why.clone() }
+    }
+    for entry in reply.headers.entries() {
+        let name = std.text.ascii_lower_str(entry.name)
+        if !is_kept(name) { continue }
+        let .Some(value) = reply.headers.get(name) else { fail .BadReply("the file's `$name` is not text") }
+        shunt.https.set_header(mut upload, name, value)?
+    }
+}
+
+/// Compares with the SHA-256 that the service keeps for a file that was sent with one.
+priv fn s3_same(config: Config, file: shunt.Source.Place, known: shunt.Source.Described, bytes: [u8]) -> Option<bool> needs { http.Client } fails { shunt.Source.Error } {
+    // A reply for part of a file has no checksum.
+    let request = http.ClientRequest.head(s3_url(config, file)?)
+    shunt.https.set_header(mut request, "x-amz-checksum-mode", "ENABLED")?
+    if known.version is .Some(version) { shunt.https.set_header(mut request, "If-Match", version)? }
+    let reply = shunt.https.send(move request, config.redirects)?
+    // A reply to HEAD has no reason, and the file was there.
+    if reply.status == 404 { fail .Changed }
+    shunt.https.check(reply, 200)?
+    if known.version is .Some(_) && shunt.https.version(reply) != known.version { fail .Changed }
+    let sum = reply.headers.get("x-amz-checksum-sha256") ?? return .None
+    let whole = match reply.headers.get("x-amz-checksum-type") {
+        .Some(kind) => kind == "FULL_OBJECT",
+        // The checksum of parts ends in their number, such as `-3`.
+        .None => !sum.contains("-"),
+    }
+    if !whole { return .None }
+    .Some(sum == std.enc.base64_str(std.crypto.sha256(bytes), .Standard))
+}

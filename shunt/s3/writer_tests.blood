@@ -1,0 +1,244 @@
+namespace shunt.s3
+
+/// The SHA-256 of `hello`, as `sha256sum` gives it in hexadecimal and in base64.
+const HELLO_HEX: str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+const HELLO_SUM: str = "LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ="
+
+priv fn known(version: str) -> shunt.Source.Described {
+    shunt.Source.Described { size: 5, version: .Some(version.clone()) }
+}
+
+priv fn put(name: str, was: Option<shunt.Source.Described>) -> shunt.Writer.Change {
+    shunt.Writer.Change { file: place("s3://b/dir", name), bytes: .Some(std.bytes.of_str("hello")), was: was.clone(), like: .None }
+}
+
+priv fn delete(name: str, was: Option<shunt.Source.Described>) -> shunt.Writer.Change {
+    shunt.Writer.Change { file: place("s3://b/dir", name), bytes: .None, was: was.clone(), like: .None }
+}
+
+priv fn like(change: shunt.Writer.Change, origin: str) -> shunt.Writer.Change {
+    shunt.Writer.Change { like: .Some((place("s3://b/dir", origin), known("\"old\""))), ..change.clone() }
+}
+
+priv fn make(change: shunt.Writer.Change) -> Result<Option<shunt.Source.Described>, shunt.Source.Error> needs { shunt.Writer } {
+    match try shunt.Writer.change("s3", [change.clone()]) {
+        .Ok(done) => .Ok(done[0].clone()),
+        .Err(why) => .Err(why.clone()),
+    }
+}
+
+priv fn sent_header(at: u64, name: str) -> Option<str> needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.requests()[at].headers.get(name)
+}
+
+priv fn written(version: str) -> http.StubReply {
+    reply(200, [("ETag", version.clone())], "")
+}
+
+test "a file is added only where nothing is, and replaced or deleted only at its version" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
+        for (change, method, if_match, if_none_match) in [
+            (put("a b", .None), "PUT", Option<str>.None, Option<str>.Some("*")),
+            (put("a b", .Some(known("\"v1\""))), "PUT", .Some("\"v1\""), .None),
+            (delete("a b", .Some(known("\"v1\""))), "DELETE", .Some("\"v1\""), .None),
+        ] {
+            let deletes = change.bytes is .None
+            answer(if deletes { reply(204, [], "") } else { written("\"v2\"") })
+            let got = make(change)
+            assert asked() == ["$method https://s3.test/b/dir/a%20b"]
+            assert sent_header(0, "If-Match") == if_match && sent_header(0, "If-None-Match") == if_none_match
+            assert got == .Ok(if deletes { .None } else { .Some(known("\"v2\"")) })
+            let sent = http.ClientStubCtrl.requests()[0].clone()
+            assert sent.timeout.total_ms == 0
+            if deletes { continue }
+            assert sent.body == .Bytes { data: std.bytes.of_str("hello") }
+            assert sent_header(0, "x-amz-content-sha256") == .Some(HELLO_HEX)
+            assert sent_header(0, "x-amz-checksum-sha256") == .Some(HELLO_SUM)
+            assert sent_header(0, "x-amz-sdk-checksum-algorithm") == .Some("SHA256")
+            let proof = sent_header(0, "Authorization") ?? ""
+            for name in ["x-amz-checksum-sha256;x-amz-content-sha256", if if_match is .Some(_) { "if-match" } else { "if-none-match" }] {
+                assert proof.contains(name)
+            }
+        }
+    }
+}
+
+test "nothing is sent without a version for the condition" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
+        answer(written("\"v2\""))
+        let unversioned = shunt.Source.Described { size: 5, version: .None }
+        for change in [put("f", .Some(unversioned.clone())), delete("f", .Some(unversioned)), delete("f", .None)] {
+            assert make(change) is .Err(.BadReply(_))
+        }
+        assert asked().is_empty()
+    }
+}
+
+test "what stops a change is told apart" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", Config { redirects: true, ..at_service() }) } {
+        for change in [put("f", .Some(known("\"v1\""))), delete("f", .Some(known("\"v1\"")))] {
+            for (next, want) in [
+                (refusal(412, "PreconditionFailed"), shunt.Source.Error.Changed),
+                (refusal(404, "NoSuchKey"), .Changed),
+                (refusal(409, "ConditionalRequestConflict"), .Busy("status 409, another change of this file is under way")),
+                (refusal(403, "AccessDenied"), .Forbidden),
+                (refusal(403, "SignatureDoesNotMatch"), .Refused("SignatureDoesNotMatch")),
+                (refusal(404, "NoSuchBucket"), .Refused("NoSuchBucket")),
+                (refusal(503, "SlowDown"), .Busy("status 503, SlowDown")),
+                (.Err { kind: .Transport { detail: "cut" } }, .Unreachable("request error [PUT https://s3.test/b/dir/f]: transport error: cut")),
+            ] {
+                answer(next.clone())
+                let got = make(change.clone())
+                if want is .Unreachable(_) { assert got is .Err(.Unreachable(_)) } else { assert got == .Err(want.clone()) }
+                assert http.ClientStubCtrl.request_count() == 1
+                assert got is .Err(why) && !"$why".contains("AKIA")
+            }
+            answer(reply(307, [("Location", "https://elsewhere.test/f?sig=s3cret")], ""))
+            let got = make(change.clone())
+            assert got is .Err(.BadReply(text)) && text.contains("https://elsewhere.test/f?...") && !text.contains("s3cret")
+            assert http.ClientStubCtrl.request_count() == 1
+        }
+    }
+}
+
+test "a replaced, renamed or copied file keeps the details, and a new one gets none" {
+    let details: Vec<(str, str)> = [
+        ("Content-Type", "image/png"),
+        ("Cache-Control", "max-age=60"),
+        ("Expires", "Fri, 03 Feb 2023 22:32:30 GMT"),
+        ("Content-Disposition", "attachment"),
+        ("Content-Language", "fr"),
+        ("x-amz-meta-note", "a  b"),
+    ]
+    let about: Vec<(str, str)> = [("Content-Range", "bytes 0-0/5"), ("ETag", "\"old\""), ("x-amz-request-id", "7"), ("Last-Modified", "Fri, 03 Feb 2023 22:32:30 GMT")]
+    about.append_cloned(details)
+    let replies: Vec<http.StubReply> = [reply(206, about, "h"), written("\"v2\""), written("\"v2\"")]
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies), shunt.Folders([]), Source("s3", at_service()) } {
+        assert make(like(put("new", .None), "old")) is .Ok(_)
+        assert asked() == ["GET https://s3.test/b/dir/old", "PUT https://s3.test/b/dir/new"]
+        assert sent_header(0, "If-Match") == .Some("\"old\"")
+        for (name, value) in details { assert sent_header(1, name) == .Some(value.clone()) }
+        for name in ["x-amz-request-id", "Last-Modified", "Content-Range"] { assert sent_header(1, name) == .None }
+        assert (sent_header(1, "Authorization") ?? "").contains("content-type;expires;host;if-none-match;")
+
+        assert make(put("plain", .None)) is .Ok(_)
+        assert asked()[2] == "PUT https://s3.test/b/dir/plain"
+        for (name, _) in details { assert sent_header(2, name) == .None }
+    }
+}
+
+test "the details of a file that is gone or replaced by then are not used" {
+    for (next, want) in [(refusal(404, "NoSuchKey"), shunt.Source.Error.Changed), (refusal(412, "PreconditionFailed"), .Changed), (refusal(403, "AccessDenied"), .Forbidden)] {
+        provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
+            answer(next.clone())
+            assert make(like(put("new", .None), "old")) == .Err(want.clone())
+            assert asked() == ["GET https://s3.test/b/dir/old"]
+        }
+    }
+}
+
+test "the details of an empty file are taken too" {
+    let replies: Vec<http.StubReply> = [reply(416, [], ""), reply(200, [("ETag", "\"old\""), ("Content-Type", "text/csv")], ""), written("\"v2\"")]
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies), shunt.Folders([]), Source("s3", at_service()) } {
+        assert make(like(put("new", .None), "old")) is .Ok(_)
+        assert sent_header(1, "If-Match") == .Some("\"old\"") && sent_header(1, "Range") == .None
+        assert sent_header(2, "Content-Type") == .Some("text/csv")
+    }
+}
+
+/// What a folder at `s3://b` says about its checks, with these answers in turn.
+priv fn checked(config: Config, level: shunt.Folder.Level, move replies: Vec<http.StubReply>) -> (Result<shunt.Writer.Checks, shunt.Source.Error>, Vec<str>) needs { std.sys.Clock } fails { shunt.Folder.Error } {
+    provide { http.Client.Stub(http.ClientStubConfig {}), InTurn(replies), shunt.Folders([]), Source("s3", config) } {
+        let got: Result<shunt.Writer.Checks, shunt.Source.Error> = match try shunt.Writer.checks(place("s3://b/dir", ""), level) {
+            .Ok(checks) => .Ok(checks),
+            .Err(why) => .Err(why.clone()),
+        }
+        for request in http.ClientStubCtrl.requests() {
+            assert request.headers.get("If-Match") == .Some("\"shunt-check\"") && request.body.len() == 0
+        }
+        (got, asked())
+    }
+}
+
+test "a service is asked to change a file that is not there, and to delete one only for that level" {
+    provide { std.sys.Clock.Fixed } {
+        let (put_url, delete_url) = ("PUT https://s3.test/b/dir/.shunt-check-0", "DELETE https://s3.test/b/dir/.shunt-check-0")
+        for gone in [refusal(404, "NoSuchKey"), refusal(412, "PreconditionFailed")] {
+            assert checked(at_service(), .Delete, [gone.clone(), gone.clone()])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: true }), [put_url.clone(), delete_url.clone()])
+            assert checked(at_service(), .Delete, [gone.clone(), reply(204, [], "")])?.0 == .Ok(shunt.Writer.Checks { replacing: true, deleting: false })
+            for level in [shunt.Folder.Level.Add, .Replace] {
+                assert checked(at_service(), level, [gone.clone()])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: false }), [put_url.clone()])
+            }
+        }
+        let (got, sent) = checked(at_service(), .Delete, [written("\"e\"")])?
+        assert got is .Err(.BadReply(text)) && text.contains("`.shunt-check-0`") && sent == [put_url]
+    }
+}
+
+test "a service that gives no clear answer about its checks is an error" {
+    provide { std.sys.Clock.Fixed } {
+        let gone = refusal(404, "NoSuchKey")
+        for (next, want) in [
+            (refusal(403, "AccessDenied"), shunt.Source.Error.Forbidden),
+            (refusal(404, "NoSuchBucket"), .Refused("NoSuchBucket")),
+            (refusal(409, "ConditionalRequestConflict"), .Busy("status 409, another change of this file is under way")),
+            (refusal(501, "NotImplemented"), .BadReply("status 501, not 412")),
+            (refusal(503, "SlowDown"), .Busy("status 503, SlowDown")),
+        ] {
+            assert checked(at_service(), .Delete, [next.clone()])?.0 == .Err(want.clone())
+            assert checked(at_service(), .Delete, [gone.clone(), next.clone()])?.0 == .Err(want.clone())
+        }
+    }
+}
+
+test "Amazon is not asked about its checks" {
+    provide { std.sys.Clock.Fixed } {
+        let amazon = Config { endpoint: .None, ..at_service() }
+        assert checked(amazon, .Delete, [])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: true }), [])
+    }
+}
+
+/// Whether `s3://b/dir/f` has the bytes `hello`, when the service answers like this.
+priv fn compared(next: http.StubReply) -> Result<Option<bool>, shunt.Source.Error> needs { http.ClientStubCtrl, shunt.Writer } {
+    answer(next.clone())
+    let got: Result<Option<bool>, shunt.Source.Error> = match try shunt.Writer.same(place("s3://b/dir", "f"), known("\"v1\""), std.bytes.of_str("hello")) {
+        .Ok(same) => .Ok(same),
+        .Err(why) => .Err(why.clone()),
+    }
+    assert asked() == ["HEAD https://s3.test/b/dir/f"]
+    assert sent_header(0, "If-Match") == .Some("\"v1\"") && sent_header(0, "x-amz-checksum-mode") == .Some("ENABLED")
+    got
+}
+
+test "a file is compared with the checksum of the whole of it, or not at all" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
+        let same: Result<Option<bool>, shunt.Source.Error> = .Ok(.Some(true))
+        let other: Result<Option<bool>, shunt.Source.Error> = .Ok(.Some(false))
+        let unknown: Result<Option<bool>, shunt.Source.Error> = .Ok(.None)
+        for (sum, kind, want) in [
+            (HELLO_SUM, "FULL_OBJECT", same.clone()),
+            (HELLO_SUM, "", same.clone()),
+            ("47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=", "FULL_OBJECT", other),
+            (HELLO_SUM, "COMPOSITE", unknown.clone()),
+            ("47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=-2", "", unknown.clone()),
+            ("", "", unknown),
+        ] {
+            let pairs: Vec<(str, str)> = [("ETag", "\"v1\""), ("Content-Length", "5")]
+            if !sum.is_empty() { pairs.push(("x-amz-checksum-sha256", sum.clone())) }
+            if !kind.is_empty() { pairs.push(("x-amz-checksum-type", kind.clone())) }
+            assert compared(reply(200, pairs, "")) == want
+        }
+        for next in [reply(404, [], ""), reply(412, [], ""), written("\"v2\"")] { assert compared(next) == .Err(.Changed) }
+        assert compared(reply(403, [], "")) == .Err(.Forbidden)
+    }
+}
+
+test "what is for another source is passed on" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
+        let elsewhere = shunt.Source.Place { source: "other", address: "s3://b", name: "f" }
+        assert (try shunt.Writer.checks(elsewhere.clone(), .Add)) == .Err(.NoSource)
+        assert (try shunt.Writer.change("other", [put("f", .None)])) is .Err(.NoSource)
+        assert (try shunt.Writer.same(elsewhere, known("\"v1\""), std.bytes.of_str("hello"))) == .Err(.NoSource)
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

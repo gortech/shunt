@@ -30,7 +30,7 @@ priv fn nothing_empty(config: Config) fails { shunt.Source.Error } {
     if keys.session_token is .Some(token) && token.expose().is_empty() { fail .Refused("the session token is empty") }
 }
 
-/// The SHA-256 of no bytes: requests that read have no body.
+/// The SHA-256 of no bytes. A request with a body states its own in `x-amz-content-sha256`.
 const NO_BODY: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 /// Signs what goes to the service itself. A redirect can lead anywhere.
@@ -54,17 +54,27 @@ priv fn sign(keys: Keys, region_name: str, mut request: http.ClientRequest) need
     let time = std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y%m%dT%H%M%SZ")
     // The client sends the host like this, and it has to be signed as it is sent.
     let host = if url.port == http.default_port(url.scheme) { url.host.clone() } else { "${url.host}:${url.port}" }
-    let headers: Vec<(str, str)> = [("host", host), ("x-amz-content-sha256", NO_BODY.clone()), ("x-amz-date", time.clone())]
-    if keys.session_token is .Some(token) { headers.push(("x-amz-security-token", token.expose().to_owned())) }
-    let proof = authorization(keys, region_name, http.method_name(request.method), url.target, headers, time)
     try {
-        for (name, value) in headers[1..] { request.headers.set(name, value)? }
-        request.headers.set("Authorization", proof)?
+        if !request.headers.contains("x-amz-content-sha256") { request.headers.set("x-amz-content-sha256", NO_BODY)? }
+        request.headers.set("x-amz-date", time)?
+        if keys.session_token is .Some(token) { request.headers.set("x-amz-security-token", token.expose())? }
     } catch { err => fail .InvalidHeader { err } }
+    let headers: Vec<(str, str)> = [("host", host)]
+    for entry in request.headers.entries() {
+        let name = std.text.ascii_lower_str(entry.name)
+        // Proxies rewrite this one, which would break the signature.
+        if name == "accept-encoding" { continue }
+        let value = request.headers.get(name) ?? ""
+        headers.push((name, value))
+    }
+    headers.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    let proof = authorization(keys, region_name, http.method_name(request.method), url.target, headers, time)
+    try { request.headers.set("Authorization", proof)? } catch { err => fail .InvalidHeader { err } }
 }
 
 /// The `Authorization` header that proves the request, by AWS Signature Version 4. `headers` are the
-/// ones to sign, with names in lower case and in order. `time` looks like `20130524T000000Z`.
+/// ones to sign, with names in lower case and in order, and the body's hash among them. `time` looks like
+/// `20130524T000000Z`.
 priv fn authorization(keys: Keys, region_name: str, method: str, target: str, headers: [(str, str)], time: str) -> str {
     let (path, query) = match try target.split_once("?") {
         .Ok(parts) => (parts.before.clone(), parts.after.clone()),
@@ -74,8 +84,13 @@ priv fn authorization(keys: Keys, region_name: str, method: str, target: str, he
     asked.sort()
     let names = std.text.join([header.0.clone() for header in headers], ";")
     let request = "$method\n$path\n${std.text.join(asked, "&")}\n"
-    for (name, value) in headers { request.push("$name:$value\n") }
-    request.push("\n$names\n$NO_BODY")
+    let body_hash = ""
+    for (name, value) in headers {
+        // Services fold runs of spaces before they check the signature.
+        request.push("$name:${std.text.join(std.text.split_whitespace(value), " ")}\n")
+        if name == "x-amz-content-sha256" { body_hash = value.clone() }
+    }
+    request.push("\n$names\n$body_hash")
 
     let day = time[..8].clone()
     let scope_of_key = "$day/$region_name/s3/aws4_request"
