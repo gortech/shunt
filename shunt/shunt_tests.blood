@@ -45,6 +45,7 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
                 .Some(r) if !s.ignores_range => (r.from, r.len),
                 _ => (0, bytes.len()),
             }
+            if from + len > bytes.len() { fail .Changed }
             if s.fails_from is .Some(at) && from >= at { fail .Unreachable("gone") }
             s.fetches.push(if range is .None { file.name.clone() } else { "${file.name} $from+$len" })
             Source.Fetched { bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.versions.lookup(file.name) ?? s.version) }

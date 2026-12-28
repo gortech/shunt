@@ -530,7 +530,7 @@ test "thousands of changes are put in order quickly" {
     let folders = checked_folders([folder])?
     for text in [Option<str>.None, .Some("one")] {
         folders.checks[0].together = text.clone()
-        let list = [Departure { node: Node { folder: 0, path: "/data/$i", file: Source.Place { source: "far", address: "x://y", name: "$i" }, draft: if i < 2_000 { .Some(i) } else { .None }, was: .There(Source.Described { size: 1, version: .Some("1") }) }, like: .None } for i in 0u64..4_000]
+        let list = [Departure { node: Node { folder: 0, path: "/data/$i", file: Source.Place { source: "far", address: "x://y", name: "$i" }, draft: if i < 2_000 { .Some(i) } else { .None }, was: .There(Source.Described { size: 1, version: .Some("1") }) }, like: .None, is_large: false } for i in 0u64..4_000]
         let units = units_of(folders, list)
         let steps = steps_of(units)
         if text is .None { assert units.len() == 4_000 && steps.map { step => step.len() } == [2_000, 2_000] } else { assert units.len() == 1 && steps == [[0]] }

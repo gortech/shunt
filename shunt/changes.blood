@@ -17,7 +17,7 @@ priv fn target_or_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, op: s
 
 priv fn write_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, move bytes: Vec<u8>, move like: Option<(Source.Place, Source.Described)>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     let (i, file) = target(folders, log, op, path)?
-    if set == 0 { return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, bytes: .Some(bytes), like })? }
+    if set == 0 { return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, load: .Bytes(bytes), like })? }
     let folder: view Folder = folders.list[i]
     check_name_in_set(folders, log, state, set, op, path, file)?
     let was = basis(folder, log, state, set, op, path, file)?
@@ -155,7 +155,7 @@ priv fn copied_node(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     let was = basis(folders.list[i], log, state, set, op, path, file)?
     let there = view(folders, log, state, set, op, path)?
     if there is .Draft(id) { return Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(copied_draft(folders.list[i], log, state, op, path, id)?), was } }
-    if there is .File(found) && base_of(folders, log, state, op, path, found, was)? is .Some(base) {
+    if there is .File(found) && base_of(folders, log, state, op, path, found)? is .Some(base) {
         let known = base.file.known.clone()
         let id = new_draft(folders.list[i], log, state, op, path, [], .Some(stat_of(file, known)), .Some((file.clone(), known)), .Some(base))?
         return Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(id), was }
@@ -165,16 +165,14 @@ priv fn copied_node(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(id), was }
 }
 
-/// What a draft of a large file is opened from: the version that the change relies on, even if there is a newer
-/// one by now. Other files are downloaded at once.
-priv fn base_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, found: Found, was: Seen) -> Option<Base> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+/// What a draft of a large file is opened from. Other files are downloaded at once.
+priv fn base_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, found: Found) -> Option<Base> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let .Some(large) = folders.checks[found.folder].large else { return .None }
-    let seen = found.clone()
-    if was is .There(known) && !same_bytes(known, found.known) { seen = Found { known: known.clone(), sha256: .None, noted: false, ..found.clone() } }
-    if seen.known.size <= large || seen.known.version is .None { return .None }
-    let file = begin(folders, log, state, op, path, move seen)?
-    if folders.list[found.folder].fetch is .Whole { fetch_whole(folders, log, state, op, file)? }
-    .Some(Base { len: file.known.size, file })
+    if found.known.size <= large || found.known.version is .None { return .None }
+    let file = begin(folders, log, state, op, path, found.clone())?
+    let is_here = folders.list[found.folder].fetch is .Whole
+    if is_here { fetch_whole(folders, log, state, op, file)? }
+    .Some(Base { len: file.known.size, file, is_here })
 }
 
 /// The set's own draft of a file, which is copied if there is none yet.
@@ -233,7 +231,7 @@ priv fn remove_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     }
     // Only looking for a folder: what the program has seen of the file stays as it is.
     if folder.listing && over is .Nothing && (try look(folders, log, state, op, path)) is .Ok(.Folder(_)) { return remove_empty(folder, log, state, set, op, path, file)? }
-    if set == 0 { return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, bytes: .None })? }
+    if set == 0 { return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, load: .Gone })? }
     let node = gone_node(folders, log, state, set, op, path, i, file)?
     if node.was is .Missing && !(over is .Draft(_)) { fail source_failed(log, op, path, folder, .Missing) }
     let _ = put_names(log, state, op, path, set, [node], [], .None)?
@@ -288,7 +286,7 @@ priv fn rename_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
         }
     }
     if there is .Some(.Draft(id)) {
-        send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, bytes: .Some(draft_bytes(folders, log, state, op, from, id)?) })?
+        send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, load: .Draft(id) })?
         return forget_temporary(state, old)
     }
     if folder.writes != .Delete { fail level_too_low(log, op, from, folder) }
@@ -302,9 +300,9 @@ priv fn rename_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
             Parcel { folder: i, path: from.clone(), file: old.clone(), load: .Gone, was },
         ])?
     }
-    send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, bytes: .Some(bytes), like: origin })?
+    send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, load: .Bytes(bytes), like: origin })?
     // Only what was sent under the new name may go: another task can have saved the old one again.
-    quietly { log => try send(folders, log, state, op, Outgoing { folder: i, path: from.clone(), file: old.clone(), bytes: .None, was: was.clone() }) } catch {
+    quietly { log => try send(folders, log, state, op, Outgoing { folder: i, path: from.clone(), file: old.clone(), load: .Gone, was: was.clone() }) } catch {
         why => fail refuse(log, op, from, folder.source, match why { .Source(failure) | .MayHaveArrived(failure) => .BothNames(failure.clone()), _ => why.clone() }, std.os.EIO)
     }
 }

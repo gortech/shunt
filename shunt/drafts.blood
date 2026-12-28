@@ -6,6 +6,8 @@ priv struct Base {
     file: Opened
     /// How many of its first bytes still count. Cutting the draft makes this less, and nothing makes it more.
     len: u64
+    /// All of it was downloaded.
+    is_here: bool = false
 }
 
 /// Content that is not at the source yet.

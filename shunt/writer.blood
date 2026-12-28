@@ -8,9 +8,51 @@ pub struct Writer.Checks {
     /// Changes in all folders of this source with the same text are made in one step, or none of them is.
     /// They go to [[Writer.change_together]]. Without a text, each file goes to [[Writer.change]].
     pub together: Option<str> = .None
-    /// Files with more bytes than this are large: shunt opens them for changing without downloading them.
+    /// Files with more bytes than this are large: shunt opens them for changing without downloading them, and
+    /// asks the source for its [[Writer.Limits]] before it sends them. It is the size of the smallest part.
     pub large: Option<u64> = .None
 }
+
+/// How large files can be sent.
+@derive(Eq, Show)
+pub struct Writer.Limits {
+    /// The most bytes that one request can bring.
+    pub at_once: u64
+    /// Without this, every file goes in one request.
+    pub parts: Option<Writer.PartRules> = .None
+}
+
+/// The source can put a file together from parts, and checks when it does so whether anybody else has changed
+/// the file.
+@derive(Eq, Show)
+pub struct Writer.PartRules {
+    /// The most parts that a file can have. All have the same size, except the last.
+    pub most: u64
+    /// Whether a part can be copied from a file at the same source, and only from the version that is asked for.
+    /// Without an answer, it could not be tested yet.
+    pub copies: Option<bool>
+}
+
+/// What a part of a new file is made of.
+pub enum Writer.PartContent {
+    Bytes(Vec<u8>)
+    /// This range of another file at the same source, if that is still at this version.
+    Copy { from: Source.Place, known: Source.Described, range: Source.Range }
+}
+
+/// A file that is put together from parts. Nobody sees it before it is finished.
+pub struct Writer.Upload {
+    pub file: Source.Place
+    /// The name that the source has given to the upload.
+    pub key: str
+    /// The size of the whole file, and of each part except the last.
+    pub size: u64
+    pub part: u64
+    /// What must be there when it is finished. Without it, nothing may be there.
+    pub was: Option<Source.Described>
+}
+
+pub fn Writer.Upload.count(upload: Writer.Upload) -> u64 { (upload.size + upload.part - 1) / upload.part }
 
 /// One file that is added, replaced or deleted.
 pub struct Writer.Change {
@@ -101,4 +143,27 @@ pub shareable service Writer {
     /// Whether the file has exactly these bytes, at the version in `known`. `.None` when the service has no
     /// checksum that tells: shunt then downloads the file.
     fn same(file: Source.Place, known: Source.Described, bytes: [u8]) -> Option<bool> fails { Source.Error };
+
+    /// How large files can be sent to this folder. shunt asks this and the next five only when `checks` said from
+    /// which size on files are large. `sample` is a file that parts will be copied from, if there is one: a source
+    /// that must test whether it can do that has nothing else to test it with. It must not change any file.
+    fn limits(folder: Source.Place, sample: Option<(Source.Place, Source.Described)>) -> Writer.Limits fails { Source.Error };
+
+    /// Starts an upload in parts, and returns its key. `like` is the same as in a [[Writer.Change]].
+    fn start_parts(file: Source.Place, like: Option<(Source.Place, Source.Described)>) -> str fails { Source.Error };
+
+    /// Brings one part, counted from 0, and returns what the source calls it. `Changed` or `Missing` mean that the
+    /// file to copy from is not at that version any more.
+    fn send_part(upload: Writer.Upload, i: u64, content: Writer.PartContent) -> str fails { Source.Error };
+
+    /// Puts the file together, and returns what is there now. The rules of [[Writer.change]] apply. If the file is
+    /// already there because an earlier answer was lost, it gives that answer again, even when the parts are gone.
+    fn finish_parts(upload: Writer.Upload, names: Vec<str>) -> Source.Described fails { Source.Error };
+
+    /// Removes the parts of an upload that will not be finished. It is fine if they are gone.
+    fn drop_parts(upload: Writer.Upload) fails { Source.Error };
+
+    /// The version that a file has after it was put together from parts with these MD5 sums, or `.None` when that
+    /// cannot be told.
+    fn version_of_parts(source: str, sums: Vec<Vec<u8>>) -> Option<str> fails { Source.Error };
 }

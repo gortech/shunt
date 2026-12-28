@@ -50,7 +50,7 @@ priv fn send_together(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
     for i in 0..answers.len() {
         if answers[i] is .Some(why) && !(why is .Held(_)) {
             let parcel: view Parcel = shipment.list[i]
-            fail refuse(log, op, parcel.path, parcel.file.source, why.clone(), code_of(why))
+            fail refuse_as(log, op, parcel.path, parcel.file.source, why.clone())
         }
     }
 }
@@ -220,7 +220,8 @@ priv fn arrived(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, p
         let bytes: Option<Vec<u8>> = if content is .Gone || !remembers(folder) { .None } else { .Some(bytes_of(folders, state, op, parcel)?) }
         // Some services change a file of their own that is sent to them, so these are not its bytes.
         if bytes is .Some(sent) && now is .Some(known) && (try Writer.same(parcel.file, known, sent)) is .Ok(.Some(false)) { bytes = .None }
-        quietly { log => try after_change(folder, log, state, op, parcel.path, parcel.file, now, bytes) }?
+        let sent = sent_as(move bytes)
+        quietly { log => try after_change(folder, log, state, op, parcel.path, parcel.file, now, sent) }?
     } catch { why => return .Some(why) }
     .None
 }

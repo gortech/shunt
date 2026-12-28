@@ -50,6 +50,8 @@ priv struct State {
     not_files: Set<str> = Set.new()
     /// The folder with unsent content in each local folder.
     unsent_dirs: Map<str, str> = Map.new()
+    /// How large files can be sent to each folder.
+    limits: Map<str, Writer.Limits> = Map.new()
 }
 
 priv fn new_state() -> Shared<Mutex<State>> {
