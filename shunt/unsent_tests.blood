@@ -579,6 +579,8 @@ test "long random work in a set, and in one inside it, gives the same as on a di
         files.sort()
         let server = serving_all(tour_files())
         defer Shared.release_mutex<Server>(move server)
+        // A place whose files change together, and most of them are stored first.
+        if round % 5 < 2 { in_one_step(server, 4) }
         let folder = Folder { listing: true, keep: if round % 2 == 0 { .Memory } else { .Folder("/kept") }, data: if round % 3 == 0 { .Kept } else { .Newest }, ..open_to(.Delete) }
         provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Fixed, Waiting, Folders([folder]), Source.Scripted(server), Writer.Scripted(server), Remote } {
             let seed = first

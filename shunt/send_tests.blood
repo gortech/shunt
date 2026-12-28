@@ -296,8 +296,8 @@ test "a deletion that was lost on its way back does not delete another program's
 
 /// Another task of the program saves `dir/new` directly after the first change.
 priv layer Writer.Between(folders: CheckedFolders, state: Shared<Mutex<State>>, waiting: Shared<Mutex<bool>>): Writer needs { std.sys.Clock, std.sys.Fs, Source, Writer } {
-    fn change(source: str, changes: Vec<Writer.Change>) -> Vec<Option<Source.Described>> fails { Source.Error } {
-        let now = Writer.change(source, changes)?
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+        let now = Writer.change(change)?
         save_first(folders, state, waiting)?
         now
     }
@@ -325,9 +325,9 @@ test "a rename does not delete what another task has just saved under the old na
 
 /// Once the old file of a rename is deleted, the lockfile is damaged, or the connection ends.
 priv layer Writer.Spoiled(server: Shared<Mutex<Server>>, is_cut: bool): Writer needs { std.sys.Fs, Writer } {
-    fn change(source: str, changes: Vec<Writer.Change>) -> Vec<Option<Source.Described>> fails { Source.Error } {
-        let now = Writer.change(source, changes)?
-        if changes[0].bytes is .Some(_) { return now }
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+        let now = Writer.change(change)?
+        if change.bytes is .Some(_) { return now }
         if is_cut {
             break_with(server, .Some(.Unreachable("no route")))
             writing(server) { mut w => w.broken.insert("f", .Unreachable("no answer")) }
@@ -380,13 +380,13 @@ priv fn version_relied_on(state: Shared<Mutex<State>>, set: u64, file: Source.Pl
 
 /// The first change arrives, but its answer is lost, and all later ones are refused.
 priv layer Writer.LostOnce(calls: Shared<Mutex<u64>>): Writer needs { Writer } {
-    fn change(source: str, changes: Vec<Writer.Change>) -> Vec<Option<Source.Described>> fails { Source.Error } {
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
         let call = Shared.with_mutex(calls) { mut n =>
             n += 1
             n
         }
         if call > 1 { fail .Forbidden }
-        let _ = Writer.change(source, changes)?
+        let _ = Writer.change(change)?
         fail .Unreachable("no answer")
     }
     ..

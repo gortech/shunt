@@ -1,0 +1,474 @@
+namespace shunt
+
+/// The files of [[data]] change together from now on, and those with `large_from` bytes are stored first.
+priv fn in_one_step(server: Shared<Mutex<Server>>, large_from: u64) {
+    writing(server) { mut w =>
+        w.places.insert("x://y", "one")
+        w.large_from = large_from
+    }
+}
+
+/// `/repo` and `/other` are places that change in one step, and `/data` changes file by file. All of them show
+/// the same files.
+priv fn three_folders(server: Shared<Mutex<Server>>) -> Vec<Folder> {
+    writing(server) { mut w =>
+        w.places.insert("repo://a", "a")
+        w.places.insert("repo://a/again", "a")
+        w.places.insert("repo://b", "b")
+    }
+    [Folder { path: path.clone(), address: address.clone(), ..open_to(.Delete) } for (path, address) in [("/data", "x://y"), ("/repo", "repo://a"), ("/repo2", "repo://a/again"), ("/other", "repo://b")]]
+}
+
+priv fn steps_done(server: Shared<Mutex<Server>>) -> Vec<str> {
+    Shared.with_mutex(server) { mut s =>
+        for entry in s.writer.done { s.writer.together.push("alone: $entry") }
+        s.writer.done.clear()
+        std.mem.take(mut s.writer.together)
+    }
+}
+
+test "a set arrives in one step, and large files are stored before" {
+    for keep in [Folder.Keep.Memory, .Folder("/kept")] {
+        let server = serving_all([("a", "old a"), ("b", "old b"), ("gone", "x"), ("same", "same")])
+        defer Shared.release_mutex<Server>(move server)
+        in_one_step(server, 8)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { keep: keep.clone(), ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let changes = start()
+            let result = provide { Unsent(changes.inside()) } {
+                try {
+                    std.sys.write_text("/data/a", "a new one")?
+                    std.sys.write_text("/data/dir/c", "new")?
+                    std.sys.write_text("/data/same", "same")?
+                    std.sys.Fs.rename("/data/b", "/data/moved")?
+                    std.sys.Fs.remove("/data/gone")?
+                }
+            }
+            let failed = published(move changes, move result)?
+            assert failed == []
+            assert steps_done(server) == ["put a, put dir/c, put moved, delete b, delete gone"]
+            assert Shared.with_mutex(server) { mut s => s.writer.stored.len() } == 1
+            assert all_files(server) == "a=a new one dir/c=new moved=old b same=same"
+            assert text_at("/data/a") == "a new one" && text_at("/data/gone").starts_with("No such")
+        }
+    }
+}
+
+test "when one file of a step cannot be sent, none is, and the others name it" {
+    let names: Vec<str> = ["a", "b", "c"]
+    for what in ["changed", "refused", "same but changed", "unreachable", "large and refused"] {
+        let server = serving_all(names.map { name => (name.clone(), "old $name") })
+        defer Shared.release_mutex<Server>(move server)
+        in_one_step(server, if what == "large and refused" { 1 } else { 100 })
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let changes = start()
+            let result = provide { Unsent(changes.inside()) } {
+                try {
+                    for name in names { std.sys.write_text("/data/$name", if what == "same but changed" && name == "b" { "old b" } else { "new $name" })? }
+                    match what {
+                        "changed" | "same but changed" => elsewhere(server, "b", .Some("theirs")),
+                        "unreachable" => writing(server) { mut w => w.requests_to_refuse = 3 },
+                        _ => writing(server) { mut w => w.broken.insert("b", .Refused("not this one")) },
+                    }
+                }
+            }
+            let failed = published(move changes, move result)?
+            let b = if what is "refused" | "large and refused" { "not this one" } else { "changed" }
+            let want: Vec<str> = if what == "unreachable" { names.map { name => "/data/$name: Why.Source { 0: Error.Busy { 0: not now } }" } } else { ["/data/a: held", "/data/b: $b", "/data/c: held"] }
+            assert "$what: $failed" == "$what: $want"
+            assert steps_done(server).is_empty() && at_source(server, "a") == .Some("old a")
+        }
+    }
+}
+
+test "a file that may only be added holds back its whole step" {
+    let server = serving("b", "old")
+    defer Shared.release_mutex<Server>(move server)
+    in_one_step(server, 100)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Add)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } {
+            try {
+                std.sys.write_text("/data/a", "new")?
+                std.sys.write_text("/data/b", "new")?
+            }
+        }
+        let failed = published(move changes, move result)?
+        assert failed == ["/data/a: held", "/data/b: level"]
+        assert all_files(server) == "b=old"
+    }
+}
+
+test "files with the same content are only compared" {
+    let server = serving_all([("a", "large enough"), ("b", "b")])
+    defer Shared.release_mutex<Server>(move server)
+    in_one_step(server, 5)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Add)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } {
+            try {
+                std.sys.write_text("/data/a", "large enough")?
+                std.sys.write_text("/data/b", "b")?
+            }
+        }
+        let failed = published(move changes, move result)?
+        assert failed == [] && steps_done(server).is_empty()
+        assert Shared.with_mutex(server) { mut s => (s.writer.asked_together, s.writer.stored.len()) } == (1, 0)
+    }
+}
+
+test "after a lost answer, a step is sent again only while nobody else has changed anything" {
+    for what in ["lost", "arrived", "arrived, then deleted", "busy, then deleted"] {
+        let server = serving_all([("a", "old")])
+        defer Shared.release_mutex<Server>(move server)
+        in_one_step(server, 100)
+        writing(server) { mut w =>
+            w.answers_to_lose = 1
+            if what == "arrived, then deleted" { w.after_next_change = .Some(("new", .None)) }
+        }
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
+            provide { Writer.Meanwhile(server, what) } {
+                provide { Remote } {
+                    let changes = start()
+                    let result = provide { Unsent(changes.inside()) } {
+                        try {
+                            std.sys.write_text("/data/a", "mine")?
+                            std.sys.write_text("/data/new", "mine")?
+                        }
+                    }
+                    let failed = published(move changes, move result)?
+                    let deleted = what.ends_with("deleted")
+                    let unsure = "Why.MayHaveArrived { 0: Error.BadReply { 0: others have changed it since } }"
+                    let want: Vec<str> = if deleted { ["/data/a: $unsure", "/data/new: $unsure"] } else { [] }
+                    assert "$what: $failed" == "$what: $want"
+                    assert steps_done(server) == ["put a, put new"]
+                    assert at_source(server, "new") == (if deleted { Option<str>.None } else { .Some("mine") })
+                }
+            }
+        }
+    }
+}
+
+/// The first change is lost before it arrives, or the second try is refused, and then another program deletes
+/// the new file.
+priv layer Writer.Meanwhile(server: Shared<Mutex<Server>>, what: str): Writer needs { Writer } {
+    fn change_together(source: str, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } {
+        let calls = Shared.with_mutex(server) { mut s =>
+            s.asked += 1000
+            s.asked / 1000
+        }
+        if what == "lost" && calls == 1 {
+            writing(server) { mut w => w.answers_to_lose = 0 }
+            fail Writer.Failure { why: .MayHaveArrived(.Unreachable("no answer")), base: .Some(Shared.with_mutex(server) { mut s => "${s.writer.moves}" }) }
+        }
+        if what == "busy, then deleted" && calls == 2 {
+            elsewhere(server, "new", .None)
+            fail Writer.Failure { why: .Source(.Busy("too many requests")) }
+        }
+        Writer.change_together(source, parts, base)?
+    }
+    ..
+}
+
+test "once an answer was lost, only the source can say that a change did not arrive" {
+    let server = serving("a", "old")
+    defer Shared.release_mutex<Server>(move server)
+    in_one_step(server, 100)
+    writing(server) { mut w => w.answers_to_lose = 1 }
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { retries: Folder.Retries { tries: 2 }, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
+        provide { Writer.Refusing(server) } {
+            provide { Remote } {
+                assert (try std.sys.write_text("/data/a", "mine")).is_err()
+                assert why_not("/data/a") == .Some(.MayHaveArrived(.Busy("too many requests")))
+            }
+        }
+    }
+}
+
+test "folders of one place share the most patient setting" {
+    let server = serving_all([])
+    defer Shared.release_mutex<Server>(move server)
+    let folders = three_folders(server)
+    folders[1].retries.tries = 1
+    writing(server) { mut w => w.requests_to_refuse = 2 }
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } { try { for path in ["/repo/a", "/repo2/b"] { std.sys.write_text(path, "x")? } } }
+        assert published(move changes, move result)? == [] && all_files(server) == "a=x b=x"
+    }
+}
+
+/// Refuses every call but the first one.
+priv layer Writer.Refusing(server: Shared<Mutex<Server>>): Writer needs { Writer } {
+    fn change_together(source: str, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } {
+        if base is .Some(_) { fail Writer.Failure { why: .Source(.Busy("too many requests")) } }
+        Writer.change_together(source, parts, base)?
+    }
+    ..
+}
+
+test "folders of one place get one step, and each other place its own" {
+    for is_broken in [false, true] {
+        let server = serving_all([])
+        defer Shared.release_mutex<Server>(move server)
+        let folders = three_folders(server)
+        if is_broken { writing(server) { mut w => w.broken.insert("3", .Forbidden) } }
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let changes = start()
+            let result = provide { Unsent(changes.inside()) } { write_everywhere() }
+            let failed = published(move changes, move result)?
+            let steps = std.text.join(steps_done(server), "; ")
+            if is_broken {
+                assert failed == ["/repo/2: held", "/repo2/3: Why.Source { 0: Error.Forbidden }"]
+                assert steps == "put 4; alone: put 1"
+            } else {
+                assert failed == [] && steps == "put 2, put 3; put 4; alone: put 1"
+            }
+        }
+    }
+}
+
+priv fn write_everywhere() -> Result<(), std.sys.IoError> needs { std.sys.Fs } {
+    try { for (path, text) in [("/data/1", "1"), ("/repo/2", "2"), ("/repo2/3", "3"), ("/other/4", "4")] { std.sys.write_text(path, text)? } }
+}
+
+test "what moves between places is safe in the new one before the old one is touched" {
+    let cases: Vec<(str, str, str, Vec<str>, str)> = [
+        ("/data/f", "/repo/g", "g", ["/repo/g: broken", "/data/f: held"], "f=text"),
+        ("/repo/f", "/data/g", "g", ["/data/g: broken", "/repo/f: held"], "f=text"),
+        ("/other/f", "/repo/g", "g", ["/repo/g: broken", "/other/f: held"], "f=text"),
+        ("/data/f", "/repo/g", "", [], "g=text"),
+        ("/repo/f", "/data/g", "", [], "g=text"),
+        ("/other/f", "/repo/g", "", [], "g=text"),
+    ]
+    for (from, to, broken, want, left) in cases {
+        let server = serving("f", "text")
+        defer Shared.release_mutex<Server>(move server)
+        let folders = three_folders(server)
+        if !broken.is_empty() { writing(server) { mut w => w.broken.insert(broken.clone(), .Refused("broken")) } }
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let changes = start()
+            let result = provide { Unsent(changes.inside()) } { try std.sys.Fs.rename(from, to) }
+            let failed = published(move changes, move result)?
+            assert "$from, $broken: $failed" == "$from, $broken: ${want.clone()}"
+            assert "$from, $broken: ${all_files(server)}" == "$from, $broken: $left"
+        }
+    }
+}
+
+test "a step that deletes waits for everything elsewhere, and one that only adds does not" {
+    for deletes in [false, true] {
+        let server = serving("old", "x")
+        defer Shared.release_mutex<Server>(move server)
+        let folders = three_folders(server)
+        writing(server) { mut w => w.broken.insert("elsewhere", .Refused("broken")) }
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let changes = start()
+            let result = provide { Unsent(changes.inside()) } {
+                try {
+                    std.sys.write_text("/repo/a", "a")?
+                    if deletes { std.sys.Fs.remove("/repo/old")? }
+                    std.sys.write_text("/data/elsewhere", "b")?
+                }
+            }
+            let failed = published(move changes, move result)?
+            assert failed == (if deletes { ["/repo/a: held", "/data/elsewhere: broken", "/repo/old: held"] } else { ["/data/elsewhere: broken"] })
+            assert all_files(server) == (if deletes { "old=x" } else { "a=a old=x" })
+        }
+    }
+}
+
+test "of two steps that delete, a failed one holds back the next" {
+    let server = serving_all([("1", "x"), ("2", "x")])
+    defer Shared.release_mutex<Server>(move server)
+    let folders = three_folders(server)
+    writing(server) { mut w => w.broken.insert("1", .Refused("broken")) }
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } {
+            try {
+                std.sys.Fs.remove("/repo/1")?
+                std.sys.Fs.remove("/other/2")?
+            }
+        }
+        let failed = published(move changes, move result)?
+        assert failed == ["/repo/1: broken", "/other/2: held"] && all_files(server) == "1=x 2=x"
+    }
+}
+
+test "names that go around in a circle are fine within one step, and not between two places" {
+    for (a, b) in [("/repo/a", "/repo/b"), ("/repo/a", "/other/b")] {
+        let server = serving_all([("a", "1"), ("b", "2")])
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders(three_folders(server)), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let changes = start()
+            let result = provide { Unsent(changes.inside()) } {
+                try {
+                    std.sys.Fs.rename(a, "/data/aside")?
+                    std.sys.Fs.rename(b, a)?
+                    std.sys.Fs.rename("/data/aside", b)?
+                }
+            }
+            let failed = published(move changes, move result)?
+            if b == "/repo/b" {
+                assert failed == [] && steps_done(server) == ["put a, put b"] && all_files(server) == "a=2 b=1"
+            } else {
+                assert failed == ["$a: held", "$b: held"] && all_files(server) == "a=1 b=2"
+                assert "${Control.last_causes(1)[0].why}".contains("no order")
+            }
+        }
+    }
+}
+
+test "a file becomes a folder, and a folder a file, in one step" {
+    let server = serving_all([("a", "file"), ("b/x", "in b")])
+    defer Shared.release_mutex<Server>(move server)
+    in_one_step(server, 100)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } {
+            try {
+                std.sys.Fs.remove("/data/a")?
+                std.sys.write_text("/data/a/y", "in a")?
+                std.sys.Fs.remove_tree("/data/b")?
+                std.sys.write_text("/data/b", "file")?
+            }
+        }
+        let failed = published(move changes, move result)?
+        assert failed == [] && all_files(server) == "a/y=in a b=file"
+    }
+}
+
+test "outside of a set, a rename in one place is one step" {
+    for is_broken in [false, true] {
+        let server = serving("a", "text")
+        defer Shared.release_mutex<Server>(move server)
+        in_one_step(server, 3)
+        if is_broken { elsewhere(server, "a", .Some("text")) }
+        provide { std.sys.MemFs, Folders([Folder { data: .Recording("/lock"), listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            assert text_at("/data/a") == "text"
+            if is_broken { elsewhere(server, "a", .Some("new!")) }
+            let got = kind_of(try std.sys.Fs.rename("/data/a", "/data/b"))
+            if is_broken {
+                assert got is .Some(_) && why_not("/data/a") == .Some(.Source(.Changed)) && all_files(server) == "a=new!"
+            } else {
+                assert got is .None && steps_done(server) == ["put b, delete a"] && all_files(server) == "b=text"
+                assert listed_at("/data") == "b" && text_at("/data/b") == "text"
+            }
+        }
+    }
+}
+
+test "single files in a place that changes in one step" {
+    let server = serving_all([("a", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    in_one_step(server, 6)
+    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        std.sys.write_text("/data/a", "larger")?
+        std.sys.Fs.write_atomic("/data/b", bytes("b"))?
+        let _ = std.sys.Fs.copy_file("/data/a", "/data/c")?
+        std.sys.Fs.remove("/data/a")?
+        assert steps_done(server) == ["put a", "put b", "put c", "delete a"]
+        assert kind_of(try std.sys.Fs.remove("/data/nothing")) == .Some(.NotFound)
+        assert !std.sys.Fs.exists("/data/nothing")?
+        elsewhere(server, "nothing", .Some("theirs"))
+        assert kind_of(try std.sys.Fs.remove("/data/nothing")) is .Some(.Other { .. }) && why_not("/data/nothing") == .Some(.Source(.Changed))
+        writing(server) { mut w => w.broken.insert("b", .Forbidden) }
+        assert kind_of(try std.sys.write_text("/data/b", "x")) == .Some(.Denied)
+    }
+}
+
+test "a large file that was stored is in the lockfile, and a locked run reads it" {
+    let server = serving_all([])
+    defer Shared.release_mutex<Server>(move server)
+    in_one_step(server, 5)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs } {
+        for (name, lost) in [("one", false), ("two", true)] {
+            provide { Folders([Folder { data: .Recording("/lock"), keep: .Folder("/kept"), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                if lost { writing(server) { mut w => w.answers_to_lose = 1 } }
+                let changes = start()
+                let result = provide { Unsent(changes.inside()) } { try std.sys.write_text("/data/$name", "a large text $name") }
+                let failed = published(move changes, move result)?
+                assert failed == []
+            }
+            let asked = Shared.with_mutex(server) { mut s => s.fetches.len() }
+            provide { Folders([Folder { data: .Locked("/lock"), keep: .Folder("/kept"), ..data() }]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                assert text_at("/data/$name") == "a large text $name"
+            }
+            assert Shared.with_mutex(server) { mut s => s.fetches.len() } == asked
+        }
+    }
+}
+
+test "a file that the service left out is an error, and the others have arrived" {
+    let server = serving_all([])
+    defer Shared.release_mutex<Server>(move server)
+    in_one_step(server, 100)
+    writing(server) { mut w => w.leaves_out = .Some("b") }
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Add)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } { try { for name in ["a", "b"] { std.sys.write_text("/data/$name", name)? } } }
+        let failed = published(move changes, move result)?
+        assert failed.len() == 1 && failed[0].starts_with("/data/b: ") && failed[0].contains("without this file")
+    }
+}
+
+/// The lockfile is damaged while the change is made.
+priv layer Writer.SpoilingLock: Writer needs { std.sys.Fs, Writer } {
+    fn change_together(source: str, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } {
+        std.sys.write_text("/lock", "damaged") catch { _ => assert false }
+        Writer.change_together(source, parts, base)?
+    }
+    ..
+}
+
+test "what arrived counts, even if shunt cannot write it down" {
+    let server = serving_all([])
+    defer Shared.release_mutex<Server>(move server)
+    in_one_step(server, 100)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { data: .Recording("/lock"), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
+        provide { Writer.SpoilingLock } {
+            provide { Remote } {
+                let changes = start()
+                let result = provide { Unsent(changes.inside()) } { try { for name in ["a", "b"] { std.sys.write_text("/data/$name", name)? } } }
+                let failed = published(move changes, move result)?
+                assert failed.len() == 2 && failed.all { line => line.contains("Lockfile") }
+                assert all_files(server) == "a=a b=b"
+            }
+        }
+    }
+}
+
+test "tasks that change the same names in another order do not wait for each other for ever" {
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let _ = std.tasks.for_n_bounded(8, 8) { task =>
+            for _ in 0..500 {
+                let names: Vec<str> = if task % 2 == 0 { ["a", "b", "a"] } else { ["b", "a"] }
+                take_turns(state, names)
+                end_turns(state, names)
+            }
+            task
+        }
+        assert Shared.with_mutex(state) { mut s => s.turns.is_empty() }
+    }
+}
+
+test "large files are stored in groups that fit into memory" {
+    let mb: u64 = 1_000_000
+    assert groups_of([]) == []
+    assert groups_of([(0, 700 * mb), (1, 700 * mb), (4, 5_000 * mb), (5, 1), (6, 1)]) == [[0], [1], [4], [5, 6]]
+    assert groups_of([(i, mb) for i in 0..17]).map { group => group.len() } == [8, 8, 1]
+}
+
+test "thousands of changes are put in order quickly" {
+    let folder = Folder { ..open_to(.Delete) }
+    let folders = checked_folders([folder])?
+    for text in [Option<str>.None, .Some("one")] {
+        folders.checks[0].together = text.clone()
+        let list = [Departure { node: Node { folder: 0, path: "/data/$i", file: Source.Place { source: "far", address: "x://y", name: "$i" }, draft: if i < 2_000 { .Some(i) } else { .None }, was: .There(Source.Described { size: 1, version: .Some("1") }) }, like: .None } for i in 0u64..4_000]
+        let units = units_of(folders, list)
+        let steps = steps_of(units)
+        if text is .None { assert units.len() == 4_000 && steps.map { step => step.len() } == [2_000, 2_000] } else { assert units.len() == 1 && steps == [[0]] }
+    }
+}

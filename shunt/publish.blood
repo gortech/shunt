@@ -6,14 +6,23 @@ priv struct Departure {
     like: Option<(Source.Place, Source.Described)>
 }
 
+/// What is sent in one go: all files of a place that changes in one step, or a single file of another one.
+priv struct Unit {
+    files: Vec<u64>
+    together: bool
+    /// It deletes a file, so it is held back when anything else has failed.
+    deletes: bool
+    /// The units that must have arrived before, because they carry content that this one replaces or deletes.
+    after: Vec<u64>
+}
+
 /// The changes of a set that was published, deletions last, and the order in which they are sent.
 priv struct Departures {
     list: Vec<Departure>
     leaving: Set<str>
-    /// For each step, the changes that are sent together.
+    units: Vec<Unit>
+    /// For each step, the units that are sent at the same time.
     steps: Vec<Vec<u64>>
-    /// For each file that is sent, the ones that must have arrived before. A deletion waits for all of them.
-    after: Vec<Vec<u64>>
     failed: Vec<Cause>
 }
 
@@ -63,10 +72,10 @@ priv fn forget_set(state: Shared<Mutex<State>>, set: u64) needs { std.sys.Fs } {
 
 /// Ends the use of a set. Without a set around it, its changes are returned to be sent, and otherwise they
 /// belong to that set from now on.
-priv fn close_changes(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64) -> Departures needs { std.sys.Fs } {
+priv fn close_changes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64) -> Departures needs { std.sys.Fs } {
     if !(Shared.with_mutex(state) { mut s => s.sets.contains(set) }) {
         // They were started with another `Remote`.
-        return Departures { list: [], leaving: Set.new(), steps: [], after: [], failed: [cause_of(log, "publish", "", "", .SetIsOver)] }
+        return Departures { list: [], leaving: Set.new(), units: [], steps: [], failed: [cause_of(log, "publish", "", "", .SetIsOver)] }
     }
     let unused: Vec<str> = []
     let (list, blocked) = Shared.with_mutex(state) { mut s =>
@@ -94,17 +103,16 @@ priv fn close_changes(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set:
     remove_local(unused)
     let failed = blocked.map { found => cause_of(log, "publish", found.0.path, found.0.file.source, found.1.clone()) }
     list.sort_by_key { change => change.node.draft is .None }
-    let after = must_follow(list)
-    let steps = steps_of(after)
-    if steps.is_empty() && !after.is_empty() {
-        failed = list.map { change => cause_of(log, "publish", change.node.path, change.node.file.source, .Held("files changed places, and there is no order in which none of them could get lost")) }
+    let units = units_of(folders, list)
+    let steps = steps_of(units)
+    if steps.is_empty() && !units.is_empty() {
+        failed = list.map { change => cause_of(log, "publish", change.node.path, change.node.file.source, .Held("the contents of files changed places, and there is no order in which none of them could get lost")) }
         end_departures(state, list)
         list = []
     }
     let leaving: Set<str> = Set.new()
     for change in list { if change.node.draft is .None { let _ = leaving.insert(place_key(change.node.file)) } }
-    if !leaving.is_empty() { steps.push([i for i in after.len()..list.len()]) }
-    Departures { list, leaving, steps, after, failed }
+    Departures { list, leaving, units, steps, failed }
 }
 
 priv fn is_changed(s: State, node: Node) -> bool {
@@ -159,30 +167,72 @@ priv fn departures_of(s: State, changed: Vec<Node>) -> Vec<Departure> {
     }
 }
 
-/// For each file that is sent, the ones that must have arrived before. A file is replaced only when its old
-/// content is safe under its new name.
-priv fn must_follow(list: Vec<Departure>) -> Vec<Vec<u64>> {
-    let out: Vec<Vec<u64>> = []
-    // The changes that bring the content of a file to another name.
-    let moved: Map<str, Vec<u64>> = Map.new()
-    for i in 0..list.len() { if list[i].like is .Some((from, _)) { moved.push_entry(object_key(from), i) } }
-    for Departure { node, .. } in list {
-        if node.draft is .Some(_) { out.push(if node.was is .Missing { [] } else { moved.lookup(object_key(node.file)) ?? [] }) }
+priv fn units_of(folders: CheckedFolders, list: Vec<Departure>) -> Vec<Unit> {
+    let units: Vec<Unit> = []
+    let places: Map<str, u64> = Map.new()
+    let unit_of: Vec<u64> = []
+    for i in 0..list.len() {
+        let node: view Node = list[i].node
+        let place = place_text(folders, node.folder)
+        let at = if place is .Some(text) { places.lookup(text) ?? units.len() } else { units.len() }
+        if at == units.len() {
+            units.push(Unit { files: [], together: place is .Some(_), deletes: false, after: [] })
+            if place is .Some(text) { places.insert(text.clone(), at) }
+        }
+        units[at].files.push(i)
+        if node.draft is .None { units[at].deletes = true }
+        unit_of.push(at)
     }
-    out
+    // The units that bring the content of a file to another name.
+    let moved: Map<str, Vec<u64>> = Map.new()
+    for i in 0..list.len() { if list[i].like is .Some((from, _)) { moved.push_entry(object_key(from), unit_of[i]) } }
+    for i in 0..list.len() {
+        let node: view Node = list[i].node
+        let at = unit_of[i]
+        // Deletions of single files go last in any case.
+        if node.was is .Missing || is_last(units[at]) { continue }
+        for other in moved.lookup(object_key(node.file)) ?? [] { if other != at { units[at].after.push(other) } }
+    }
+    units
 }
 
-/// Which changes can be sent together, one step after the other. Without any step, they wait for each other.
-priv fn steps_of(after: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+priv fn is_last(unit: Unit) -> bool { unit.deletes && !unit.together }
+
+/// Which units can be sent at the same time, one step after the other. Whatever deletes goes as late as it
+/// can. Without any step, they wait for each other.
+priv fn steps_of(units: Vec<Unit>) -> Vec<Vec<u64>> {
     let steps: Vec<Vec<u64>> = []
+    let last = [i for i in 0..units.len() if is_last(units[i])]
     let done: Set<u64> = Set.new()
-    while done.len() < after.len() {
-        let step = [i for i in 0..after.len() if !done.contains(i) && !after[i].any { other => !done.contains(other) }]
-        if step.is_empty() { return [] }
+    while done.len() < units.len() - last.len() {
+        let ready = [i for i in 0..units.len() if !is_last(units[i]) && !done.contains(i) && !units[i].after.any { other => !done.contains(other) }]
+        if ready.is_empty() { return [] }
+        let step = ready.filter { i => !units[i].deletes }
+        // One after the other, so that a failure holds back the next one.
+        if step.is_empty() { step = [ready[0]] }
         for i in step { let _ = done.insert(i) }
         steps.push(step)
     }
+    if !last.is_empty() { steps.push(last) }
     steps
+}
+
+/// The files of a place that changes in one step, checked and ready.
+priv fn pack_departures(folders: CheckedFolders, state: Shared<Mutex<State>>, list: Vec<Departure>) -> Shipment needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+    packed(folders, state, "publish", list.map { change =>
+        let node: view Node = change.node
+        let origin = if change.like is .Some((from, _)) { Option<Source.Place>.Some(from.clone()) } else { Option<Source.Place>.None }
+        Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: if node.draft is .Some(id) { .Draft(id) } else { .Nothing }, origin, was: .Some(node.was.clone()) }
+    })
+}
+
+/// Sends them, and returns for each why it did not arrive.
+priv fn deliver_departures(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, move shipment: Shipment) -> Vec<Option<Cause>> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+    let turns = shipment.list.map { parcel => object_key(parcel.file) }
+    take_turns(state, turns)
+    defer end_turns(state, turns)
+    let answers = delivered(folders, state, mut shipment)
+    [if answers[i] is .Some(why) { .Some(cause_of(log, "publish", shipment.list[i].path, shipment.list[i].file.source, why.clone())) } else { Option<Cause>.None } for i in 0..answers.len()]
 }
 
 priv fn send_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Cause> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {

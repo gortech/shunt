@@ -277,6 +277,12 @@ priv fn rename_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     // Without a version, the old file cannot be deleted afterwards.
     if origin is .Some((_, known)) && known.version is .None { fail refuse(log, op, from, folder.source, .NoVersion, std.os.EIO) }
     let was: Option<Seen> = if origin is .Some((_, known)) { .Some(.There(known.clone())) } else { .None }
+    if place_text(folders, i) is .Some(place) && place_text(folders, j) == .Some(place.clone()) {
+        return send_together(folders, log, state, op, [
+            Parcel { folder: j, path: to.clone(), file: new, load: .Bytes(bytes), origin: .Some(old.clone()) },
+            Parcel { folder: i, path: from.clone(), file: old.clone(), load: .Nothing, was },
+        ])?
+    }
     send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, bytes: .Some(bytes), like: origin })?
     // Only what was sent under the new name may go: another task can have saved the old one again.
     send_quietly(folders, state, op, Outgoing { folder: i, path: from.clone(), file: old, bytes: .None, was }) catch {

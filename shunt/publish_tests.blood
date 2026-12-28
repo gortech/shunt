@@ -535,8 +535,8 @@ test "tasks that work on the same names in a set do not lose each other's work" 
                     _ => rename_path(folders, log, state, set, "rename", f, "/data/moved")?,
                 }
             }
-            let all = close_changes(log, state, set)
-            for step in all.steps { for i in step { assert send_departure(folders, log, state, all.list[i], all.leaving) is .None } }
+            let all = close_changes(folders, log, state, set)
+            for step in all.steps { for at in step { assert send_departure(folders, log, state, all.list[all.units[at].files[0]], all.leaving) is .None } }
             let left = all_files(server)
             let want = match (one, two) {
                 ("open", "write") => "dir/f=saved dir/g=content of g",
@@ -628,8 +628,8 @@ test "changes that this Remote does not know are an error, not a success" {
     provide { std.sys.MemFs, std.sys.Clock.Live } {
         let set = start_in(state, 0)
         let _ = start_in(other, 0)
-        let failed = close_changes(log, other, set).failed
+        let failed = close_changes(checked_folders([])?, log, other, set).failed
         assert failed.map { cause => reason(cause.why) } == ["over"] && failed[0].source is .None
-        assert close_changes(log, state, set).failed.is_empty()
+        assert close_changes(checked_folders([])?, log, state, set).failed.is_empty()
     }
 }

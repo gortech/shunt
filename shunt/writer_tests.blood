@@ -13,17 +13,44 @@ pub struct Writing {
     after_next_change: Option<(str, Option<str>)> = .None
     compares: bool = true
     saves: u64 = 0
+    /// The folders whose files change together, by address, and the text of their place.
+    places: Map<str, str> = Map.new()
+    /// From this size on, a file must be stored first.
+    large_from: u64 = 1_000
+    stored: Vec<Vec<u8>> = []
+    /// What each change of a place did, and how often one was asked for.
+    together: Vec<str> = []
+    asked_together: u64 = 0
+    leaves_out: Option<str> = .None
+    moves: u64 = 0
 }
 
 pub layer Writer.Scripted(server: Shared<Mutex<Server>>): Writer needs { Writer } {
-    fn checks(_folder: Source.Place, level: Folder.Level) -> Writer.Checks fails { Source.Error } {
+    fn checks(folder: Source.Place, level: Folder.Level) -> Writer.Checks fails { Source.Error } {
         Shared.with_mutex(server) { mut s =>
             s.writer.asked.push(level)
-            s.writer.checks.clone()?
+            Writer.Checks { together: s.writer.places.lookup(folder.address), ..(s.writer.checks.clone()?) }
         }
     }
-    fn change(_source: str, changes: Vec<Writer.Change>) -> Vec<Option<Source.Described>> fails { Source.Error } {
-        Shared.with_mutex(server) { mut s => [make_change(mut s, changes[0])?] }
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+        Shared.with_mutex(server) { mut s => make_change(mut s, change)? }
+    }
+    fn large(_source: str, files: Vec<Writer.Sample>) -> Vec<bool> fails { Writer.Failure } {
+        Shared.with_mutex(server) { mut s =>
+            for i in 0..files.len() {
+                if s.writer.broken.lookup(files[i].file.name) is .Some(.Refused(why)) { fail Writer.Failure { why: .Source(.Refused(why)), at: .Some(i) } }
+            }
+            files.map { file => file.size >= s.writer.large_from }
+        }
+    }
+    fn store(_file: Source.Place, bytes: Vec<u8>) -> str fails { Source.Error } {
+        Shared.with_mutex(server) { mut s =>
+            s.writer.stored.push(bytes.clone())
+            "${s.writer.stored.len() - 1}"
+        }
+    }
+    fn change_together(_source: str, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } {
+        Shared.with_mutex(server) { mut s => make_changes(mut s, parts, base)? }
     }
     fn same(file: Source.Place, known: Source.Described, bytes: [u8]) -> Option<bool> fails { Source.Error } {
         Shared.with_mutex(server) { mut s =>
@@ -39,6 +66,7 @@ priv fn version_at(s: Server, name: str) -> Option<str> {
 }
 
 priv fn set_file(mut s: Server, name: str, bytes: Option<Vec<u8>>) {
+    s.writer.moves += 1
     match bytes {
         .Some(new) => {
             s.files.insert(name.clone(), new.clone())
@@ -83,6 +111,48 @@ priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Descr
     }
     let .Some(now) = change.bytes else { return .None }
     .Some(Source.Described { size: now.len(), version: after })
+}
+
+/// All or none, as a commit does it.
+priv fn make_changes(mut s: Server, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } {
+    s.writer.asked_together += 1
+    if std.mem.take(mut s.writer.before_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
+    if s.writer.requests_to_refuse > 0 {
+        s.writer.requests_to_refuse -= 1
+        fail Writer.Failure { why: .Source(.Busy("not now")) }
+    }
+    let state = "${s.writer.moves}"
+    let todo: Vec<(str, Option<Vec<u8>>)> = []
+    for i in 0..parts.len() {
+        let part: view Writer.Part = parts[i]
+        let name = part.file.name.clone()
+        if s.writer.broken.lookup(name) is .Some(failure) { fail Writer.Failure { why: .Source(failure), at: .Some(i) } }
+        let there = s.files.lookup(name)
+        let is_as_seen = if part.was is .Some(known) { there is .Some(_) && version_at(s, name) == known.version } else { there is .None }
+        let (wanted, is_done): (Option<Vec<u8>>, bool) = match part.content {
+            .Bytes(bytes) => (.Some(bytes.clone()), there == .Some(bytes.clone())),
+            .Stored { key, .. } => {
+                let bytes = s.writer.stored[std.num.parse_u64(key) ?? 999].clone()
+                (.Some(bytes.clone()), there == .Some(bytes))
+            },
+            .Same => (there.clone(), is_as_seen),
+            .Gone => (.None, there is .None),
+        }
+        if is_done { continue }
+        if base is .Some(old) && old != state { fail Writer.Failure { why: .MayHaveArrived(.BadReply("others have changed it since")), base: .Some(old.clone()) } }
+        if !is_as_seen || part.content is .Same { fail Writer.Failure { why: .Source(.Changed), at: .Some(i) } }
+        todo.push((name, wanted))
+    }
+    if !todo.is_empty() {
+        s.writer.together.push(std.text.join(todo.map { change => "${if change.1 is .None { "delete" } else { "put" }} ${change.0}" }, ", "))
+        for (name, bytes) in todo { if s.writer.leaves_out != .Some(name.clone()) { set_file(mut s, name, bytes) } }
+    }
+    if std.mem.take(mut s.writer.after_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
+    if s.writer.answers_to_lose > 0 {
+        s.writer.answers_to_lose -= 1
+        fail Writer.Failure { why: .MayHaveArrived(.Unreachable("no answer")), base: .Some(state) }
+    }
+    parts.map { part => if s.files.lookup(part.file.name) is .Some(now) { .Some(Source.Described { size: now.len(), version: version_at(s, part.file.name) }) } else { Option<Source.Described>.None } }
 }
 
 priv fn start_of(server: Shared<Mutex<Server>>, folders: Vec<Folder>) -> str {
