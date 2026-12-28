@@ -31,6 +31,8 @@ priv fn tested(config: Config, upload: shunt.Writer.Upload, sample: Option<(shun
         let one = shunt.Source.Range { from: 0, len: 1 }
         copies = match try s3_send_part(config, upload, 0, .Copy { from: from.clone(), known: never, range: one }) {
             .Err(.Changed) => .Some(true),
+            // The file is gone, so nothing was tried out.
+            .Err(.Missing) => .None,
             .Err(why) if is_passing(why) => fail why,
             _ => .Some(false),
         }
@@ -90,8 +92,8 @@ priv fn s3_send_part(config: Config, upload: shunt.Writer.Upload, i: u64, conten
             shunt.https.set_header(mut request, "x-amz-copy-source-range", "bytes=${range.from}-${range.from + range.len - 1}")?
             let reply = with_inner_error(shunt.https.send_change(request.with_bytes_body([]), WORK_MS)?)
             s3_refusal(reply)?
-            // [[s3_refusal]] has failed for a missing upload, so it is the file that is gone.
-            shunt.https.check_change(reply, 200) catch { why => fail shunt.https.gone_is_changed(why) }
+            // [[s3_refusal]] has failed for a missing upload, so `Missing` is about the file.
+            shunt.https.check_change(reply, 200)?
             tag_in(reply) ?? fail .BadReply("the service gave the part no ETag")
         },
     }
@@ -126,12 +128,13 @@ priv fn tag_in(reply: http.ClientResponse) -> Option<str> {
     if bare.is_empty() || tag.starts_with("W/") { .None } else { .Some("\"$bare\"") }
 }
 
-/// How large each part is that the service has.
+/// How large each part is that the service has. `Missing` means that the upload is not there any more.
 priv fn part_sizes(config: Config, upload: shunt.Writer.Upload) -> Vec<u64> needs { http.Client } fails { shunt.Source.Error } {
     let sizes: Vec<u64> = []
     let after = ""
     loop {
         let reply = shunt.https.send(http.ClientRequest.get(upload_url(config, upload, after)?), false)?
+        if reply.status == 404 && reason_in(reply) == "NoSuchUpload" { fail .Missing }
         s3_refusal(reply)?
         shunt.https.check(reply, 200)?
         let text = std.text.from_utf8_lossy(reply.body)
@@ -162,19 +165,28 @@ priv fn ask_to_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<st
 priv fn s3_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
     let condition: (str, str) = if upload.was is .Some(known) { ("If-Match", known.version.clone() ?? return fail .BadReply("no version to make the change conditional")) } else { ("If-None-Match", "*") }
     if config.endpoint is .Some(_) {
-        let sizes = part_sizes(config, upload) catch { why => if why is .Refused("NoSuchUpload") { return ours(config, upload, names)? } else { fail why } }
+        let sizes = part_sizes(config, upload) catch { why => if why is .Missing { return ours(config, upload, names)? } else { fail why } }
         for i in 0..names.len() { if i >= sizes.len() || sizes[i] != upload.range(i).len { fail .BadReply("the service did not keep part ${i + 1} as it was asked to") } }
-        // It may have been tested only with the other condition, so this one is not trusted alone.
-        if upload.was is .None && (try s3_describe(s3_url(config, upload.file)?, config.redirects)) is .Ok(_) { return ours(config, upload, names)? }
+        // shortcut: only the other condition was tested, so a file that is added between this look and the end can be
+        // replaced by a service that ignores this one. Test it when that is possible without changing a file.
+        if upload.was is .None {
+            match try s3_describe(s3_url(config, upload.file)?, config.redirects) {
+                .Ok(_) => return ours(config, upload, names)?,
+                .Err(.Missing | .Forbidden) => (),
+                .Err(why) => fail why,
+            }
+        }
     }
     let reply = ask_to_finish(config, upload, names, condition)?
     if reply.status == 412 || (reply.status == 404 && reason_in(reply) is "NoSuchKey" | "NoSuchUpload") { return ours(config, upload, names)? }
     s3_refusal(reply)?
     shunt.https.check_change(reply, 200)?
-    shunt.Source.Described { size: upload.size, version: tag_in(reply) }
+    shunt.Source.Described { size: upload.size, version: .Some(tag_in(reply) ?? fail .BadReply("the service did not give the file's ETag")) }
 }
 
 /// The file that is there, if it is the one that these parts give. An earlier answer was lost then.
+// shortcut: with a KMS key, the version is not made from MD5 sums, so nobody knows after a lost answer. Compare in
+// another way when such buckets are used.
 priv fn ours(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
     let now = s3_describe(s3_url(config, upload.file)?, config.redirects) catch { why => fail shunt.https.gone_is_changed(why) }
     let sums = names.map { name => std.enc.hex_decode_vec(std.text.trim_matches(name, "\"")) ?? [] }

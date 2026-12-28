@@ -200,6 +200,16 @@ test "without any answer to the end of an upload, nobody knows whether the file 
     }
 }
 
+test "when the connection ends for good, a file that was just finished may have arrived" {
+    let server = with_large("f", numbered(10 * TWO))
+    defer Shared.release_mutex<Server>(move server)
+    writing(server) { mut w => w.mishaps.insert(12, .Cut) }
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+        let failed = unsent_after([.Write { path: "/data/f", at: 5, len: 1, byte: 250 }])?
+        assert failed.len() == 1 && failed[0].contains("MayHaveArrived") && bytes_at_source(server, "f")[5] == 250
+    }
+}
+
 test "a part that cannot be sent holds back only what depends on it" {
     let server = with_large("f", numbered(10 * TWO))
     defer Shared.release_mutex<Server>(move server)
@@ -429,6 +439,52 @@ test "a renamed file keeps its fingerprint in the lockfile, unless it was change
             }
             provide { Folders([Folder { fetch: .Whole, data: .Locked("/lock"), ..data() }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
                 if changes_it { assert (try std.sys.Fs.read("/data/g")).is_err() && why_not("/data/g") is .Some(.NotLocked) } else { assert std.sys.Fs.read("/data/g")? == old }
+            }
+        }
+    }
+}
+
+test "a file with many parts, or more than the source takes, arrives whole" {
+    for (most, parts) in [(100u64, 70u64), (4, 3)] {
+        let old = numbered(70 * TWO)
+        let server = with_large("f", old)
+        defer Shared.release_mutex<Server>(move server)
+        writing(server) { mut w => w.limits = .Ok(Writer.Limits { at_once: 9, parts: .Some(Writer.PartRules { most, copies: .Some(true) }) }) }
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+            assert unsent_after([.New { path: "/data/new", bytes: old.clone() }, .Write { path: "/data/f", at: 69 * TWO, len: 1, byte: 250 }])? == Vec<str>.new()
+            assert bytes_at_source(server, "new") == old && count_of(steps(server), "send new") == parts
+            old[69 * TWO] = 250
+            assert bytes_at_source(server, "f") == old && count_of(steps(server), "copy f") == parts - 1
+        }
+    }
+}
+
+test "where nothing may be replaced, a copy onto the same content counts as made" {
+    let server = with_large("f", numbered(5 * TWO))
+    defer Shared.release_mutex<Server>(move server)
+    Shared.with_mutex(server) { mut s =>
+        set_file(mut s, "same", .Some(numbered(5 * TWO)))
+        set_file(mut s, "other", .Some(Vec.filled<u8>(5 * TWO, 1)))
+    }
+    provide { std.sys.MemFs, Folders([Folder { writes: .Add, ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+        make([.Copy { from: "/data/f", to: "/data/same" }])?
+        assert (try make([.Copy { from: "/data/f", to: "/data/other" }])).is_err() && why_not("/data/other") is .Some(.LevelTooLow)
+        assert count_of(steps(server), "start") == 0 && bytes_at_source(server, "other")[0] == 1
+    }
+}
+
+test "a copy that was recorded can be made again in a locked run" {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
+        let old = numbered(9 * TWO)
+        let server = with_large("f", old)
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.sys.MemFs, std.sys.Clock.Live } {
+            for which in [Folder.Data.Recording("/lock"), .Locked("/lock")] {
+                let from = Folder { fetch: fetch.clone(), data: which.clone(), keep: .Folder("/kept"), writes: if which is .Locked(_) { .Nothing } else { .Delete }, ..large_files() }
+                provide { Folders([from, Folder { path: "/out", address: "x://z", ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+                    make([.Copy { from: "/data/f", to: "/out/g" }])?
+                    assert bytes_at_source(server, "g") == old
+                }
             }
         }
     }

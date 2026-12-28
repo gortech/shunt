@@ -304,8 +304,16 @@ priv fn copied_draft(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
         bytes.resize(end - start, 0)
         keep_written(log, state, op, path, copy, start, bytes.view_of())?
     }
+    // Zeros at the end belong to no piece, but later writes count on a file of the full length.
+    if local_of(state, copy) is .Some(file) { set_length(file, from.size) catch { e => fail store_failed(log, op, path, e) } }
     Shared.with_mutex(state) { mut s => let _ = s.drafts.modify(copy) { mut draft => draft.size = from.size } }
     .Some(copy)
+}
+
+priv fn set_length(file: str, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, size)?
 }
 
 priv fn write_exactly(fd: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -506,11 +514,7 @@ priv fn cut_draft(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str,
     if local_of(state, id) is .Some(file) {
         // What is cut off must not be read any more, and what is added not yet.
         Shared.with_mutex(state) { mut s => let _ = s.drafts.modify(id) { mut draft => draft.size = std.num.min(draft.size, size) } }
-        try {
-            let fd = std.sys.Fs.open(file, .ReadWrite)?
-            defer std.sys.Fs.close_quiet(move fd)
-            std.sys.Fs.truncate(fd, size)?
-        } catch { e => fail store_failed(log, op, path, e) }
+        set_length(file, size) catch { e => fail store_failed(log, op, path, e) }
     }
     let is_there = Shared.with_mutex(state) { mut s =>
         s.drafts.modify(id) { mut draft =>

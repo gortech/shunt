@@ -15,11 +15,13 @@ send() {
 }
 # The names in the folder, encoded for an address.
 names() {
-    send "$place?encoding-type=url&list-type=2&prefix=$folder%2F" | tr '<' '\n' | sed -n 's/^Key>//p' | sed 's/+/%20/g; s/%2F/\//g'
+    page=$(send "$place?encoding-type=url&list-type=2&prefix=$folder%2F") || return 1
+    printf '%s\n' "$page" | tr '<' '\n' | sed -n 's/^Key>//p' | sed 's/+/%20/g; s/%2F/\//g'
 }
 # The unfinished uploads in the folder, each as its name and its key.
 uploads() {
-    send "$place?encoding-type=url&prefix=$folder%2F&uploads=" | tr '<' '\n' | sed -n '/^Key>/{s///;s/+/%20/g;s/%2F/\//g;p;}; s/^UploadId>//p' | paste -d ' ' - -
+    page=$(send "$place?encoding-type=url&prefix=$folder%2F&uploads=") || return 1
+    printf '%s\n' "$page" | tr '<' '\n' | sed -n '/^Key>/{s///;s/+/%20/g;s/%2F/\//g;p;}; s/^UploadId>//p' | paste -d ' ' - -
 }
 clean() {
     trap - EXIT
@@ -29,7 +31,7 @@ clean() {
         { names | while read -r name; do send --request DELETE "$place/$name"; done
           uploads | while read -r name key; do send --request DELETE "$place/$name?uploadId=$key"; done
         } || true
-        [ -z "$(names)$(uploads)" ] || echo "Could not remove all of it. Please delete the folder $folder in the bucket $bucket" >&2
+        { rest=$(names) && more=$(uploads) && [ -z "$rest$more" ]; } || echo "Could not remove all of it. Please delete the folder $folder in the bucket $bucket" >&2
     fi
 }
 trap clean EXIT

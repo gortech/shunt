@@ -146,8 +146,8 @@ test "wherever the connection breaks, the bucket has the old file or the new one
             defer Shared.release_mutex<Bucket>(move whole)
             assert in_set(whole, amazon(), large_folder(), what) == ""
             for n in 0..asked_for(whole).len() {
-                // One of the last parts is like the others.
-                if asked_for(whole)[n].contains("partNumber=") && !asked_for(whole)[n].contains("partNumber=2&") { continue }
+                // The first part is copied unless the file is new, and the second one is sent. The others are like them.
+                if asked_for(whole)[n].contains("partNumber=") && !asked_for(whole)[n].contains("partNumber=1&") && !asked_for(whole)[n].contains("partNumber=2&") { continue }
                 for is_done in [false, true] {
                     for for_good in [false, true] {
                         let bucket = with_file()

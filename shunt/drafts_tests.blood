@@ -179,3 +179,56 @@ test "a changed file is copied between folders that keep it in different ways" {
         }
     }
 }
+
+test "a copy of a file that was made longer can be written anywhere" {
+    for keep in [Folder.Keep.Memory, .Folder("/kept")] {
+        for large in [false, true] {
+            let server = with_large("f", numbered(3 * PIECE))
+            defer Shared.release_mutex<Server>(move server)
+            if !large { writing(server) { mut w => w.checks = .Ok(Writer.Checks { replacing: true, deleting: true }) } }
+            provide { std.sys.MemFs, Folders([Folder { keep: keep.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                let changes = start()
+                errdefer discard(move changes)
+                provide { Unsent(changes.inside()) } {
+                    make([.Cut { path: "/data/f", len: 10 }, .Cut { path: "/data/f", len: 5 * PIECE }, .Copy { from: "/data/f", to: "/data/g" }, .Write { path: "/data/g", at: 4 * PIECE + 5, len: 1, byte: 7 }])?
+                    let want = numbered(10)
+                    want.resize_u8(5 * PIECE, 0)
+                    want[4 * PIECE + 5] = 7
+                    assert std.sys.Fs.read("/data/g")? == want
+                }
+                discard(move changes)
+            }
+        }
+    }
+}
+
+/// Every answer takes a moment, so that tasks meet while they wait for it.
+priv layer Source.Waits: Source needs { Source, std.sys.Clock } {
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+        let got = Source.fetch(file, known, range)?
+        std.sys.Clock.sleep(std.time.millis(5))
+        got
+    }
+    ..
+}
+
+test "tasks that write to one piece that was not downloaded yet do not lose each other's bytes" {
+    for keep in [Folder.Keep.Memory, .Folder("/kept")] {
+        for _ in 0..5 {
+            let plain = numbered(5 * PIECE)
+            let server = with_large("f", plain)
+            defer Shared.release_mutex<Server>(move server)
+            provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, Folders([Folder { fetch: .Pieces, keep: keep.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Source.Waits, Writer.Scripted(server), Remote } {
+                let changes = start()
+                errdefer discard(move changes)
+                provide { Unsent(changes.inside()) } {
+                    let done = std.tasks.for_n_bounded(12, 12) { i => try make([.Write { path: "/data/f", at: PIECE + i * 10, len: 1, byte: 250 }]) }
+                    for one in done { assert one.is_ok() }
+                    for i in 0u64..12 { plain[PIECE + i * 10] = 250 }
+                    assert std.sys.Fs.read("/data/f")? == plain
+                }
+                discard(move changes)
+            }
+        }
+    }
+}

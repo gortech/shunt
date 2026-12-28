@@ -298,7 +298,7 @@ whole file again:
 | What a program does | What is sent |
 |---|---|
 | It changes a file of more than 5 MiB in a set | only the parts with a change |
-| It renames or copies such a file, in a set or not | nothing, because S3 copies it |
+| It renames or copies such a file to a folder of the same source, in a set or not | nothing, because S3 copies it |
 | It adds a file of more than 40 MiB, or replaces one with new content | all of it, with 8 parts at a time in a set |
 
 With `fetch: .Pieces`, a set also downloads only what the program reads, and the rest of each part that it changes. With
@@ -322,10 +322,11 @@ provide { shunt.Unsent(changes.inside()) } {
 - If somebody else saves the file while a set works on it, reading a part that is not downloaded yet fails with `Changed`,
   too.
 - Everybody sees the old file until the new one is complete. If a part cannot be sent, shunt removes the others.
-- A part is in memory while it is sent, not the whole file. With `keep: .Folder`, unsent changes are not in memory either.
+- A part is in memory while it is sent, not the whole file. With `keep: .Folder`, unsent changes and what was downloaded
+  are not in memory either.
   `std.sys.Fs.write` gets the whole content at once, so write a very large file piece by piece, in a set or with `AtomicFile`.
 - After renaming a file that was never read, a lockfile of a `.Whole` folder has no checksum for it. Read it once more
-  with `.Recording`.
+  with `.Recording`. A recording downloads a file that it copies for the first time, so that a locked run can read it.
 
 **Unfinished uploads.** If a program crashes while it sends parts, they stay in the bucket. Nobody sees them, but they cost
 storage. This rule of the bucket removes them after 7 days. Set it with

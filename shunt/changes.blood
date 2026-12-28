@@ -29,7 +29,9 @@ priv fn copy_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
     loop {
         let there = view(folders, log, state, set, op, from)?
         if opts.overwrite is .FailIfExists && viewed_or_missing(folders, log, state, set, op, to)? is .Some(_) { fail refuse(log, op, to, new.source, .Exists, std.os.EEXIST) }
-        if copy_of(folders, log, state, set, op, from, there, folders.list[j])? is .Some(id) {
+        // A locked run must be able to read what was copied, so a recording reads it, too.
+        let is_new = there is .File(found) && folders.list[found.folder].data is .Recording(_) && found.sha256 is .None
+        if !is_new && copy_of(folders, log, state, set, op, from, there, folders.list[j])? is .Some(id) {
             let size = Shared.with_mutex(state) { mut s => draft_size(s, id) }
             if set == 0 { send_copy(folders, log, state, op, to, j, new, id)? } else { name_draft(folders, log, state, set, op, to, j, new, id)? }
             return size

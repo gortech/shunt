@@ -8,15 +8,16 @@ pub struct Writer.Checks {
     /// Changes in all folders of this source with the same text are made in one step, or none of them is.
     /// They go to [[Writer.change_together]]. Without a text, each file goes to [[Writer.change]].
     pub together: Option<str> = .None
-    /// Files with more bytes than this are large: shunt opens them for changing without downloading them, and
-    /// asks the source for its [[Writer.Limits]] before it sends them. It is the size of the smallest part.
+    /// The size of the smallest part, for a source that can take files in parts. shunt opens files with more bytes
+    /// than this for changing without copying them first, and asks for the [[Writer.Limits]] before it sends one.
+    /// A file with nothing to copy from goes in one request without that question, up to 8 times this size.
     pub large: Option<u64> = .None
 }
 
 /// How large files can be sent.
 @derive(Eq, Show)
 pub struct Writer.Limits {
-    /// The most bytes that one request can bring.
+    /// The most bytes that one request can bring, at least 8 times `large`.
     pub at_once: u64
     /// Without this, every file goes in one request.
     pub parts: Option<Writer.PartRules> = .None
