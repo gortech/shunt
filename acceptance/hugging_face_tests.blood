@@ -76,27 +76,60 @@ test "a private Hugging Face repository is like a local folder, for a token that
     }
 }
 
+/// Calls itself `curl`, because Hugging Face's S3 service redirects only some programs.
+priv layer AsCurl: http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let request = req.clone()
+        request.headers.set("User-Agent", "curl/8.5.0") catch { err => fail .Request { method: req.method, url: req.url.clone(), kind: .InvalidHeader { err } } }
+        http.Client.open(request)?
+    }
+    ..
+}
+
+/// What an operation gave, or why it failed.
+priv fn said_or_why(move got: Result<str, std.sys.IoError>) -> str needs { shunt.Control } {
+    match move got {
+        .Ok(text) => text,
+        .Err(_) => "${shunt.Control.last_causes(1).map { cause => cause.why.clone() }}",
+    }
+}
+
 @tag("huggingface")
 @timeout(ms: 300_000)
-test "a bucket at Hugging Face's S3 service is read through its redirects" {
+test "a bucket at Hugging Face's S3 service is read and written, also through its redirects" {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
         let keys = shunt.s3.Keys { id: hugging_face("S3_ID"), secret: std.Redacted.new(hugging_face("S3_SECRET")) }
         let config = shunt.s3.Config { endpoint: .Some(hugging_face("S3_SERVICE")), keys: .Some(keys.clone()), redirects: true }
         let want = std.sys.Fs.read(hugging_face("S3_FILE"))?
+        let writable = shunt.Folder { path: "/data", source: "s3", address: "s3://${hugging_face("S3_BUCKET")}/in", listing: true, writes: .Delete, strict: false }
+        let odd = "a b+c&#%41é;<y>.txt"
+        provide { shunt.Folders([writable.clone()]), shunt.s3.Source("s3", config), shunt.Remote } {
+            assert said_or_why(try { std.sys.write_text("/data/$odd", "one")?; std.sys.write_text("/data/$odd", "three")?; std.text.from_utf8_lossy(std.sys.Fs.read("/data/$odd")?) }) == "three"
+            assert said_or_why(try { std.sys.Fs.rename("/data/$odd", "/data/new/$odd")?; std.text.from_utf8_lossy(std.sys.Fs.read("/data/new/$odd")?) }) == "three"
+            assert said_or_why(try { std.sys.Fs.write("/data/gone.txt", [])?; std.sys.Fs.remove("/data/gone.txt")?; "${std.sys.Fs.exists("/data/gone.txt")?}" }) == "false"
+        }
         for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
-            let folder = shunt.Folder { path: "/data", source: "s3", address: "s3://${hugging_face("S3_BUCKET")}/in", fetch, listing: true }
-            provide { shunt.Folders([folder.clone()]), shunt.s3.Source("s3", config), shunt.Remote } {
-                assert std.sys.Fs.list("/data")? == [std.sys.DirEntry { name: "numbers.txt", kind: .File }]
-                assert std.sys.Fs.read("/data/numbers.txt")? == want
-                assert !std.sys.Fs.exists("/data/no-such-file")?
-            }
-            // Otherwise this service redirects nothing, and the test shows nothing.
-            provide { shunt.Folders([folder.clone()]), shunt.s3.Source("s3", shunt.s3.Config { redirects: false, ..config.clone() }), shunt.Remote } {
-                assert (try std.sys.Fs.read("/data/numbers.txt")).is_err() && "${shunt.Control.last_causes(1)}".contains("a redirect to")
+            let folder = shunt.Folder { fetch, writes: .Nothing, strict: true, ..writable.clone() }
+            provide { AsCurl } {
+                provide { shunt.Folders([folder.clone()]), shunt.s3.Source("s3", config), shunt.Remote } {
+                    assert said_or_why(try { listed_names("/data")? }) == "new/ numbers.txt"
+                    assert said_or_why(try { listed_names("/data/new")? }) == odd
+                    assert said_or_why(try { "${std.sys.Fs.read("/data/numbers.txt")? == want}" }) == "true"
+                    assert said_or_why(try { "${std.sys.Fs.exists("/data/no-such-file")?}" }) == "false"
+                }
+                // Otherwise this service redirects nothing, and the test shows nothing.
+                provide { shunt.Folders([folder.clone()]), shunt.s3.Source("s3", shunt.s3.Config { redirects: false, ..config.clone() }), shunt.Remote } {
+                    let why = said_or_why(try { "${std.sys.Fs.read("/data/numbers.txt")?.len()} bytes" })
+                    assert if why.contains("a redirect to") { "redirected" } else { why } == "redirected"
+                }
             }
             provide { shunt.Folders([folder]), shunt.s3.Source("s3", shunt.s3.Config { keys: .Some(shunt.s3.Keys { secret: std.Redacted.new("wrong"), ..keys.clone() }), ..config.clone() }), shunt.Remote } {
-                assert (try std.sys.Fs.read("/data/numbers.txt")).is_err() && "${shunt.Control.last_causes(1)}".contains("Refused")
+                assert outcome(said_or_why(try { "${std.sys.Fs.read("/data/numbers.txt")?.len()} bytes" })) == "Refused"
             }
         }
     }
+}
+
+priv fn listed_names(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.join(std.sys.Fs.list(path)?.map { entry => if entry.kind is .Dir { "${entry.name}/" } else { entry.name.clone() } }, " ")
 }

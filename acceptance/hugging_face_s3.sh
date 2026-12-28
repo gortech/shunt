@@ -20,7 +20,8 @@ clean() {
     stty echo 2>/dev/null || true
     if [ -n "$bucket" ]; then
         echo "Removing $bucket again"
-        send --request DELETE "$service/$bucket/in/numbers.txt" || true
+        odd='a%20b%2Bc%26%23%2541%C3%A9%3B%3Cy%3E.txt'
+        for name in numbers.txt gone.txt "$odd" "new/$odd"; do send --request DELETE "$service/$bucket/in/$name" || true; done
         send --request DELETE "$service/$bucket" ||
             echo "Could not remove it. Please delete https://huggingface.co/buckets/$owner/$bucket" >&2
     fi
@@ -54,4 +55,4 @@ send --upload-file "$work/numbers.txt" "$service/$bucket/in/numbers.txt"
 cd "$(dirname "$0")/.."
 SHUNT_HF_S3_SERVICE="$service" SHUNT_HF_S3_ID="$id" SHUNT_HF_S3_SECRET="$secret" \
     SHUNT_HF_S3_BUCKET="$bucket" SHUNT_HF_S3_FILE="$work/numbers.txt" \
-    blood test "acceptance.a bucket at Hugging Face's S3 service is read through its redirects"
+    blood test "acceptance.a bucket at Hugging Face's S3 service is read and written, also through its redirects"
