@@ -175,7 +175,7 @@ priv layer Source.Behind(folders: CheckedFolders, log: Shared<Mutex<Log>>, state
     fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
         let fetched = Source.fetch(file, known, range)?
         change(server, "f", "newer", "v2")
-        let _ = read_file(folders, log, state, "read", "/data/f") catch { _ => fail .BadReply("the other thread failed") }
+        let _ = read_file(folders, log, state, 0, "read", "/data/f") catch { _ => fail .BadReply("the other thread failed") }
         fetched
     }
     ..
@@ -192,10 +192,10 @@ test "a thread that finishes its first read second does not return another versi
         let folders = checked_folders([folder.clone()])?
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             provide { Source.Behind(folders, log, state, server) } {
-                assert kind_of(try read_file(folders, log, state, "read", "/data/f")) is .Some(.Other { .. })
+                assert kind_of(try read_file(folders, log, state, 0, "read", "/data/f")) is .Some(.Other { .. })
             }
             assert last_in(log, 1)[0].why is .Source(.Changed)
-            assert read_file(folders, log, state, "read", "/data/f")? == std.bytes.of_str("newer")
+            assert read_file(folders, log, state, 0, "read", "/data/f")? == std.bytes.of_str("newer")
         }
     }
 }

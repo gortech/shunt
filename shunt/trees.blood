@@ -1,0 +1,215 @@
+namespace shunt
+
+/// The sets that a program sees, the outermost first.
+priv fn sets_seen(s: State, set: u64) -> Vec<u64> {
+    let out: Vec<u64> = [set]
+    let at = set
+    while at != 0 && s.sets.get_view(at) is .Some(changes) {
+        at = changes.parent
+        out.push(at)
+    }
+    out.reverse()
+    out
+}
+
+/// What is in a folder for a program in this set: what the source has, with the changes of the set.
+priv fn list_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let (i, name) = match find(folders, path) {
+        .Root(i) => (i, ""),
+        .File { folder, name } | .Inner { folder, name } => (folder, name.clone()),
+        .Outside => return list_folder(folders, log, state, op, path)?,
+    }
+    let folder: view Folder = folders.list[i]
+    if folder.writes is .Nothing || !folder.listing { return list_folder(folders, log, state, op, path)? }
+    let place = Source.Place { name, ..top_of(folder) }
+    let over = Shared.with_mutex(state) { mut s => overlay(s, set, place) }
+    match over {
+        .Gone => fail failure_as_told(log, op, path, folder, .Missing),
+        .Draft(_) | .Known(_) => fail refuse(log, op, path, folder.source, .NotSupported, std.os.ENOTDIR),
+        .Closed => fail set_is_over(log, op, path),
+        _ => (),
+    }
+    let since = number_now(state)
+    let entries = match first_listing(state, set, place) {
+        .Some(first) => first,
+        .None => {
+            let missing: Option<std.sys.IoError> = .None
+            let listed = list_folder(folders, log, state, op, path) catch {
+                e => {
+                    if !(e.kind is .NotFound) { fail e }
+                    missing = .Some(e)
+                    []
+                }
+            }
+            let own = changed_entries(state, set, place, [])
+            if missing is .Some(e) && !(over is .Folder) && own.is_empty() { fail e.clone() }
+            let entries = listed.map { entry => Source.Entry { name: entry.name.clone(), is_folder: entry.kind is .Dir } }
+            tell_listing(state, set, place, entries, since)
+            entries
+        },
+    }
+    dir_entries(changed_entries(state, set, place, entries))
+}
+
+/// A set goes on with the listing that it saw first.
+priv fn first_listing(state: Shared<Mutex<State>>, set: u64, place: Source.Place) -> Option<Vec<Source.Entry>> {
+    let key = place_key(place)
+    Shared.with_mutex(state) { mut s =>
+        let at = set
+        while at != 0 {
+            let .Some(changes) = s.sets.get_view(at) else { return .None }
+            if changes.listed.get_view(key) is .Some(listed) { return .Some(listed.entries.clone()) }
+            at = changes.parent
+        }
+        .None
+    }
+}
+
+priv fn changed_entries(state: Shared<Mutex<State>>, set: u64, place: Source.Place, entries: Vec<Source.Entry>) -> Vec<Source.Entry> {
+    let key = place_key(place)
+    let names: Map<str, bool> = Map.new()
+    for entry in entries { names.insert(entry.name.clone(), entry.is_folder) }
+    Shared.with_mutex(state) { mut s =>
+        for at in sets_seen(s, set) {
+            let .Some(changes) = s.sets.get_view(at) else { continue }
+            for node in changes.nodes.values_view() {
+                // Outside of a set, there are only temporary files.
+                if at == 0 || place_key(above(node.file)) != key { continue }
+                if node.draft is .Some(_) { names.insert(leaf(node.file), false) } else if names.lookup(leaf(node.file)) == .Some(false) { let _ = names.remove(leaf(node.file)) }
+            }
+            for (made, is_there) in changes.folders.values_view() {
+                if made.name.is_empty() || place_key(above(made)) != key { continue }
+                if is_there { names.insert(leaf(made), true) } else if names.lookup(leaf(made)) == .Some(true) { let _ = names.remove(leaf(made)) }
+            }
+        }
+    }
+    let out = [Source.Entry { name: name.clone(), is_folder } for (name, is_folder) in names.entries()]
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// All files and folders below a folder. The source is asked even without `listing`.
+priv fn everything_below(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, place: Source.Place) -> (Vec<Source.Place>, Vec<Source.Place>) needs { std.sys.Clock, Source } fails { std.sys.IoError } {
+    let files: Map<str, Source.Place> = Map.new()
+    let inner: Map<str, Source.Place> = Map.new()
+    collect(folder, place, mut files, mut inner) catch { failure => fail failure_as_told(log, op, path, folder, failure) }
+    let start = "${place.name}/"
+    Shared.with_mutex(state) { mut s =>
+        for at in sets_seen(s, set) {
+            let .Some(changes) = s.sets.get_view(at) else { continue }
+            for node in changes.nodes.values_view() { if at != 0 && is_below(node.file, place, start) { files.insert(node.file.name.clone(), node.file.clone()) } }
+            for (made, _) in changes.folders.values_view() { if is_below(made, place, start) { inner.insert(made.name.clone(), made.clone()) } }
+        }
+        (
+            files.values().filter { file => !(overlay(s, set, file) is .Gone | .Folder) },
+            inner.values().filter { made => !(overlay(s, set, made) is .Gone) },
+        )
+    }
+}
+
+priv fn is_below(file: Source.Place, place: Source.Place, start: str) -> bool { file.source == place.source && file.address == place.address && file.name.starts_with(start) }
+
+/// shortcut: one folder after the other, ask about several at a time when large folders take too long
+priv fn collect(folder: Folder, place: Source.Place, mut files: Map<str, Source.Place>, mut inner: Map<str, Source.Place>) needs { std.sys.Clock, Source } fails { Source.Error } {
+    let entries = whole_listing(folder, place) catch { failure => if failure is .Missing { return } else { fail failure } }
+    for entry in entries {
+        let there = Source.Place { name: "${place.name}/${entry.name}", ..place.clone() }
+        if entry.is_folder {
+            inner.insert(there.name.clone(), there.clone())
+            collect(folder, there, mut files, mut inner)?
+        } else { files.insert(there.name.clone(), there) }
+    }
+}
+
+priv fn remove_all(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, path: str) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+    let op = "remove_tree"
+    let (i, place) = target(folders, log, op, path, .Add)?
+    let folder: view Folder = folders.list[i]
+    if set == 0 { fail refuse(log, op, path, folder.source, .NeedsChanges, std.os.EROFS) }
+    match viewed_or_missing(folders, log, state, set, op, path)? {
+        .None => return,
+        .Some(.Folder(_)) => (),
+        .Some(_) => return remove_path(folders, log, state, set, op, path)?,
+    }
+    let (files, inner) = everything_below(folder, log, state, set, op, path, place)?
+    let nodes: Vec<Node> = []
+    for file in files { nodes.push(gone_node(folders, log, state, set, op, "${folder.path}/${file.name}", i, file)?) }
+    if !nodes.is_empty() { put_names(log, state, op, set, nodes)? }
+    inner.push(place)
+    mark_folders(log, state, op, path, set, inner, false)?
+}
+
+priv fn rename_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, from: str, to: str, i: u64, old: Source.Place, j: u64, new: Source.Place) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let (folder, other): (view Folder, view Folder) = (folders.list[i], folders.list[j])
+    if new.source == old.source && object_path(new).starts_with("${object_path(old)}/") { fail refuse(log, op, from, folder.source, .NotSupported, std.os.EINVAL) }
+    match viewed_or_missing(folders, log, state, set, op, to)? {
+        .None => (),
+        .Some(.Folder(_)) => if !everything_below(other, log, state, set, op, to, new)?.0.is_empty() { fail refuse(log, op, to, other.source, .Exists, std.os.ENOTEMPTY) },
+        .Some(_) => fail refuse(log, op, to, other.source, .Exists, std.os.ENOTDIR),
+    }
+    let (files, inner) = everything_below(folder, log, state, set, op, from, old)?
+    let nodes: Vec<Node> = []
+    for file in files {
+        let there = moved_place(file, old, new)
+        nodes.append_move(moved_nodes(folders, log, state, set, op, "${folder.path}/${file.name}", "${other.path}/${there.name}", i, file, j, there)?)
+    }
+    if !nodes.is_empty() { put_names(log, state, op, set, nodes)? }
+    inner.push(old.clone())
+    mark_folders(log, state, op, to, set, inner.map { made => moved_place(made, old, new) }, true)?
+    mark_folders(log, state, op, from, set, inner, false)?
+}
+
+priv fn moved_place(file: Source.Place, old: Source.Place, new: Source.Place) -> Source.Place {
+    Source.Place { name: "${new.name}${file.name[old.name.len()..]}", ..new.clone() }
+}
+
+priv fn mark_folders(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, set: u64, made: Vec<Source.Place>, is_there: bool) fails { std.sys.IoError } {
+    let is_done = Shared.with_mutex(state) { mut s =>
+        if !is_open(s, set) { return false }
+        s.sets.modify(set) { mut changes =>
+            for place in made {
+                changes.folders.insert(place_key(place), (place.clone(), is_there))
+                if is_there { for above in folders_above(place) { changes.folders.insert(place_key(above), (above.clone(), true)) } }
+            }
+        }
+    }
+    if !is_done { fail set_is_over(log, op, path) }
+}
+
+/// A folder exists only through its files. An empty one is remembered until the program ends, or its set.
+priv fn make_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, fine_if_there: bool) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let (i, name) = match find(folders, path) {
+        .File { folder: i, name } | .Inner { folder: i, name } if !(folders.list[i].writes is .Nothing) => (i, name.clone()),
+        _ => {
+            // Making a folder that is already there changes nothing.
+            if !fine_if_there || !is_folder(folders, log, state, set, op, path)? { fail read_only(folders, log, op, path) }
+            return
+        },
+    }
+    let folder: view Folder = folders.list[i]
+    match viewed_or_missing(folders, log, state, set, op, path)? {
+        .None => (),
+        .Some(.Folder(_)) if fine_if_there => return,
+        .Some(_) => fail refuse(log, op, path, folder.source, .Exists, std.os.EEXIST),
+    }
+    let place = Source.Place { name, ..top_of(folder) }
+    check_name_in_set(folders, log, state, set, op, path, place)?
+    mark_folders(log, state, op, path, set, [place], true)?
+}
+
+/// Without `listing`, the source is not asked: only a folder that the program made or saved to is one.
+priv fn is_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> bool needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let (i, name) = match find(folders, path) {
+        .Root(_) => return true,
+        .File { folder, name } | .Inner { folder, name } => (folder, name.clone()),
+        .Outside => return false,
+    }
+    let folder: view Folder = folders.list[i]
+    if !folder.listing {
+        let place = Source.Place { name, ..top_of(folder) }
+        return Shared.with_mutex(state) { mut s => overlay(s, set, place) is .Folder }
+    }
+    try { stat_path(folders, log, state, set, op, path)?.kind is .Dir } catch {
+        e => if e.kind is .NotFound | .NotDir { false } else { fail e }
+    }
+}

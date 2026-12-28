@@ -1,0 +1,83 @@
+namespace shunt
+
+/// A lock on a whole file, or on the bytes in `range`, from its start up to before its end.
+priv struct Lock {
+    range: Option<(u64, u64)>
+    exclusive: bool
+}
+
+/// Locks work between the parts of one program. In a folder that is only read, nobody has to be kept out.
+priv fn lock_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, how: std.os.FlockMode) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let opened = opened_as(log, state, "lock", fd)?
+    if folders.list[opened.folder].writes is .Nothing { return }
+    if how is .RangeShared { len: 0, .. } | .RangeExclusive { len: 0, .. } | .RangeTestExclusive { len: 0, .. } | .RangeUnlock { len: 0, .. } { fail std.sys.io(.Invalid, opened.path) }
+    let (wanted, waits, only_asks): (Lock, bool, bool) = match how {
+        .Unlock => return unlock(state, fd, .None),
+        .RangeUnlock { start, len } => return unlock(state, fd, .Some((start, end_of(start, len)))),
+        .Shared => (Lock { range: .None, exclusive: false }, true, false),
+        .Exclusive => (Lock { range: .None, exclusive: true }, true, false),
+        .SharedNonBlocking => (Lock { range: .None, exclusive: false }, false, false),
+        .ExclusiveNonBlocking => (Lock { range: .None, exclusive: true }, false, false),
+        .RangeShared { start, len } => (Lock { range: .Some((start, end_of(start, len))), exclusive: false }, false, false),
+        .RangeExclusive { start, len } => (Lock { range: .Some((start, end_of(start, len))), exclusive: true }, false, false),
+        .RangeTestExclusive { start, len } => (Lock { range: .Some((start, end_of(start, len))), exclusive: true }, false, true),
+    }
+    while !take_lock(state, fd, wanted, only_asks) {
+        // Not a failure that a program would ask about.
+        if !waits || std.tasks.scope_cancelled() { fail std.sys.io(.WouldBlock, opened.path) }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+priv fn end_of(start: u64, len: u64) -> u64 { if len > std.u64.MAX - start { std.u64.MAX } else { start + len } }
+
+priv fn take_lock(state: Shared<Mutex<State>>, fd: i32, wanted: Lock, only_asks: bool) -> bool {
+    Shared.with_mutex(state) { mut s =>
+        let .Some(own) = s.files.get_view(fd) else { return true }
+        for other in s.files.keys_view() {
+            if other == fd { continue }
+            let .Some(opened) = s.files.get_view(other) else { continue }
+            if !opened.locks.is_empty() && is_same_file(own, opened) && (opened.locks.any { lock => conflicts(lock, wanted) }) { return false }
+        }
+        if !only_asks {
+            let _ = s.files.modify(fd) { mut file =>
+                file.locks = without(file.locks, wanted.range)
+                file.locks.push(wanted.clone())
+            }
+        }
+        true
+    }
+}
+
+priv fn unlock(state: Shared<Mutex<State>>, fd: i32, range: Option<(u64, u64)>) {
+    Shared.with_mutex(state) { mut s => let _ = s.files.modify(fd) { mut file => file.locks = without(file.locks, range) } }
+}
+
+priv fn is_same_file(a: Opened, b: Opened) -> bool {
+    if a.draft is .Some(_) || b.draft is .Some(_) { a.draft == b.draft } else { a.set == b.set && object_key(a.file) == object_key(b.file) }
+}
+
+/// Locks on whole files and on parts of files do not know about each other, as on Linux.
+priv fn conflicts(a: Lock, b: Lock) -> bool {
+    (a.exclusive || b.exclusive) && match (a.range, b.range) {
+        (.None, .None) => true,
+        (.Some((from, to)), .Some((start, end))) => from < end && start < to,
+        _ => false,
+    }
+}
+
+/// What is left of these locks when a range is let go, or the whole file.
+priv fn without(locks: Vec<Lock>, range: Option<(u64, u64)>) -> Vec<Lock> {
+    let out: Vec<Lock> = []
+    for lock in locks {
+        match (lock.range, range) {
+            (.None, .None) => (),
+            (.Some((from, to)), .Some((start, end))) => {
+                if from < start { out.push(Lock { range: .Some((from, std.num.min(to, start))), exclusive: lock.exclusive }) }
+                if to > end { out.push(Lock { range: .Some((std.num.max(from, end), to)), exclusive: lock.exclusive }) }
+            },
+            _ => out.push(lock.clone()),
+        }
+    }
+    out
+}

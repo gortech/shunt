@@ -1,0 +1,207 @@
+namespace shunt
+
+/// One file on its way to the source.
+priv struct Outgoing {
+    folder: u64
+    path: str
+    file: Source.Place
+    /// Without it, the file is deleted.
+    bytes: Option<Vec<u8>>
+    /// The file whose details go along, unless it is the one that is replaced.
+    like: Option<(Source.Place, Source.Described)> = .None
+    /// What must be there now. Without it, what the program has seen last.
+    was: Option<Seen> = .None
+    /// Files that are about to be deleted, so they do not stand in the way.
+    leaving: Set<str> = Set.new()
+}
+
+priv fn allows(writes: Folder.Level, needed: Folder.Level) -> bool { rank(writes) >= rank(needed) }
+
+priv fn rank(level: Folder.Level) -> u8 {
+    match level { .Nothing => 0, .Add => 1, .Replace => 2, .Delete => 3 }
+}
+
+/// Changes one file at the source, only if it is still what the program has seen. Tasks that change the same
+/// file take turns.
+priv fn send(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move out: Outgoing) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+    let folder: view Folder = folders.list[out.folder]
+    let path = out.path.clone()
+    if !allows(folder.writes, if out.bytes is .None { .Delete } else { .Add }) { fail level_too_low(log, op, path, folder) }
+    let turn = object_key(out.file)
+    take_turn(state, turn)
+    defer end_turn(state, turn)
+    let was: Option<Source.Described> = match out.was ?? basis(folder, log, state, 0, op, path, out.file)? {
+        .There(known) => .Some(known),
+        _ => .None,
+    }
+    let like = match (out.like, was) {
+        (.Some((origin, known)), _) if origin.source == out.file.source => Option<(Source.Place, Source.Described)>.Some((origin.clone(), known.clone())),
+        (_, .Some(known)) if out.bytes is .Some(_) => Option<(Source.Place, Source.Described)>.Some((out.file.clone(), known.clone())),
+        _ => Option<(Source.Place, Source.Described)>.None,
+    }
+    let changes: Vec<Writer.Change> = [Writer.Change { file: out.file.clone(), bytes: std.mem.take(mut out.bytes), was: was.clone(), like }]
+    let now: Option<Source.Described> = .None
+    let is_there = false
+    if was is .Some(known) {
+        if changes[0].bytes is .Some(bytes) {
+            is_there = known.size == bytes.len() && (has_same(folder, out.file, known, bytes) catch { failure => fail not_sent(log, op, path, folder, failure) })
+            if is_there { now = .Some(known.clone()) } else if folder.writes is .Add { fail level_too_low(log, op, path, folder) }
+        }
+        if !is_there && known.version is .None { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
+    } else if changes[0].bytes is .Some(_) {
+        check_name(folder, log, state, op, path, out.file, out.leaving)?
+    } else {
+        fail source_failed(log, op, path, folder, .Missing)
+    }
+    if !is_there { now = transmit(folder, log, op, path, folders.checks_deleting[out.folder], changes)? }
+    after_change(folder, log, state, op, path, changes[0], now)?
+}
+
+priv fn level_too_low(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder) -> std.sys.IoError {
+    refuse(log, op, path, folder.source, .LevelTooLow, std.os.EACCES)
+}
+
+/// The place that a file has at the source may be gone, but "not found" would read as if nothing was wrong
+/// with the change.
+priv fn not_sent(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Source.Error) -> std.sys.IoError {
+    failure_as_told(log, op, path, folder, if failure is .Missing { .Changed } else { failure })
+}
+
+/// Whether the file has these bytes, at this version. It downloads the file only if the service cannot tell.
+priv fn has_same(folder: Folder, file: Source.Place, known: Source.Described, bytes: Vec<u8>) -> bool needs { std.sys.Clock, Source, Writer } fails { Source.Error } {
+    if known.size == 0 { return true }
+    if (ask_again(folder) { => try Writer.same(file, known, bytes) }?) is .Some(answer) { return answer }
+    fetch_checked(folder, file, known, .None, known.size)? == bytes
+}
+
+/// Sends one change and returns what is there now. An answer that gets lost says nothing, so shunt then looks.
+priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, checks_deleting: bool, changes: Vec<Writer.Change>) -> Option<Source.Described> needs { std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+    let change: view Writer.Change = changes[0]
+    let failure = match try (ask_again(folder) { => try send_once(folder, checks_deleting, changes) }) {
+        .Ok(now) => return now,
+        .Err(why) => why,
+    }
+    if !(failure is .Changed | .Missing | .Unreachable(_) | .Busy(_) | .BadReply(_)) { fail not_sent(log, op, path, folder, failure) }
+    let now = there_now(folder, change.file) catch {
+        _ => fail if failure is .Changed | .Missing { not_sent(log, op, path, folder, failure) } else { refuse(log, op, path, folder.source, .MayHaveArrived(failure), std.os.EIO) }
+    }
+    match (now, change.bytes) {
+        (.None, .None) => return .None,
+        (.Some(known), .Some(bytes)) => if known.size == bytes.len() && (try has_same(folder, change.file, known, bytes)) == .Ok(true) { return now },
+        _ => (),
+    }
+    let is_as_before = match (now, change.was) {
+        (.Some(a), .Some(b)) => same_bytes(a, b),
+        (.None, .None) => true,
+        _ => false,
+    }
+    fail not_sent(log, op, path, folder, if is_as_before { failure } else { .Changed })
+}
+
+priv fn send_once(folder: Folder, checks_deleting: bool, changes: Vec<Writer.Change>) -> Option<Source.Described> needs { std.sys.Clock, Source, Writer } fails { Source.Error } {
+    let change: view Writer.Change = changes[0]
+    if change.bytes is .None && !checks_deleting {
+        // Before every try: another program can have saved the file again since the last one.
+        let now = Source.describe(change.file) catch { failure => if counts_as_missing(folder, failure) { return .None } else { fail failure } }
+        if change.was is .Some(known) && !same_bytes(now, known) { fail .Changed }
+    }
+    Writer.change(change.file.source, changes)?[0].clone()
+}
+
+/// A service lets a file and a folder have the same name, but no local folder could hold both.
+priv fn check_name(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, leaving: Set<str>) needs { std.sys.Clock, Source } fails { std.sys.IoError } {
+    if has_files(folder, file, leaving) catch { failure => fail not_sent(log, op, path, folder, failure) } { fail refuse(log, op, path, folder.source, .Exists, std.os.EISDIR) }
+    for place in folders_above(file) {
+        let key = place_key(place)
+        if leaving.contains(key) || (Shared.with_mutex(state) { mut s => s.not_files.contains(key) }) { continue }
+        match try (ask_again(folder) { => try Source.describe(place) }) {
+            .Ok(_) => fail refuse(log, op, path, folder.source, .Exists, std.os.ENOTDIR),
+            .Err(.Missing) | .Err(.Forbidden) => Shared.with_mutex(state) { mut s => let _ = s.not_files.insert(key.clone()) },
+            .Err(failure) => fail not_sent(log, op, path, folder, failure),
+        }
+    }
+}
+
+/// Whether there is anything in this folder that stays. A key that may not list goes without this check.
+priv fn has_files(folder: Folder, place: Source.Place, leaving: Set<str>) -> bool needs { std.sys.Clock, Source } fails { Source.Error } {
+    let enough: Option<u64> = if leaving.is_empty() { .Some(1) } else { .None }
+    let entries = ask_again(folder) { => try Source.list(place, enough) } catch {
+        failure => if failure is .Missing | .Forbidden | .CannotList(_) { return false } else { fail failure }
+    }
+    // A source may answer with nothing when it is only asked whether the folder is there.
+    if leaving.is_empty() { return true }
+    for entry in entries {
+        let there = Source.Place { name: "${place.name}/${entry.name}", ..place.clone() }
+        if if entry.is_folder { has_files(folder, there, leaving)? } else { !leaving.contains(place_key(there)) } { return true }
+    }
+    false
+}
+
+/// Everything that shunt remembers gets in line with a change that has been made.
+priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, change: Writer.Change, now: Option<Source.Described>) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let file: view Source.Place = change.file
+    Shared.with_mutex(state) { mut s =>
+        let event = next_number(mut s)
+        s.sent.insert(place_key(file), event)
+        s.sent.insert(place_key(top_of(folder)), event)
+        for above in folders_above(file) { s.sent.insert(place_key(above), event) }
+        if now is .Some(_) { let _ = s.not_files.remove(place_key(file)) }
+        let _ = s.sets.modify(0) { mut changes =>
+            changes.seen.insert(place_key(file), (event, if now is .Some(known) { .There(known.clone()) } else { .Missing }))
+            // Nobody can ask the source about a folder that is not listed, and some code syncs it after saving.
+            if now is .Some(_) && !folder.listing { for above in folders_above(file) { changes.folders.insert(place_key(above), (above.clone(), true)) } }
+        }
+    }
+    if folder.data is .Newest | .Locked(_) { return }
+    let note = match (now, change.bytes) {
+        (.Some(known), .Some(bytes)) => kept_note(folder, log, state, op, path, file, with_date(folder, file, known), bytes)?,
+        _ => Note.Missing,
+    }
+    change_at(folder, log, state, op, path, file, .Set(note))?
+    if folder.listing { change_listings(folder, log, state, op, path, file, now is .Some(_))? }
+}
+
+/// Some services do not say when they saved the file.
+priv fn with_date(folder: Folder, file: Source.Place, known: Source.Described) -> Source.Described needs { std.sys.Clock, Source } {
+    if known.modified is .None && (try there_now(folder, file)) is .Ok(.Some(now)) && same_bytes(now, known) { now.clone() } else { known.clone() }
+}
+
+/// Keeps the bytes that were sent, as if they had been read.
+priv fn kept_note(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, known: Source.Described, bytes: Vec<u8>) -> Note needs { std.sys.Fs } fails { std.sys.IoError } {
+    if folder.fetch is .Pieces { return unhashed(known) }
+    let opened = Opened { folder: 0, path: path.clone(), file: file.clone(), known: known.clone(), key: "" }
+    fix_bytes(mut opened, sha256_of(bytes))
+    if known.size > 0 { keep(state, keep_dir(folder, opened), .Whole, piece_entry(opened, piece_size(.Whole, known), 0), bytes.clone()) catch { e => fail keep_failed(log, op, path, folder, e.kind) } }
+    .File { known: known.clone(), sha256: opened.sha256.clone() }
+}
+
+/// Puts a file into the remembered listings above it, or takes it out, with every folder that is empty then.
+priv fn change_listings(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, is_there: bool) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let place = file.clone()
+    let is_folder = false
+    while !place.name.is_empty() {
+        let entry = Source.Entry { name: leaf(place), is_folder }
+        place = above(place)
+        is_folder = true
+        change_at(folder, log, state, op, path, inside(place), if is_there { .Has(entry) } else { .Lacks(entry.name) })?
+        if place.name.is_empty() { return }
+        if is_there {
+            change_at(folder, log, state, op, path, place, .DropIfContradicted { is_inside: false, is_folder: true })?
+            continue
+        }
+        let is_empty = match note_of(folder, log, state, op, path, inside(place))? {
+            .Some(.Listing(entries)) => entries.is_empty(),
+            _ => (try (ask_again(folder) { => try Source.list(place, .Some(1)) })) is .Err(.Missing),
+        }
+        if !is_empty { return }
+        change_at(folder, log, state, op, path, inside(place), .Drop)?
+        change_at(folder, log, state, op, path, place, .Set(.Missing))?
+    }
+}
+
+/// Only one task at a time does something with this name. The others look again after a moment.
+priv fn take_turn(state: Shared<Mutex<State>>, name: str) needs { std.sys.Clock } {
+    while !(Shared.with_mutex(state) { mut s => s.turns.insert(name.clone()) }) { std.sys.Clock.sleep(std.time.millis(1)) }
+}
+
+priv fn end_turn(state: Shared<Mutex<State>>, name: str) { Shared.with_mutex(state) { mut s => let _ = s.turns.remove(name) } }

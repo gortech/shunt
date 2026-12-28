@@ -1,0 +1,298 @@
+namespace shunt
+
+priv fn open_to(writes: Folder.Level) -> Folder { Folder { writes, ..data() } }
+
+priv fn serving_all(files: Vec<(str, str)>) -> Shared<Mutex<Server>> {
+    let server = Server {}
+    for (name, text) in files { server.files.insert(name.clone(), std.bytes.of_str(text)) }
+    Shared.new_mutex<Server>(server)
+}
+
+priv fn at_source(server: Shared<Mutex<Server>>, name: str) -> Option<str> {
+    Shared.with_mutex(server) { mut s => s.files.lookup(name).map { move bytes => std.text.from_utf8_lossy(bytes) } }
+}
+
+/// Another program changes a file, or deletes it.
+priv fn elsewhere(server: Shared<Mutex<Server>>, name: str, text: Option<str>) {
+    Shared.with_mutex(server) { mut s => set_file(mut s, name, if text is .Some(now) { .Some(std.bytes.of_str(now)) } else { .None }) }
+}
+
+priv fn writing(server: Shared<Mutex<Server>>, change: (mut Writing) -> ()) { Shared.with_mutex(server) { mut s => change(mut s.writer) } }
+
+priv fn done(server: Shared<Mutex<Server>>) -> Vec<str> { Shared.with_mutex(server) { mut s => s.writer.done.clone() } }
+
+priv fn why_not(path: str) -> Option<Cause.Why> needs { Control } { Control.why(path).map { move cause => cause.why } }
+
+test "a saved file is at the source, and everything that is asked later agrees" {
+    for how in [Folder.Data.Newest, .Kept, .Recording("/lock")] {
+        for keep in [Folder.Keep.Memory, .Folder("/kept")] {
+            let server = serving_all([("a/old", "old"), ("b", "b")])
+            defer Shared.release_mutex<Server>(move server)
+            let folder = Folder { data: how.clone(), keep: keep.clone(), listing: true, ..open_to(.Delete) }
+            provide { std.sys.MemFs } {
+                provide { Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                    assert names_in("/data")? == "a/ b"
+                    assert std.sys.Fs.read_text("/data/a/old")? == "old"
+                    assert !std.sys.Fs.exists("/data/new/deep/f")?
+                    std.sys.write_text("/data/new/deep/f", "1")?
+                    std.sys.write_text("/data/a/old", "newer")?
+                    std.sys.Fs.remove("/data/b")?
+                    assert done(server) == ["put new/deep/f", "put a/old", "delete b"]
+                    assert std.sys.Fs.read_text("/data/new/deep/f")? == "1"
+                    assert std.sys.Fs.read_text("/data/a/old")? == "newer"
+                    assert std.sys.Fs.stat("/data/a/old")?.len == 5
+                    assert !std.sys.Fs.exists("/data/b")?
+                    assert names_in("/data")? == "a/ new/"
+                    assert names_in("/data/new")? == "deep/"
+                    std.sys.Fs.remove("/data/new/deep/f")?
+                    assert names_in("/data")? == "a/"
+                    assert kind_of(try std.sys.Fs.list("/data/new")) is .Some(.NotFound)
+                }
+                provide { Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                    assert std.sys.Fs.read_text("/data/a/old")? == "newer"
+                    assert names_in("/data")? == "a/"
+                }
+            }
+        }
+    }
+}
+
+test "a locked run reads what a recording has saved" {
+    let server = serving_all([("a", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs } {
+        provide { Folders([Folder { data: .Recording("/lock"), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } { std.sys.write_text("/data/a", "new")? }
+        provide { Folders([Folder { data: .Locked("/lock"), ..data() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } { assert std.sys.Fs.read_text("/data/a")? == "new" }
+    }
+}
+
+test "somebody else's change is only replaced when the program saw nothing before" {
+    for look in ["read", "stat", "list", "fetch, after a read", "nothing"] {
+        let server = serving_all([("other", "x")])
+        defer Shared.release_mutex<Server>(move server)
+        if look != "list" { elsewhere(server, "f", .Some("first")) }
+        provide { std.sys.MemFs, std.tasks.PoolTasks, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            if look.contains("read") { assert std.sys.Fs.read_text("/data/f")? == "first" }
+            if look == "stat" { let _ = std.sys.Fs.stat("/data/f")? }
+            if look == "list" { let _ = std.sys.Fs.list("/data")? }
+            elsewhere(server, "f", .Some("theirs"))
+            if look.contains("fetch") { assert fetch_all(["/data/f"]).is_empty() }
+            let saved = kind_of(try std.sys.write_text("/data/f", "mine"))
+            if look == "nothing" {
+                assert saved is .None && at_source(server, "f") == .Some("mine")
+            } else {
+                assert saved is .Some(.Other { .. }) && at_source(server, "f") == .Some("theirs")
+                assert why_not("/data/f") == .Some(.Source(.Changed))
+                assert kind_of(try std.sys.Fs.remove("/data/f")) is .Some(_) && at_source(server, "f") == .Some("theirs")
+            }
+        }
+    }
+}
+
+test "a lost answer is no failure when the file has arrived" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => w.lost = 1 }
+        std.sys.write_text("/data/f", "new")?
+        writing(server) { mut w => w.lost = 1 }
+        std.sys.write_text("/data/g", "new")?
+        writing(server) { mut w => w.refused = 2 }
+        std.sys.write_text("/data/f", "newer")?
+        writing(server) { mut w => w.lost = 1 }
+        std.sys.Fs.remove("/data/f")?
+        assert at_source(server, "f") is .None && at_source(server, "g") == .Some("new")
+        assert done(server) == ["put f", "put g", "put f", "delete f"]
+    }
+}
+
+test "after a lost answer, another program's file is not taken for one's own" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
+        assert kind_of(try std.sys.write_text("/data/f", "new")) is .Some(.Other { .. })
+        assert why_not("/data/f") == .Some(.Source(.Unreachable("gone")))
+        elsewhere(server, "f", .Some("her"))
+        assert kind_of(try std.sys.write_text("/data/f", "new")) is .Some(.Other { .. })
+        assert why_not("/data/f") == .Some(.Source(.Changed))
+    }
+}
+
+test "without any answer, the program learns that nobody knows" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let _ = std.sys.Fs.stat("/data/f")?
+        break_with(server, .Some(.Unreachable("no route")))
+        writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
+        assert kind_of(try std.sys.write_text("/data/f", "new")) is .Some(.Other { .. })
+        assert why_not("/data/f") == .Some(.MayHaveArrived(.Unreachable("gone")))
+    }
+}
+
+test "the same content is not sent again, at any level" {
+    for writes in [Folder.Level.Add, .Replace] {
+        for compares in [true, false] {
+            let server = serving_all([("f", "same")])
+            defer Shared.release_mutex<Server>(move server)
+            writing(server) { mut w => w.compares = compares }
+            provide { std.sys.MemFs, Folders([open_to(writes)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                std.sys.write_text("/data/f", "same")?
+                assert done(server).is_empty()
+                assert fetches(server).len() == (if compares { 0 } else { 1 })
+                let _ = try std.sys.write_text("/data/f", "longer")
+                assert fetches(server).len() == (if compares { 0 } else { 1 })
+            }
+        }
+    }
+}
+
+test "each level allows what it says" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    for writes in [Folder.Level.Add, .Replace, .Delete] {
+        elsewhere(server, "f", .Some("old"))
+        elsewhere(server, "new", .None)
+        provide { std.sys.MemFs, Folders([open_to(writes)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            std.sys.write_text("/data/new", "1")?
+            let replaced = kind_of(try std.sys.write_text("/data/f", "other"))
+            if writes is .Add {
+                assert replaced is .Some(.Denied) && at_source(server, "f") == .Some("old")
+                assert why_not("/data/f") == .Some(.LevelTooLow)
+            } else { assert replaced is .None }
+            for gone in [kind_of(try std.sys.Fs.remove("/data/f")), kind_of(try std.sys.Fs.rename("/data/new", "/data/moved"))] {
+                if writes is .Delete { assert gone is .None } else { assert gone is .Some(.Denied) }
+            }
+            assert (at_source(server, "f") is .None) == (writes is .Delete)
+            assert (at_source(server, "moved") is .Some(_)) == (writes is .Delete)
+        }
+    }
+}
+
+test "a file cannot take the name of a folder, or lie in a file" {
+    let server = serving_all([("dir/x", "1"), ("f", "2")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([open_to(.Add)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        assert kind_of(try std.sys.write_text("/data/dir", "1")) is .Some(.IsDir)
+        assert kind_of(try std.sys.write_text("/data/f/x", "1")) is .Some(.NotDir)
+        assert done(server).is_empty()
+        for (name, failure) in [("one", Source.Error.Forbidden), ("two", .CannotList("no"))] {
+            Shared.with_mutex(server) { mut s => s.closed.insert(name.clone(), failure.clone()) }
+            std.sys.write_text("/data/$name", "1")?
+        }
+    }
+}
+
+test "without a check by the service, shunt compares before every try to delete" {
+    let server = serving_all([("f", "old"), ("g", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    checking(server, .Ok(Writer.Checks { replacing: true, deleting: false }))
+    provide { std.sys.MemFs, Folders([Folder { strict: false, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let _ = std.sys.Fs.stat("/data/f")?
+        elsewhere(server, "f", .Some("theirs"))
+        assert kind_of(try std.sys.Fs.remove("/data/f")) is .Some(.Other { .. })
+        assert at_source(server, "f") == .Some("theirs")
+        std.sys.Fs.remove("/data/g")?
+        assert at_source(server, "g") is .None
+    }
+}
+
+test "a file without a version cannot be replaced or deleted" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    Shared.with_mutex(server) { mut s => s.version = "" }
+    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        for failed in [kind_of(try std.sys.write_text("/data/f", "new")), kind_of(try std.sys.Fs.remove("/data/f"))] {
+            assert failed is .Some(.Other { .. })
+            assert why_not("/data/f") == .Some(.NoVersion)
+        }
+    }
+}
+
+test "tasks that save one file take turns, and nobody fails" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Live, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+        let _ = std.sys.Fs.stat("/data/f")?
+        let failed = std.tasks.for_n_bounded(20, 20) { i => (try std.sys.write_text("/data/f", "text $i")).is_err() }
+        assert !failed.contains(true)
+        assert std.sys.Fs.read_text("/data/f")?.starts_with("text ")
+        assert done(server).len() == 20
+    }
+}
+
+/// Another task of the program saves `dir/new` after the source has answered, and before the answer arrives.
+priv layer Source.Late(folders: CheckedFolders, state: Shared<Mutex<State>>, waiting: Shared<Mutex<bool>>): Source needs { std.sys.Clock, std.sys.Fs, Source, Writer } {
+    fn describe(file: Source.Place) -> Source.Described fails { Source.Error } {
+        let known = try Source.describe(file)
+        save_first(folders, state, waiting)?
+        known?
+    }
+    fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } {
+        let entries = Source.list(folder, enough)?
+        save_first(folders, state, waiting)?
+        entries
+    }
+    ..
+}
+
+priv fn save_first(folders: CheckedFolders, state: Shared<Mutex<State>>, waiting: Shared<Mutex<bool>>) needs { std.sys.Clock, std.sys.Fs, Source, Writer } fails { Source.Error } {
+    if !(Shared.with_mutex(waiting) { mut w => std.mem.replace(mut w, false) }) { return }
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    write_path(folders, log, state, 0, "write", "/data/dir/new", bytes("newest"), .None) catch { _ => fail .BadReply("the other task failed") }
+}
+
+test "an answer that was on its way during a save is not remembered" {
+    for how in [Folder.Data.Kept, .Recording("/lock")] {
+        for question in ["list the folder", "list the one above", "refresh the folder", "refresh the file", "look"] {
+            let server = serving_all([("dir/old", "1"), ("dir/new", "2")])
+            defer Shared.release_mutex<Server>(move server)
+            if question != "refresh the file" && question != "look" { elsewhere(server, "dir/new", .None) }
+            let log = new_log()
+            defer Shared.release_mutex<Log>(move log)
+            let state = new_state()
+            defer Shared.release_mutex<State>(move state)
+            let waiting = Shared.new_mutex<bool>(false)
+            defer Shared.release_mutex<bool>(move waiting)
+            let folders = checked_folders([Folder { data: how.clone(), listing: true, ..open_to(.Delete) }])?
+            provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
+                if question.starts_with("refresh") {
+                    let _ = list_path(folders, log, state, 0, "list", "/data/dir")?
+                    if question.contains("file") { let _ = stat_path(folders, log, state, 0, "stat", "/data/dir/new")? }
+                }
+                Shared.with_mutex(waiting) { mut w => w = true }
+                provide { Source.Late(folders, state, waiting) } {
+                    match question {
+                        "list the folder" => { let _ = list_path(folders, log, state, 0, "list", "/data/dir")? },
+                        "list the one above" => { let _ = list_path(folders, log, state, 0, "list", "/data")? },
+                        "refresh the folder" => refresh_name(folders, log, state, "refresh", "/data/dir")?,
+                        // It fails, because the version that it was told about is gone.
+                        "refresh the file" => { let _ = try refresh_name(folders, log, state, "refresh", "/data/dir/new") },
+                        _ => { let _ = try stat_path(folders, log, state, 0, "stat", "/data/dir/new") },
+                    }
+                }
+                let names = list_path(folders, log, state, 0, "list", "/data/dir")?.map { entry => entry.name.clone() }
+                assert names == ["new", "old"]
+                assert read_file(folders, log, state, 0, "read", "/data/dir/new")? == bytes("newest")
+                // The next save relies on the last one, and not on the older answer.
+                write_path(folders, log, state, 0, "write", "/data/dir/new", bytes("last"), .None)?
+            }
+        }
+    }
+}
+
+test "a deletion that was lost on its way back does not delete another program's new file" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    checking(server, .Ok(Writer.Checks { replacing: true, deleting: false }))
+    provide { std.sys.MemFs, Folders([Folder { strict: false, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w =>
+            w.lost = 1
+            w.then = .Some(("f", .Some("theirs")))
+        }
+        let _ = try std.sys.Fs.remove("/data/f")
+        assert at_source(server, "f") == .Some("theirs")
+    }
+}

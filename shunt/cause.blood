@@ -6,14 +6,30 @@ pub enum Cause.Why {
     /// The path is outside every listed folder, or is not valid text.
     NotListed
     ReadOnly
+    /// The folder's `writes` does not allow this.
+    LevelTooLow
+    /// Only finished files can be sent at once. Use a set of changes for this: see [[start]].
+    NeedsChanges
+    /// There already is a file or folder with this name.
+    Exists
+    /// The set of changes was published or discarded, or belongs to another [[Remote]].
+    SetIsOver
+    /// A changed file was still open for writing, so nothing of the set was sent.
+    StillOpen
+    /// It was not sent, for this reason, which is about other files of the set.
+    Held(str)
+    /// The connection ended, and nobody knows whether the change has arrived.
+    MayHaveArrived(Source.Error)
+    /// The file is there under its new name, but the old one could not be deleted.
+    BothNames(Source.Error)
     /// Remote folders cannot do this. Listing needs `listing: true`.
     NotSupported
     /// The descriptor is not a file that is open here.
     NotOpen
     /// The source gives no version for this file. Reading in pieces needs one, and so does fetching
-    /// the newest file ahead of opening it.
+    /// the newest file ahead of opening it, and replacing or deleting it.
     NoVersion
-    /// The local folder that keeps the files failed.
+    /// The local folder that keeps files or unsent changes failed.
     Keep(str)
     /// The file is not in the lockfile, or only its size is and the whole file was asked for.
     NotLocked

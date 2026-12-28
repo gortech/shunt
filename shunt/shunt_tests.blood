@@ -453,7 +453,7 @@ test "two open files without versions never share bytes" {
 priv layer Source.Overtaken(state: Shared<Mutex<State>>, fd: i32): Source needs { Source } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
     fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        assert move_position(state, fd, 2) == 2
+        assert move_position(state, fd, 2, 100) == 2
         fail .Refused("gone")
     }
     ..
@@ -468,7 +468,7 @@ test "a failed read does not give another thread's bytes again" {
     defer Shared.release_mutex<State>(move state)
     let folders = checked_folders([in_pieces()])?
     provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
-        let fd = open_file(folders, log, state, "open", "/data/f", .Read)?
+        let fd = open_file(folders, log, state, 0, "open", "/data/f", .Read)?
         let into = std.bytes.Bytes.new()
         provide { Source.Overtaken(state, fd) } {
             assert kind_of(try read_next(folders, log, state, "read_some", fd, 2, mut into)) is .Some(_)

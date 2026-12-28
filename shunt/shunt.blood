@@ -1,13 +1,14 @@
 namespace shunt
 
-/// Serves the files of the installed [[Folders]] as a read-only file service, from the installed
-/// [[Source]]s. Every other path is refused, the local disk included. A file error cannot carry the
+/// Serves the files of the installed [[Folders]] as a file service, from the installed [[Source]]s. Every
+/// other path is refused, the local disk included. In a folder with `writes`, a finished file is sent at
+/// once, and everything else needs a set of changes: see [[start]]. A file error cannot carry the
 /// reason, so ask [[Control]] for it. Installing it fails when a folder has an option that its source
 /// cannot fulfil, or when a source does not say what it can do.
 ///
 /// Every operation is written out. Forwarding the rest with `..` would send any operation that
 /// is forgotten here, or added to Blood later, to the real disk.
-pub layer Remote: std.sys.Fs, Control needs { std.sys.Fs, std.sys.Clock, FolderList, Source, Writer } fails { Folder.Error } {
+pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Clock, FolderList, Source, Writer } fails { Folder.Error } {
     let folders: CheckedFolders = usable_folders()?
     let log: Shared<Mutex<Log>> = new_log()
     let state: Shared<Mutex<State>> = new_state()
@@ -20,14 +21,38 @@ pub layer Remote: std.sys.Fs, Control needs { std.sys.Fs, std.sys.Clock, FolderL
     fn last_causes(most: u64) -> Vec<Cause> { last_in(log, most) }
     fn abilities(path: str) -> Abilities fails { Folder.Error } { abilities_at(folders, path)? }
 
-    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { read_file(folders, log, state, "read", path)? }
-    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, "read_into", path, mut into)? }
-    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } { std.text.from_utf8(read_file(folders, log, state, "read_text", path)?)? }
-    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, "read_into_os", text(log, "read_into_os", path)?, mut into)? }
-    fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } { std.ReadMap.from_bytes(std.bytes.Bytes.from_vec(read_file(folders, log, state, "mmap_ro_os", text(log, "mmap_ro_os", path)?)?)) }
+    fn start_set() -> u64 { start_in(state, 0) }
+    fn start_inside(set: u64) -> u64 { start_in(state, set) }
+    fn discard_set(set: u64) { forget_set(state, set) }
+    fn close_set(set: u64) -> Departures { close_changes(log, state, set) }
+    fn send_change(change: Departure) -> Option<Cause> { send_departure(folders, log, state, change) }
+    fn hold(change: Departure, why: str) -> Cause { cause_of(log, change.path, change.file.source, .Held(why.clone())) }
+    fn end_changes(all: Departures) { end_departures(state, all.list) }
 
-    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw(open_file(folders, log, state, "open", path, how)?) }
-    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw(open_file(folders, log, state, "open_mode_os", text(log, "open_mode_os", path)?, how)?) }
+    fn read_in(set: u64, op: str, path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, set, op, path, mut into)? }
+    fn open_in(set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 fails { std.sys.IoError } { open_file(folders, log, state, set, op, path, how)? }
+    fn stat_in(set: u64, op: str, path: str) -> std.sys.Stat fails { std.sys.IoError } { stat_path(folders, log, state, set, op, path)? }
+    fn exists_in(set: u64, op: str, path: str) -> bool fails { std.sys.IoError } { path_exists(folders, log, state, set, op, path)? }
+    fn list_in(set: u64, op: str, dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { list_path(folders, log, state, set, op, dir)? }
+    fn sync_dir_in(set: u64, dir: str) fails { std.sys.IoError } { sync_folder(folders, log, state, set, dir)? }
+    fn make_dir_in(set: u64, op: str, path: str, fine_if_there: bool) fails { std.sys.IoError } { make_folder(folders, log, state, set, op, path, fine_if_there)? }
+    fn write_in(set: u64, op: str, path: str, bytes: Vec<u8>) fails { std.sys.IoError } { write_path(folders, log, state, set, op, path, bytes.clone(), .None)? }
+    fn copy_in(set: u64, from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } { copy_path(folders, log, state, set, from, to, opts)? }
+    fn rename_in(set: u64, op: str, from: str, to: str) fails { std.sys.IoError } { rename_path(folders, log, state, set, op, from, to)? }
+    fn remove_in(set: u64, op: str, path: str) fails { std.sys.IoError } { remove_path(folders, log, state, set, op, path)? }
+    fn remove_tree_in(set: u64, path: str) fails { std.sys.IoError } { remove_all(folders, log, state, set, path)? }
+    fn date_in(set: u64, op: str, path: str, date: std.sys.FileTime) fails { std.sys.IoError } { set_date(folders, log, state, set, op, path, date)? }
+    fn text_of(op: str, path: std.path.OsPath) -> str fails { std.sys.IoError } { text(log, op, path)? }
+    fn is_changed_in(set: u64, path: str) -> bool { is_changed_name(folders, state, set, path) }
+
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { read_file(folders, log, state, 0, "read", path)? }
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, 0, "read_into", path, mut into)? }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } { std.text.from_utf8(read_file(folders, log, state, 0, "read_text", path)?)? }
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, 0, "read_into_os", text(log, "read_into_os", path)?, mut into)? }
+    fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } { std.ReadMap.from_bytes(std.bytes.Bytes.from_vec(read_file(folders, log, state, 0, "mmap_ro_os", text(log, "mmap_ro_os", path)?)?)) }
+
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw(open_file(folders, log, state, 0, "open", path, how)?) }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw(open_file(folders, log, state, 0, "open_mode_os", text(log, "open_mode_os", path)?, how)?) }
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } { close_file(log, state, std.os.into_raw(move fd))? }
     fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { read_fd(folders, log, state, "read_at", raw(fd), at, len, mut into)? }
     fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { read_next(folders, log, state, "read_some", raw(fd), std.sys.READ_SPARE, mut into)? }
@@ -35,51 +60,53 @@ pub layer Remote: std.sys.Fs, Control needs { std.sys.Fs, std.sys.Clock, FolderL
     fn mmap_ro_fd(fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } { std.ReadMap.from_bytes(std.bytes.Bytes.from_vec(read_opened(folders, log, state, "mmap_ro_fd", raw(fd))?)) }
     fn mmap_shm_ro_fd(fd: std.os.Fd) -> std.SharedReadMap fails { std.sys.IoError } { std.SharedReadMap.from_bytes(std.bytes.Bytes.from_vec(read_opened(folders, log, state, "mmap_shm_ro_fd", raw(fd))?)) }
     fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
-        let opened = opened_as(log, state, "stat_fd", raw(fd))?
-        stat_of(opened.file, opened.known)
+        stat_opened(log, state, raw(fd))?
     }
-    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { opened_as(log, state, "size", raw(fd))?.known.size }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { size_of(log, state, "size", raw(fd))? }
 
-    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { stat_path(folders, log, state, "stat", path)? }
-    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { stat_path(folders, log, state, "stat_os", text(log, "stat_os", path)?)? }
-    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { stat_path(folders, log, state, "stat_follow_os", text(log, "stat_follow_os", path)?)? }
-    fn exists(path: str) -> bool fails { std.sys.IoError } { path_exists(folders, log, state, "exists", path)? }
-    fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } { path_exists(folders, log, state, "exists_os", text(log, "exists_os", path)?)? }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { stat_path(folders, log, state, 0, "stat", path)? }
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { stat_path(folders, log, state, 0, "stat_os", text(log, "stat_os", path)?)? }
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { stat_path(folders, log, state, 0, "stat_follow_os", text(log, "stat_follow_os", path)?)? }
+    fn exists(path: str) -> bool fails { std.sys.IoError } { path_exists(folders, log, state, 0, "exists", path)? }
+    fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } { path_exists(folders, log, state, 0, "exists_os", text(log, "exists_os", path)?)? }
     fn resolve(path: str) -> str fails { std.sys.IoError } { resolve_path(folders, log, path)? }
-    fn read_link(path: str) -> str fails { std.sys.IoError } { not_a_link(folders, log, state, path)? }
+    fn read_link(path: str) -> str fails { std.sys.IoError } { not_a_link(folders, log, state, 0, path)? }
 
-    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { list_folder(folders, log, state, "list", dir)? }
-    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } { std.os.DirListing { entries: list_folder(folders, log, state, "list_lossless", dir)?, invalid: [] } }
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { list_path(folders, log, state, 0, "list", dir)? }
+    fn list_lossless(dir: str) -> std.os.DirListing fails { std.sys.IoError } { std.os.DirListing { entries: list_path(folders, log, state, 0, "list_lossless", dir)?, invalid: [] } }
 
-    // Nothing can write, so there is nobody to lock out and nothing to flush.
-    fn lock(fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } { let _ = opened_as(log, state, "lock", raw(fd))? }
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } { lock_file(folders, log, state, raw(fd), how)? }
+    // A file is safe when it was sent, not before.
     fn sync(fd: std.os.Fd, _how: std.os.SyncMode) fails { std.sys.IoError } { let _ = opened_as(log, state, "sync", raw(fd))? }
-    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { sync_folder(folders, log, state, text(log, "sync_dir_os", dir)?)? }
-    fn make_dir_all(path: str) fails { std.sys.IoError } { make_folder(folders, log, state, path)? }
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { sync_folder(folders, log, state, 0, text(log, "sync_dir_os", dir)?)? }
+    fn make_dir_all(path: str) fails { std.sys.IoError } { make_folder(folders, log, state, 0, "make_dir_all", path, true)? }
     fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeFileFd> { .None }
     fn allow_native_child_mutations(_dir: std.os.Fd) -> bool { false }
-    fn temp_seed(_leaf: str) -> (i32, u64) { (0, 0) }
+    fn temp_seed(_leaf: str) -> (i32, u64) { (0, Shared.with_mutex(state) { mut s => next_number(mut s) }) }
 
-    fn write_all(fd: std.os.Fd, _bytes: [u8]) fails { std.sys.IoError } { fail read_only_fd(log, state, "write_all", raw(fd), std.os.EBADF) }
-    fn write_at(fd: std.os.Fd, _at: u64, _bytes: [u8]) -> u64 fails { std.sys.IoError } { fail read_only_fd(log, state, "write_at", raw(fd), std.os.EBADF) }
-    fn truncate(fd: std.os.Fd, _len: u64) fails { std.sys.IoError } { fail read_only_fd(log, state, "truncate", raw(fd), std.os.EINVAL) }
-    fn set_times_fd(fd: std.os.Fd, _atime: std.sys.FileTime, _mtime: std.sys.FileTime) fails { std.sys.IoError } { fail read_only_fd(log, state, "set_times_fd", raw(fd), std.os.EROFS) }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { write_next(log, state, raw(fd), bytes)? }
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { write_fd(log, state, raw(fd), at, bytes)? }
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } { cut_fd(log, state, raw(fd), len)? }
+    fn set_times_fd(fd: std.os.Fd, _atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } { set_date_fd(log, state, raw(fd), mtime)? }
 
-    fn write(path: str, _bytes: Vec<u8>) fails { std.sys.IoError } { fail read_only(folders, log, "write", path) }
-    fn write_os(path: std.path.OsPath, _bytes: Vec<u8>) fails { std.sys.IoError } { fail read_only(folders, log, "write_os", text(log, "write_os", path)?) }
-    fn remove(path: str) fails { std.sys.IoError } { fail read_only(folders, log, "remove", path) }
-    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } { fail read_only(folders, log, "remove_os", text(log, "remove_os", path)?) }
-    fn remove_tree(path: str) fails { std.sys.IoError } { fail read_only(folders, log, "remove_tree", path) }
-    fn create_dir_mode(path: str, _mode: u32) fails { std.sys.IoError } { fail read_only(folders, log, "create_dir_mode", path) }
-    fn create_dir_mode_os(path: std.path.OsPath, _mode: u32) fails { std.sys.IoError } { fail read_only(folders, log, "create_dir_mode_os", text(log, "create_dir_mode_os", path)?) }
-    fn set_times(path: str, _atime: std.sys.FileTime, _mtime: std.sys.FileTime) fails { std.sys.IoError } { fail read_only(folders, log, "set_times", path) }
-    fn set_times_nofollow(path: str, _atime: std.sys.FileTime, _mtime: std.sys.FileTime) fails { std.sys.IoError } { fail read_only(folders, log, "set_times_nofollow", path) }
-    fn symlink(_target: str, link: str) fails { std.sys.IoError } { fail read_only(folders, log, "symlink", link) }
-    fn rename(from: str, to: str) fails { std.sys.IoError } { fail read_only_pair(folders, log, "rename", from, to) }
-    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { fail read_only_pair(folders, log, "rename_os", text(log, "rename_os", from)?, text(log, "rename_os", to)?) }
-    fn exchange(from: str, to: str) fails { std.sys.IoError } { fail read_only_pair(folders, log, "exchange", from, to) }
-    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { fail read_only_pair(folders, log, "link_os", text(log, "link_os", from)?, text(log, "link_os", to)?) }
-    fn copy_file_with(from: str, to: str, _opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } { fail read_only_pair(folders, log, "copy_file_with", from, to) }
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } { write_path(folders, log, state, 0, "write", path, bytes.clone(), .None)? }
+    fn write_os(path: std.path.OsPath, bytes: Vec<u8>) fails { std.sys.IoError } { write_path(folders, log, state, 0, "write_os", text(log, "write_os", path)?, bytes.clone(), .None)? }
+    fn remove(path: str) fails { std.sys.IoError } { remove_path(folders, log, state, 0, "remove", path)? }
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } { remove_path(folders, log, state, 0, "remove_os", text(log, "remove_os", path)?)? }
+    fn remove_tree(path: str) fails { std.sys.IoError } { remove_all(folders, log, state, 0, path)? }
+    fn create_dir_mode(path: str, _mode: u32) fails { std.sys.IoError } { make_folder(folders, log, state, 0, "create_dir_mode", path, false)? }
+    fn create_dir_mode_os(path: std.path.OsPath, _mode: u32) fails { std.sys.IoError } { make_folder(folders, log, state, 0, "create_dir_mode_os", text(log, "create_dir_mode_os", path)?, false)? }
+    fn set_times(path: str, _atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } { set_date(folders, log, state, 0, "set_times", path, mtime)? }
+    fn set_times_nofollow(path: str, _atime: std.sys.FileTime, mtime: std.sys.FileTime) fails { std.sys.IoError } { set_date(folders, log, state, 0, "set_times_nofollow", path, mtime)? }
+    fn symlink(_target: str, link: str) fails { std.sys.IoError } { fail impossible(folders, log, "symlink", link) }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { rename_path(folders, log, state, 0, "rename", from, to)? }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { rename_path(folders, log, state, 0, "rename_os", text(log, "rename_os", from)?, text(log, "rename_os", to)?)? }
+    fn exchange(from: str, to: str) fails { std.sys.IoError } { fail impossible(folders, log, "exchange", if find(folders, from) is .Outside { from } else { to }) }
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        let (old, new) = (text(log, "link_os", from)?, text(log, "link_os", to)?)
+        fail impossible(folders, log, "link_os", if find(folders, old) is .Outside { old } else { new })
+    }
+    fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } { copy_path(folders, log, state, 0, from, to, opts)? }
 }
 
 priv fn text(log: Shared<Mutex<Log>>, op: str, path: std.path.OsPath) -> str fails { std.sys.IoError } {
@@ -142,29 +169,46 @@ priv fn record_seen(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex
     if folder.data is .Recording(_) { note_down(folder, log, state, op, path, found.file, unhashed(found.known))? }
 }
 
-priv fn read_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let into = std.bytes.Bytes.new()
-    read_file_into(folders, log, state, op, path, mut into)?
+    read_file_into(folders, log, state, set, op, path, mut into)?
     std.bytes.Bytes.into_vec(move into)
 }
 
-priv fn read_file_into(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, mut into: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    let .File(found) = look(folders, log, state, op, path)? else { fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR) }
+priv fn read_file_into(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, mut into: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    match view(folders, log, state, set, op, path)? {
+        .File(found) => read_found(folders, log, state, op, path, move found, mut into)?,
+        .Draft(id) => { let _ = read_draft(log, state, op, path, id, 0, std.u64.MAX, mut into)? },
+        .Folder(_) => fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR),
+    }
+}
+
+priv fn read_found(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, move found: Found, mut into: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let opened = begin(folders, log, state, op, path, move found)?
     defer finish(state, opened)
     let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, 0, mut into)?
 }
 
-priv fn open_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    if find(folders, path) is .File { .. } && !(how is .Read | .ReadNonBlock | .ReadNonBlockNoFollow) { fail read_only(folders, log, op, path) }
-    let .File(found) = look(folders, log, state, op, path)? else { fail unsupported(folders, log, op, path) }
+priv fn open_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let access = access_of(how)
+    if (access.writes || access.creates) && find(folders, path) is .File { .. } { return open_draft(folders, log, state, set, op, path, access)? }
+    let found = match view(folders, log, state, set, op, path)? {
+        .File(found) => found,
+        .Draft(id) => {
+            let (i, file) = place_of(folders, path)
+            return register(state, Opened { folder: i, path: path.clone(), file, known: Source.Described { size: 0, version: .None }, key: "", set, draft: .Some(id) })
+        },
+        .Folder(_) => fail unsupported(folders, log, op, path),
+    }
     let opened = begin(folders, log, state, op, path, move found)?
     if folders.list[opened.folder].fetch is .Whole { fetch_whole(folders, log, state, op, opened)? }
+    opened.set = set
     register(state, move opened)
 }
 
 priv fn read_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let opened = opened_as(log, state, op, fd)?
+    if opened.draft is .Some(id) { return draft_bytes(log, state, op, opened.path, id)? }
     let into = std.bytes.Bytes.new()
     let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, 0, mut into)?
     std.bytes.Bytes.into_vec(move into)
@@ -175,9 +219,20 @@ priv fn stat_of(file: Source.Place, known: Source.Described) -> std.sys.Stat {
     std.sys.Stat { kind: .File, len: known.size, modified: known.modified ?? std.time.Timestamp { ns: 0 }, inode: identity(file, known), nlink: 1 }
 }
 
-priv fn stat_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> std.sys.Stat needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    let found = match look(folders, log, state, op, path)? {
+priv fn stat_draft(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64) -> std.sys.Stat fails { std.sys.IoError } {
+    let stat = Shared.with_mutex(state) { mut s => s.drafts.get_view(id).map { move draft => std.sys.Stat { kind: .File, len: draft.size, modified: draft.modified, inode: draft.inode, nlink: 1 } } }
+    if stat is .Some(found) { found } else { fail set_is_over(log, op, path) }
+}
+
+priv fn stat_opened(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32) -> std.sys.Stat fails { std.sys.IoError } {
+    let opened = opened_as(log, state, "stat_fd", fd)?
+    if opened.draft is .Some(id) { stat_draft(log, state, "stat_fd", opened.path, id)? } else { stat_of(opened.file, opened.known) }
+}
+
+priv fn stat_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> std.sys.Stat needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let found = match view(folders, log, state, set, op, path)? {
         .File(found) => found,
+        .Draft(id) => return stat_draft(log, state, op, path, id)?,
         .Folder(place) => return std.sys.Stat { kind: .Dir, ..stat_of(place, Source.Described { size: 0, version: .None }) },
     }
     record_seen(folders.list[found.folder], log, state, op, path, found)?
@@ -185,8 +240,8 @@ priv fn stat_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
 }
 
 /// Only a missing file answers false: any other failure says nothing about the file.
-priv fn path_exists(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> bool needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    try { let _ = stat_path(folders, log, state, op, path)?; true } catch {
+priv fn path_exists(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> bool needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    try { let _ = stat_path(folders, log, state, set, op, path)?; true } catch {
         e => if e.kind is .NotFound | .NotDir { false } else { fail e }
     }
 }
@@ -200,8 +255,8 @@ priv fn resolve_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, path: str
     }
 }
 
-priv fn not_a_link(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) -> str needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    let _ = stat_path(folders, log, state, "read_link", path)?
+priv fn not_a_link(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, path: str) -> str needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let _ = stat_path(folders, log, state, set, "read_link", path)?
     fail refuse_path(folders, log, "read_link", path, .NotSupported, std.os.EINVAL)
 }
 
@@ -221,31 +276,28 @@ priv fn read_only(folders: CheckedFolders, log: Shared<Mutex<Log>>, op: str, pat
     refuse_path(folders, log, op, path, .ReadOnly, std.os.EROFS)
 }
 
-priv fn sync_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    if !is_folder(folders, log, state, "sync_dir_os", path)? { fail unsupported(folders, log, "sync_dir_os", path) }
+priv fn sync_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, path: str) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    if !is_folder(folders, log, state, set, "sync_dir_os", path)? { fail unsupported(folders, log, "sync_dir_os", path) }
 }
 
-/// Making a folder that is already there changes nothing.
-priv fn make_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    if !is_folder(folders, log, state, "make_dir_all", path)? { fail read_only(folders, log, "make_dir_all", path) }
-}
-
-/// Without `listing` only a listed folder is one, and the source is not asked.
-priv fn is_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> bool needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+/// In a folder that is only read, that is the reason.
+priv fn impossible(folders: CheckedFolders, log: Shared<Mutex<Log>>, op: str, path: str) -> std.sys.IoError {
     match find(folders, path) {
-        .Root(_) => true,
-        .File { folder, .. } | .Inner { folder, .. } if folders.list[folder].listing => try { stat_path(folders, log, state, op, path)?.kind is .Dir } catch {
-            e => if e.kind is .NotFound | .NotDir { false } else { fail e }
-        },
-        _ => false,
+        .Root(i) | .File { folder: i, .. } | .Inner { folder: i, .. } if !(folders.list[i].writes is .Nothing) => unsupported(folders, log, op, path),
+        _ => read_only(folders, log, op, path),
     }
 }
 
-priv fn read_only_pair(folders: CheckedFolders, log: Shared<Mutex<Log>>, op: str, from: str, to: str) -> std.sys.IoError {
-    read_only(folders, log, op, if find(folders, from) is .Outside { from } else { to })
+/// The listed folder of a path, and the place there. A path outside of all folders gets one that nothing has.
+priv fn place_of(folders: CheckedFolders, path: str) -> (u64, Source.Place) {
+    match find(folders, path) {
+        .File { folder: i, name } | .Inner { folder: i, name } => (i, Source.Place { name: name.clone(), ..top_of(folders.list[i]) }),
+        .Root(i) => (i, top_of(folders.list[i])),
+        .Outside => (0, Source.Place { source: "", address: "", name: path.clone() }),
+    }
 }
 
-priv fn read_only_fd(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, code: i32) -> std.sys.IoError {
-    let opened = opened_as(log, state, op, fd) catch { e => return e }
-    refuse(log, op, opened.path, opened.file.source, .ReadOnly, code)
+priv fn is_changed_name(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, path: str) -> bool {
+    let (_, file) = place_of(folders, path)
+    Shared.with_mutex(state) { mut s => overlay(s, set, file) is .Draft(_) | .Gone }
 }

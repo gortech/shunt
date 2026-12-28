@@ -19,6 +19,8 @@ pub struct Writing {
     ends_after: Option<u64> = .None
     /// What another program saves directly before the next change, or without text deletes.
     meanwhile: Option<(str, Option<str>)> = .None
+    /// The same, directly after the next change.
+    then: Option<(str, Option<str>)> = .None
     compares: bool = true
     compared: Vec<str> = []
 }
@@ -82,12 +84,14 @@ priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Descr
     set_file(mut s, name, change.bytes)
     s.writer.done.push("${if change.bytes is .None { "delete" } else { "put" }} $name")
     if change.like is .Some((origin, _)) { s.writer.likes.push("$name<${origin.name}") }
+    let after = version_at(s, name)
+    if std.mem.take(mut s.writer.then) is .Some((other, text)) { set_file(mut s, other, if text is .Some(now) { .Some(std.bytes.of_str(now)) } else { .None }) }
     if s.writer.lost > 0 {
         s.writer.lost -= 1
         fail .Unreachable("no answer")
     }
     let .Some(now) = change.bytes else { return .None }
-    .Some(Source.Described { size: now.len(), version: version_at(s, name) })
+    .Some(Source.Described { size: now.len(), version: after })
 }
 
 priv fn start_of(server: Shared<Mutex<Server>>, folders: Vec<Folder>) -> str {
