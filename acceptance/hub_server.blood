@@ -28,9 +28,11 @@ pub const HUB_LARGE: u64 = 1_000
 
 pub layer HuggingFace(hub: Shared<Mutex<Hub>>): http.Client needs { http.Client, http.ClientStubCtrl } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
-        let reply = Shared.with_mutex(hub) { mut h => from_hub(mut h, req) }
-        http.ClientStubCtrl.set_default_reply(.Some(move reply))
-        http.Client.open(req)?
+        // In one go, so that two requests at the same time do not get each other's reply.
+        Shared.with_mutex(hub) { mut h =>
+            http.ClientStubCtrl.set_default_reply(.Some(from_hub(mut h, req)))
+            http.Client.open(req)?
+        }
     }
     ..
 }
