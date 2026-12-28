@@ -2,6 +2,9 @@ namespace shunt.https
 
 // What every source that works over HTTP needs. None of it knows a storage service.
 
+/// The least that a reply may hold. Some services explain a missing file with a whole web page.
+const REPLY_ROOM: u64 = 1_048_576
+
 /// The web address of the file `name` in the folder at `address`. Each part of the name is encoded, so
 /// that none of it reads as URL syntax.
 pub fn file_url(address: str, name: str) -> str fails { shunt.Source.Error } {
@@ -70,7 +73,7 @@ pub fn ask_for_file(url: str, known: shunt.Source.Described, range: Option<shunt
     if range is .Some(part) { set_header(mut request, "Range", "bytes=${part.from}-${part.from + part.len - 1}")? }
     let len = if range is .Some(part) { part.len } else { known.size }
     // The client holds error replies to this limit too, so a short range must not shrink it.
-    request.max_response_bytes = std.num.max(len, 65_536)
+    request.max_response_bytes = std.num.max(len, REPLY_ROOM)
     send(move request, redirects)?
 }
 
@@ -98,7 +101,7 @@ pub fn described(reply: http.ClientResponse) -> shunt.Source.Described fails { s
 /// `version`, the file must still have it. [[described_by_byte]] reads the reply.
 pub fn ask_for_byte(url: str, version: Option<str>, redirects: bool) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
     let request = http.ClientRequest.get(url)
-    request.max_response_bytes = 65_536
+    request.max_response_bytes = REPLY_ROOM
     if version is .Some(wanted) { set_header(mut request, "If-Match", wanted)? }
     let question = request.clone()
     set_header(mut question, "Range", "bytes=0-0")?

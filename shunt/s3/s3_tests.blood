@@ -185,6 +185,14 @@ test "only a service that denies access to a file calls it forbidden" {
     }
 }
 
+test "a missing file is missing, also when the service sends a whole web page about it" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
+        answer(reply(404, [], "<Error><Code>NoSuchKey</Code><Message>${std.text.repeat("page ", 20_000)}</Message></Error>"))
+        assert (try shunt.Source.describe(place("s3://b", "f"))).err() == .Some(.Missing)
+        assert (try shunt.Source.fetch(place("s3://b", "f"), shunt.Source.Described { size: 3, version: .None }, .None)).err() == .Some(.Missing)
+    }
+}
+
 test "a file about a busy service is read as it is" {
     let text = "<Error><Code>SlowDown</Code></Error>"
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {

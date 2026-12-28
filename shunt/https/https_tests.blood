@@ -271,11 +271,11 @@ test "an error reply longer than the range keeps its cause" {
 }
 
 test "a file longer than the smallest reply limit is read whole" {
-    let big = http.StubReply.Ok { status: 200, body: Vec.filled<u8>(100_000, 'x') }
+    let big = http.StubReply.Ok { status: 200, body: Vec.filled<u8>(1_100_000, 'x') }
     let config = http.ClientStubConfig { default_reply: .Some(move big) }
     provide { http.Client.Stub(move config), shunt.Folders([]), Source("https", Config {}) } {
-        let got = shunt.Source.fetch(place("f"), shunt.Source.Described { size: 100_000, version: .None }, .None)?
-        assert got.bytes.len() == 100_000
+        let got = shunt.Source.fetch(place("f"), shunt.Source.Described { size: 1_100_000, version: .None }, .None)?
+        assert got.bytes.len() == 1_100_000
     }
 }
 
@@ -296,8 +296,8 @@ test "a client error says whether the server was reached and keeps the client's 
 
     let cut = try fetch(.BodyErr { status: 200, kind: .BodyRead { detail: "cut here" } }, .None, .None)
     assert cut.err() is .Some(.Unreachable(text)) && text.contains("cut here")
-    let huge = try fetch(.Ok { status: 206, body: Vec.filled<u8>(70_000, 'x') }, .None, middle())
-    assert huge.err() is .Some(.BadReply(text)) && text.contains("over 65536")
+    let huge = try fetch(.Ok { status: 206, body: Vec.filled<u8>(1_100_000, 'x') }, .None, middle())
+    assert huge.err() is .Some(.BadReply(text)) && text.contains("over 1048576")
 
     let invalid = try describe(.Err { kind: .InvalidUrl { detail: "no host" } }, place("f"))
     assert invalid.err() is .Some(.BadAddress(_))
