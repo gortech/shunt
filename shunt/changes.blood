@@ -153,9 +153,28 @@ priv fn copied_node(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     let stat = stat_path(folders, log, state, set, op, path)?
     // Before the bytes are read: a change of the set around it meanwhile must not go unnoticed.
     let was = basis(folders.list[i], log, state, set, op, path, file)?
+    let there = view(folders, log, state, set, op, path)?
+    if there is .Draft(id) { return Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(copied_draft(folders.list[i], log, state, op, path, id)?), was } }
+    if there is .File(found) && base_of(folders, log, state, op, path, found, was)? is .Some(base) {
+        let known = base.file.known.clone()
+        let id = new_draft(folders.list[i], log, state, op, path, [], .Some(stat_of(file, known)), .Some((file.clone(), known)), .Some(base))?
+        return Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(id), was }
+    }
     let (bytes, origin) = whole_file(folders, log, state, set, op, path)?
     let id = new_draft(folders.list[i], log, state, op, path, move bytes, .Some(stat), origin)?
     Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(id), was }
+}
+
+/// What a draft of a large file is opened from: the version that the change relies on, even if there is a newer
+/// one by now. Other files are downloaded at once.
+priv fn base_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, found: Found, was: Seen) -> Option<Base> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let .Some(large) = folders.checks[found.folder].large else { return .None }
+    let seen = found.clone()
+    if was is .There(known) && !same_bytes(known, found.known) { seen = Found { known: known.clone(), sha256: .None, noted: false, ..found.clone() } }
+    if seen.known.size <= large || seen.known.version is .None { return .None }
+    let file = begin(folders, log, state, op, path, move seen)?
+    if folders.list[found.folder].fetch is .Whole { fetch_whole(folders, log, state, op, file)? }
+    .Some(Base { len: file.known.size, file })
 }
 
 /// The set's own draft of a file, which is copied if there is none yet.
@@ -179,18 +198,18 @@ priv fn draft_of(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, 
 }
 
 /// Writes on from where the last read or write ended, or at the end of the file.
-priv fn write_next(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn write_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let (opened, id) = draft_of(log, state, "write_all", fd, std.os.EBADF)?
     let at: Option<u64> = if opened.appends { .None } else { .Some(move_position(state, fd, bytes.len, std.u64.MAX)) }
-    write_draft(log, state, "write_all", opened.path, id, at, bytes)?
+    write_draft(folders, log, state, "write_all", opened.path, id, at, bytes)?
 }
 
-priv fn write_fd(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, at: u64, bytes: [u8]) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn write_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, at: u64, bytes: [u8]) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let (opened, id) = draft_of(log, state, "write_at", fd, std.os.EBADF)?
     // Blood's disk refuses this, too.
     if opened.appends { fail refuse(log, "write_at", opened.path, opened.file.source, .NotSupported, std.os.EINVAL) }
     if at > std.i64.MAX.to_u64() - bytes.len { fail refuse(log, "write_at", opened.path, opened.file.source, .NotSupported, std.os.EFBIG) }
-    write_draft(log, state, "write_at", opened.path, id, .Some(at), bytes)?
+    write_draft(folders, log, state, "write_at", opened.path, id, .Some(at), bytes)?
     bytes.len
 }
 
@@ -269,7 +288,7 @@ priv fn rename_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
         }
     }
     if there is .Some(.Draft(id)) {
-        send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, bytes: .Some(draft_bytes(log, state, op, from, id)?) })?
+        send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, bytes: .Some(draft_bytes(folders, log, state, op, from, id)?) })?
         return forget_temporary(state, old)
     }
     if folder.writes != .Delete { fail level_too_low(log, op, from, folder) }

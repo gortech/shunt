@@ -34,21 +34,124 @@ priv fn random_changes(path: str, seed: u64, move plain: Vec<u8>, steps: u64) ->
     if std.sys.Fs.read(path)? != plain { "at the end: other bytes" } else { "" }
 }
 
+priv fn discarded(path: str, seed: u64, move plain: Vec<u8>) -> str needs { std.sys.Fs, Control, SetFiles } fails { std.sys.IoError } {
+    let changes = start()
+    errdefer discard(move changes)
+    let found = provide { Unsent(changes.inside()) } { random_changes(path, seed, move plain, 30)? }
+    discard(move changes)
+    found
+}
+
 priv fn numbered(len: u64) -> Vec<u8> { [(i * 31 % 251).to_u8() for i in 0..len] }
 
+/// What reading a few bytes there gives, or why it fails.
+priv fn held_from(fd: std.os.Fd, at: u64) -> str needs { std.sys.Fs } {
+    let into = std.bytes.Bytes.new()
+    try { "${std.sys.Fs.read_at(fd, at, 5, mut into)?}" } catch { e => "${e.kind}" }
+}
+
+/// A source where files with more than two pieces are large.
+priv fn with_large(name: str, bytes: Vec<u8>) -> Shared<Mutex<Server>> {
+    let server = serving(name, "")
+    Shared.with_mutex(server) { mut s =>
+        s.files.insert(name.clone(), bytes.clone())
+        s.writer.checks = .Ok(Writer.Checks { replacing: true, deleting: true, large: .Some(2 * PIECE) })
+    }
+    server
+}
+
 test "a file that a set changes at any place is like a plain list of bytes" {
-    for keep in [Folder.Keep.Memory, .Folder("/kept")] {
+    for (keep, fetch, large) in [(Folder.Keep.Memory, Folder.Fetch.Pieces, false), (.Memory, .Pieces, true), (.Folder("/kept"), .Pieces, false), (.Folder("/kept"), .Pieces, true), (.Folder("/kept"), .Whole, true)] {
         for seed in 1..=6 {
             let bytes = numbered(3 * PIECE + 100)
-            let server = serving("f", "")
+            let server = with_large("f", bytes)
             defer Shared.release_mutex<Server>(move server)
-            Shared.with_mutex(server) { mut s => s.files.insert("f", bytes.clone()) }
-            provide { std.sys.MemFs, Folders([Folder { keep: keep.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            if !large { writing(server) { mut w => w.checks = .Ok(Writer.Checks { replacing: true, deleting: true }) } }
+            provide { std.sys.MemFs, Folders([Folder { keep: keep.clone(), fetch: fetch.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
                 let changes = start()
                 errdefer discard(move changes)
-                provide { Unsent(changes.inside()) } { assert random_changes("/data/f", seed, bytes.clone(), 60)? == "" }
+                provide { Unsent(changes.inside()) } {
+                    assert random_changes("/data/f", seed, bytes.clone(), 60)? == ""
+                    // The set inside starts from what the one around it has, and does not change that.
+                    let before = std.sys.Fs.read("/data/f")?
+                    assert discarded("/data/f", 100 + seed, before.clone())? == ""
+                    assert std.sys.Fs.read("/data/f")? == before
+                    assert random_changes("/data/f", 200 + seed, before.clone(), 30)? == ""
+                }
                 discard(move changes)
             }
         }
+    }
+}
+
+test "only what a program needs of a large file is downloaded" {
+    let server = with_large("f", numbered(40 * PIECE + 10))
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([Folder { fetch: .Pieces, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        errdefer discard(move changes)
+        provide { Unsent(changes.inside()) } {
+            let fd = std.sys.Fs.open("/data/f", .ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let _ = std.sys.Fs.write_at(fd, 3 * PIECE, Vec.filled<u8>(PIECE, 1))?
+            assert fetches(server).is_empty()
+            let _ = std.sys.Fs.write_at(fd, 20 * PIECE + 5, bytes("x"))?
+            let into = std.bytes.Bytes.new()
+            let _ = std.sys.Fs.read_at(fd, 20 * PIECE + 4, 3, mut into)?
+            assert into.view_of()[1] == 120
+            assert fetches(server) == ["f ${20 * PIECE}+$PIECE"]
+            append_to("/data/f", "end")?
+            assert fetches(server).len() == 2 && fetches(server)[1] == "f ${40 * PIECE}+10"
+            std.sys.Fs.truncate(fd, 10 * PIECE)?
+            std.sys.Fs.truncate(fd, 12 * PIECE)?
+            into.clear()
+            let _ = std.sys.Fs.read_at(fd, 11 * PIECE, 5, mut into)?
+            assert into.view_of() == [0, 0, 0, 0, 0]
+            assert fetches(server).len() == 2
+        }
+        discard(move changes)
+    }
+}
+
+test "a large file that others change while a set works on it is never a mix of both" {
+    let old = numbered(5 * PIECE)
+    let server = with_large("f", old)
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([Folder { fetch: .Pieces, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        errdefer discard(move changes)
+        provide { Unsent(changes.inside()) } {
+            let fd = std.sys.Fs.open("/data/f", .ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert part(fd, 0, 1)? == std.text.from_utf8(old[0..1].to_vec())?
+            Shared.with_mutex(server) { mut s => set_file(mut s, "f", .Some(Vec.filled<u8>(5 * PIECE, 7))) }
+            // What was downloaded before is still there, and nothing newer is put next to it.
+            assert part(fd, 1, 1)? == std.text.from_utf8(old[1..2].to_vec())?
+            assert held_from(fd, 2 * PIECE) == "Input/output error" && why_not("/data/f") is .Some(.Source(.Changed))
+            assert (try std.sys.Fs.write_at(fd, 2 * PIECE + 5, bytes("x"))).is_err()
+            assert std.sys.Fs.size(fd)? == 5 * PIECE
+            // This needs nothing of the old file.
+            assert std.sys.Fs.write_at(fd, 2 * PIECE, Vec.filled<u8>(PIECE, 65))? == PIECE
+            assert part(fd, 2 * PIECE + 5, 1)? == "A"
+        }
+        discard(move changes)
+    }
+}
+
+test "what a program saw of a large file before the set counts for opening it" {
+    let server = with_large("f", numbered(5 * PIECE))
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([Folder { fetch: .Pieces, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        errdefer discard(move changes)
+        provide { Unsent(changes.inside()) } {
+            assert std.sys.Fs.stat("/data/f")?.len == 5 * PIECE
+            Shared.with_mutex(server) { mut s => set_file(mut s, "f", .Some(Vec.filled<u8>(6 * PIECE, 7))) }
+            let fd = std.sys.Fs.open("/data/f", .ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            assert std.sys.Fs.size(fd)? == 5 * PIECE
+            assert held_from(fd, 0) == "Input/output error" && why_not("/data/f") is .Some(.Source(.Changed))
+        }
+        discard(move changes)
     }
 }

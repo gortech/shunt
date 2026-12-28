@@ -8,6 +8,8 @@ pub struct Writer.Checks {
     /// Changes in all folders of this source with the same text are made in one step, or none of them is.
     /// They go to [[Writer.change_together]]. Without a text, each file goes to [[Writer.change]].
     pub together: Option<str> = .None
+    /// Files with more bytes than this are large: shunt opens them for changing without downloading them.
+    pub large: Option<u64> = .None
 }
 
 /// One file that is added, replaced or deleted.

@@ -238,7 +238,7 @@ priv fn send_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: 
     defer Shared.release_mutex<Log>(move log)
     try {
         let node: view Node = change.node
-        let bytes: Option<Vec<u8>> = if node.draft is .Some(id) { .Some(draft_bytes(log, state, "publish", node.path, id)?) } else { .None }
+        let bytes: Option<Vec<u8>> = if node.draft is .Some(id) { .Some(draft_bytes(folders, log, state, "publish", node.path, id)?) } else { .None }
         send(folders, log, state, "publish", Outgoing { folder: node.folder, path: node.path.clone(), file: node.file.clone(), bytes, like: change.like.clone(), was: .Some(node.was.clone()) }, leaving)?
         Option<Cause>.None
     } catch { _ => .Some(passed_on(all, log)) }

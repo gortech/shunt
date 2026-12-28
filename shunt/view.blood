@@ -79,7 +79,7 @@ priv fn whole_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
                 let origin = Shared.with_mutex(state) { mut s => s.drafts.get_view(id).and_then { move draft => draft.origin.clone() } }
                 let into = std.bytes.Bytes.new()
                 // Otherwise another task has just saved the file, so it is looked up again.
-                if read_draft(log, state, op, path, id, 0, std.u64.MAX, mut into)? is .Some(_) { return (std.bytes.Bytes.into_vec(move into), origin) }
+                if read_draft(folders, log, state, op, path, id, 0, std.u64.MAX, 0, mut into)? is .Some(_) { return (std.bytes.Bytes.into_vec(move into), origin) }
             },
             .Folder(_) => fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR),
         }
