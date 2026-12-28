@@ -1,0 +1,262 @@
+namespace acceptance
+
+/// A dataset at Hugging Face, called `o/n`, with one branch. It keeps every commit, refuses a commit that is
+/// not on top of the newest one, and takes large files only at its storage, which must not get the token.
+pub struct Hub {
+    /// The files at each commit, by the number of the commit.
+    pub history: Vec<Map<str, HubFile>> = [Map.new()]
+    pub messages: Vec<str> = []
+    pub storage: Map<str, Vec<u8>> = Map.new()
+    pub trouble: Trouble = .None
+    /// Every request that arrived.
+    pub asked: Vec<str> = []
+    /// Breaks the connection at the request with this number, before or after the server has acted.
+    pub cut: Option<(u64, bool)> = .None
+    /// Before the request with this number, another program saves its text under this name.
+    pub meanwhile: Option<(u64, str)> = .None
+}
+
+pub struct HubFile {
+    pub bytes: Vec<u8>
+    pub is_large: bool
+    /// The number of the commit that changed it last.
+    pub commit: u64
+}
+
+/// Files of this size are large for Hugging Face.
+pub const HUB_LARGE: u64 = 1_000
+
+pub layer HuggingFace(hub: Shared<Mutex<Hub>>): http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        // In one go, so that two requests at the same time do not get each other's reply.
+        Shared.with_mutex(hub) { mut h =>
+            http.ClientStubCtrl.set_default_reply(.Some(from_hub(mut h, req)))
+            http.Client.open(req)?
+        }
+    }
+    ..
+}
+
+pub fn commit_to(mut h: Hub, message: str, files: Vec<(str, Option<Vec<u8>>, bool)>) {
+    let next = h.history[h.history.len() - 1].clone()
+    for (name, bytes, is_large) in files {
+        if bytes is .Some(new) { next.insert(name.clone(), HubFile { bytes: new.clone(), is_large, commit: h.history.len() }) } else { let _ = next.remove(name) }
+    }
+    h.history.push(next)
+    h.messages.push(message.clone())
+}
+
+pub fn newest_files(h: Hub) -> Map<str, HubFile> { h.history[h.history.len() - 1].clone() }
+
+priv fn commit_name(number: u64) -> str { "${std.text.repeat("0", 40 - "$number".len())}$number" }
+
+priv fn hub_error(status: u16, message: str) -> http.StubReply { said(status, [("X-Error-Message", message.clone())], "{\"error\":\"$message\"}") }
+
+priv fn text_of(req: http.ClientRequest) -> str {
+    match req.body {
+        .Bytes { data } => std.text.from_utf8_lossy(data),
+        .Text { data } | .Json { data } => data.clone(),
+        .Empty => "",
+    }
+}
+
+priv fn cut_off() -> http.StubReply { .Err { kind: .Transport { detail: "cut" } } }
+
+priv fn from_hub(mut h: Hub, req: http.ClientRequest) -> http.StubReply {
+    if h.trouble is .NoConnection { return cut_off() }
+    let number = h.asked.len()
+    h.asked.push("${http.method_name(req.method)} ${req.url}")
+    let meanwhile = h.meanwhile.clone()
+    if meanwhile is .Some((at, name)) && at == number { commit_to(mut h, "by another program", [(name.clone(), .Some(std.bytes.of_str(THEIRS)), false)]) }
+    let .Some((at, has_acted)) = h.cut else { return answer_of_hub(mut h, req) }
+    if at != number { return answer_of_hub(mut h, req) }
+    if has_acted { let _ = answer_of_hub(mut h, req) }
+    cut_off()
+}
+
+priv fn answer_of_hub(mut h: Hub, req: http.ClientRequest) -> http.StubReply {
+    if (try std.text.strip_prefix(req.url, "https://storage.test/")) is .Ok(rest) {
+        if req.headers.contains("Authorization") { return said(400, [], "no token here") }
+        let oid = rest.split("?")[0].clone()
+        let bytes = body_of(req)
+        if std.enc.hex_32(std.crypto.sha256(bytes)) != oid { return said(400, [], "other bytes") }
+        h.storage.insert(oid, bytes)
+        return said(200, [], "")
+    }
+    if req.headers.get("Authorization") != .Some("Bearer t") { return hub_error(401, "Invalid credentials") }
+    let path = std.text.strip_prefix(req.url, "https://huggingface.co/") ?? return hub_error(404, "no such site")
+    if path == "datasets/o/n.git/info/lfs/objects/batch" { return lfs_batch(h, text_of(req)) }
+    if (try std.text.strip_prefix(path, "datasets/o/n/verify/")) is .Ok(oid) { return if h.storage.contains(oid) { said(200, [], "") } else { hub_error(404, "not stored") } }
+    if (try std.text.strip_prefix(path, "datasets/o/n/resolve/")) is .Ok(rest) { return hub_file(h, req, decoded_url(rest)) }
+    let question = std.text.strip_prefix(path, "api/datasets/o/n/") ?? return hub_error(404, "no such repository")
+    let parts = decoded_url(question.split("?")[0]).split("/")
+    let name = std.text.join(parts[std.num.min(2, parts.len())..].to_vec(), "/")
+    let commit = if parts.len() > 1 { if parts[1] == "main" { h.history.len() - 1 } else { std.num.parse_u64(parts[1]) ?? return hub_error(404, "no such branch") } } else { 0 }
+    match parts[0] {
+        "refs" => said(200, [], "{\"branches\":[{\"name\":\"main\"}],\"tags\":[{\"name\":\"v1\"}],\"converts\":[]}"),
+        "revision" => said(200, [], "{\"sha\":\"${commit_name(commit)}\"}"),
+        "paths-info" => {
+            let asked = std.json.decode<HubPaths>(text_of(req)) catch { _ => return hub_error(400, "no paths") }
+            if asked.paths.len() > 2_000 { return hub_error(400, "too many paths") }
+            let items: Vec<str> = []
+            for one in asked.paths { if hub_item(h.history[commit], one) is .Some(item) { items.push(item) } }
+            said(200, [], "[${std.text.join(items, ",")}]")
+        },
+        "tree" => hub_tree(h.history[commit], name),
+        "preupload" => {
+            if may_change(h) is .Some(refusal) { return refusal }
+            let asked = std.json.decode<HubSamples>(text_of(req)) catch { _ => return hub_error(400, "no files") }
+            let modes = asked.files.map { file => "{\"path\":${std.json.encode(file.path.clone())},\"uploadMode\":\"${if file.size >= HUB_LARGE { "lfs" } else { "regular" }}\",\"shouldIgnore\":false}" }
+            said(200, [], "{\"files\":[${std.text.join(modes, ",")}]}")
+        },
+        "commit" => {
+            if may_change(h) is .Some(refusal) { return refusal }
+            if h.trouble is .Busy(status) { return hub_error(status, "not now") }
+            let reply = make_commit(mut h, text_of(req))
+            if h.trouble is .LostAnswer && reply is .Ok { status: 200, .. } {
+                h.trouble = .None
+                return cut_off()
+            }
+            reply
+        },
+        _ => hub_error(404, "no such question"),
+    }
+}
+
+priv fn may_change(h: Hub) -> Option<http.StubReply> {
+    match h.trouble {
+        .MayNotWrite => .Some(hub_error(403, "You may only read")),
+        .Refused => .Some(hub_error(401, "Invalid credentials")),
+        _ => .None,
+    }
+}
+
+priv fn decoded_url(text: str) -> str {
+    let out = ""
+    std.url.decode_component(text, mut out) catch { _ => return "" }
+    out
+}
+
+@derive(std.Json)
+priv struct HubPaths { paths: Vec<str> }
+
+@derive(std.Json)
+priv struct HubSamples { files: Vec<HubSample> }
+
+@derive(std.Json)
+priv struct HubSample {
+    path: str
+    size: u64
+}
+
+@derive(std.Json)
+priv struct HubLine {
+    key: str
+    value: HubValue
+}
+
+@derive(std.Json)
+priv struct HubValue {
+    summary: str = ""
+    @std.Json(rename: "parentCommit")
+    parent: str = ""
+    path: str = ""
+    content: str = ""
+    oid: str = ""
+    size: u64 = 0
+}
+
+@derive(std.Json)
+priv struct HubBatch { objects: Vec<HubObject> }
+
+@derive(std.Json)
+priv struct HubObject {
+    oid: str
+    size: u64
+}
+
+priv fn hub_item(files: Map<str, HubFile>, name: str) -> Option<str> {
+    if files.lookup(name) is .Some(file) {
+        let last = "\"lastCommit\":{\"id\":\"${commit_name(file.commit)}\",\"date\":\"2024-01-30T07:41:18.000Z\"},\"path\":${std.json.encode(name.clone())}"
+        if file.is_large { return .Some("{\"type\":\"file\",\"oid\":\"${git_hash([])}\",\"size\":131,\"lfs\":{\"oid\":\"${std.enc.hex_32(std.crypto.sha256(file.bytes))}\",\"size\":${file.bytes.len()}},$last}") }
+        return .Some("{\"type\":\"file\",\"oid\":\"${git_hash(file.bytes)}\",\"size\":${file.bytes.len()},$last}")
+    }
+    if !(files.keys().any { other => other.starts_with("$name/") }) { return .None }
+    .Some("{\"type\":\"directory\",\"oid\":\"${git_hash([])}\",\"size\":0,\"path\":${std.json.encode(name.clone())}}")
+}
+
+priv fn git_hash(bytes: [u8]) -> str {
+    let sum = std.crypto.Sha1.new()
+    sum.update(std.bytes.of_str("blob ${bytes.len()}\0"))
+    sum.update(bytes)
+    std.enc.hex_str(sum.finish())
+}
+
+priv fn hub_tree(files: Map<str, HubFile>, folder: str) -> http.StubReply {
+    let start = if folder.is_empty() { "" } else { "$folder/" }
+    let names: Set<str> = Set.new()
+    for name in files.keys() {
+        if name.starts_with(start) { let _ = names.insert("$start${name[start.len()..].clone().split("/")[0]}") }
+    }
+    if names.is_empty() && !folder.is_empty() { return said(404, [("X-Error-Code", "EntryNotFound")], "") }
+    let items: Vec<str> = []
+    for name in names.items() { if hub_item(files, name) is .Some(item) { items.push(item) } }
+    said(200, [], "[${std.text.join(items, ",")}]")
+}
+
+priv fn hub_file(h: Hub, req: http.ClientRequest, place: str) -> http.StubReply {
+    let cut = place.split_once("/") catch { _ => return hub_error(404, "no name") }
+    let commit = std.num.parse_u64(cut.before) ?? return hub_error(404, "no commit")
+    if commit >= h.history.len() { return said(404, [("X-Error-Code", "RevisionNotFound")], "") }
+    let .Some(file) = h.history[commit].lookup(cut.after) else { return said(404, [("X-Error-Code", "EntryNotFound")], "") }
+    part_of(req, file.bytes, [])
+}
+
+priv fn lfs_batch(h: Hub, text: str) -> http.StubReply {
+    if may_change(h) is .Some(refusal) { return refusal }
+    let asked = std.json.decode<HubBatch>(text) catch { _ => return hub_error(400, "no objects") }
+    let answers = asked.objects.map { one =>
+        let actions = if h.storage.contains(one.oid) { "" } else { ",\"actions\":{\"upload\":{\"href\":\"https://storage.test/${one.oid}?signature=x\"},\"verify\":{\"href\":\"https://huggingface.co/datasets/o/n/verify/${one.oid}\"}}" }
+        "{\"oid\":\"${one.oid}\",\"size\":${one.size}$actions}"
+    }
+    said(200, [], "{\"transfer\":\"basic\",\"objects\":[${std.text.join(answers, ",")}]}")
+}
+
+priv fn make_commit(mut h: Hub, text: str) -> http.StubReply {
+    let head = h.history.len() - 1
+    let files: Vec<(str, Option<Vec<u8>>, bool)> = []
+    let message = ""
+    let gone: Set<str> = Set.new()
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let HubLine { key, value } = std.json.decode<HubLine>(line) catch { _ => return hub_error(400, "a line that is not JSON") }
+        match key {
+            "header" => {
+                if value.parent != commit_name(head) { return hub_error(412, "the branch has moved, or there is no parent") }
+                message = value.summary.clone()
+            },
+            "deletedFile" => {
+                if !h.history[head].contains(value.path) { return hub_error(400, "nothing to delete") }
+                let _ = gone.insert(value.path.clone())
+                files.push((value.path.clone(), .None, false))
+            },
+            "file" => {
+                let bytes = std.enc.base64_decode_vec(std.bytes.of_str(value.content), .Standard) catch { _ => return hub_error(400, "not Base64") }
+                if bytes.len() >= HUB_LARGE { return hub_error(400, "a large file belongs into the storage") }
+                files.push((value.path.clone(), .Some(bytes), false))
+            },
+            "lfsFile" => {
+                let .Some(bytes) = h.storage.lookup(value.oid) else { return hub_error(400, "this file was not stored") }
+                if bytes.len() != value.size { return hub_error(400, "another size") }
+                files.push((value.path.clone(), .Some(bytes), true))
+            },
+            _ => return hub_error(400, "an unknown line"),
+        }
+    }
+    if message.is_empty() || files.is_empty() { return hub_error(400, "no message or no files") }
+    for (name, bytes, _) in files {
+        if bytes is .Some(_) && (h.history[head].keys().any { other => !gone.contains(other) && (other.starts_with("$name/") || name.starts_with("$other/")) }) { return hub_error(400, "a file and a folder with one name") }
+    }
+    commit_to(mut h, message, files)
+    said(200, [], "{\"success\":true,\"commitOid\":\"${commit_name(head + 1)}\"}")
+}

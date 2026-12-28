@@ -24,10 +24,7 @@ priv fn like(change: shunt.Writer.Change, origin: str) -> shunt.Writer.Change {
 }
 
 priv fn make(change: shunt.Writer.Change) -> Result<Option<shunt.Source.Described>, shunt.Source.Error> needs { shunt.Writer } {
-    match try shunt.Writer.change("gcs", [change.clone()]) {
-        .Ok(done) => .Ok(done[0].clone()),
-        .Err(why) => .Err(why.clone()),
-    }
+    try shunt.Writer.change(change)
 }
 
 priv fn stored(version: str) -> http.StubReply {
@@ -198,7 +195,7 @@ test "Google checks every change, and what is for another source is passed on" {
         assert shunt.Writer.checks(place("gs://b", ""), .Delete)? == shunt.Writer.Checks { replacing: true, deleting: true }
         let elsewhere = shunt.Source.Place { source: "other", address: "gs://b", name: "f" }
         assert (try shunt.Writer.checks(elsewhere.clone(), .Add)) == .Err(.NoSource)
-        assert (try shunt.Writer.change("other", [put("f", "x", .None)])) is .Err(.NoSource)
+        assert (try shunt.Writer.change(shunt.Writer.Change { file: elsewhere.clone(), ..put("f", "x", .None) })) is .Err(.NoSource)
         assert (try shunt.Writer.same(elsewhere, known("7"), std.bytes.of_str("hello"))) == .Err(.NoSource)
         assert http.ClientStubCtrl.request_count() == 0
     }

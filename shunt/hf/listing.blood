@@ -41,6 +41,8 @@ priv fn drop_locks(move locks: Vec<std.sync.Mutex<bool>>) {
     for lock in move locks { let _ = std.sync.Mutex.into_inner(move lock) }
 }
 
+priv fn lock_of(name: str) -> u64 { std.hash.crc32c(std.bytes.of_str(name)).to_u64() % LOCKS }
+
 priv fn is_fixed(place: Place) -> bool { is_whole(place.branch) }
 
 priv fn key_of(place: Place) -> str { "${place.kind}/${place.repo}/${place.branch}/${place.path}" }
@@ -88,7 +90,7 @@ priv fn look_up(token: str, held: std.sync.Mutex<Seen>, locks: Vec<std.sync.Mute
     let folder_key = key_of(folder_of(place))
     let failures = failures_of(held, folder_key)
     // One task reads the folder and the others wait for it: many requests at once would soon be refused.
-    let found = locks[std.hash.crc32c(std.bytes.of_str(folder_key)).to_u64() % LOCKS].with { mut _reading => read_ahead(token, held, place, failures)? }
+    let found = locks[lock_of(folder_key)].with { mut _reading => read_ahead(token, held, place, failures)? }
     if found is .Some(named) { return named }
     let named = ask_about(token, place)?
     held.with { mut seen => seen.names.insert(key_of(place), named.clone()) }

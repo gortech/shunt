@@ -24,8 +24,11 @@ pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Cloc
     fn start_set() -> u64 { start_in(state, 0) }
     fn start_inside(set: u64) -> u64 { start_in(state, set) }
     fn discard_set(set: u64) { forget_set(state, set) }
-    fn close_set(set: u64) -> Departures { close_changes(log, state, set) }
+    fn close_set(set: u64) -> Departures { close_changes(folders, log, state, set) }
     fn send_change(change: Departure, leaving: Set<str>) -> Option<Cause> { send_departure(folders, log, state, change, leaving) }
+    fn pack(list: Vec<Departure>) -> Shipment { pack_departures(folders, state, list) }
+    fn store_file(shipment: Shipment, i: u64) -> Result<Writer.Content, Cause.Why> { try store_large(folders, state, shipment, i) }
+    fn deliver(shipment: Shipment) -> Vec<Option<Cause>> { deliver_departures(folders, log, state, shipment.clone()) }
     fn hold(change: Departure, why: str) -> Cause { cause_of(log, "publish", change.node.path, change.node.file.source, .Held(why.clone())) }
     fn end_changes(all: Departures) { end_departures(state, all.list) }
 

@@ -24,11 +24,12 @@ pub const MINE: str = "from this program"
 /// The rules for changes that this source breaks, one per line. No line means that all is well.
 ///
 /// `reset` gives the server the file `f` with the text [[OLD]] and nothing else, `put` brings it into trouble,
-/// and `now` tells what a file has there.
-pub fn broken_writing_rules(source: str, address: str, reset: () -> (), put: (Trouble) -> (), now: (str) -> Option<str>) -> str needs { std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
+/// and `now` tells what a file has there. A source with `asks_first` reads what is there before it
+/// sends a change, so a lost connection then tells more, and a failure of the service itself tells less.
+pub fn broken_writing_rules(source: str, address: str, asks_first: bool, reset: () -> (), put: (Trouble) -> (), now: (str) -> Option<str>) -> str needs { std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
     let lines: Vec<str> = []
     for which in [shunt.Folder.Data.Newest, .Kept, .Recording("/data.lock")] {
-        for (op, trouble, want, left) in after_changes() {
+        for (op, trouble, want, left) in after_changes(asks_first) {
             let name = if op == "add" { "n" } else { "f" }
             reset()
             let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), writes: .Delete, data: which.clone(), retries: shunt.Folder.Retries { tries: 2 } }
@@ -53,7 +54,7 @@ pub fn broken_writing_rules(source: str, address: str, reset: () -> (), put: (Tr
     std.text.join(lines, "\n")
 }
 
-priv fn after_changes() -> Vec<(str, Trouble, str, str)> {
+priv fn after_changes(asks_first: bool) -> Vec<(str, Trouble, str, str)> {
     let out: Vec<(str, Trouble, str, str)> = [
         ("add", .None, "done", MINE), ("add", .Saved, "Changed", THEIRS), ("add", .LostAnswer, "done", MINE),
         ("replace", .None, "done", MINE), ("replace", .Saved, "Changed", THEIRS), ("replace", .Deleted, "Changed", "nothing"), ("replace", .LostAnswer, "done", MINE),
@@ -64,8 +65,8 @@ priv fn after_changes() -> Vec<(str, Trouble, str, str)> {
         out.push((op.clone(), .MayNotWrite, "Forbidden", left.clone()))
         out.push((op.clone(), .Refused, "Refused", left.clone()))
         // For a new name, shunt asks first whether it is a folder, so nothing was sent.
-        out.push((op.clone(), .NoConnection, if op == "add" { "Unreachable" } else { "nobody knows" }, left.clone()))
-        for status in [409u16, 429, 500, 503] { out.push((op.clone(), .Busy(status), "Busy $status", left.clone())) }
+        out.push((op.clone(), .NoConnection, if op == "add" || asks_first { "Unreachable" } else { "nobody knows" }, left.clone()))
+        for status in [409u16, 429, 500, 503] { out.push((op.clone(), .Busy(status), if asks_first && status >= 500 { "nobody knows" } else { "Busy $status" }, left.clone())) }
     }
     out
 }

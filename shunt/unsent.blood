@@ -24,6 +24,10 @@ pub shareable service SetFiles {
     fn discard_set(set: u64);
     fn close_set(set: u64) -> Departures;
     fn send_change(change: Departure, leaving: Set<str>) -> Option<Cause>;
+    /// First [[pack]], then [[store_file]] for each large one, then [[deliver]].
+    fn pack(list: Vec<Departure>) -> Shipment;
+    fn store_file(shipment: Shipment, i: u64) -> Result<Writer.Content, Cause.Why>;
+    fn deliver(shipment: Shipment) -> Vec<Option<Cause>>;
     fn hold(change: Departure, why: str) -> Cause;
     fn end_changes(all: Departures);
 }
@@ -53,10 +57,10 @@ pub fn discard(move changes: Changes) needs { SetFiles } {
     SetFiles.discard_set(set)
 }
 
-/// Sends the changes, 32 files at a time, and returns what did not arrive: none means that everything did.
-/// A failure does not stop the others, but files are deleted only if everything else has arrived. Files that
-/// arrived stay. Run the work again to send the rest, but
-/// work that renames or deletes must first look what is already done.
+/// Sends the changes, and returns what did not arrive: none means that everything did. Some sources, such as
+/// Hugging Face, get all their files in one step, or none. The others get 32 files at a time, and a failure
+/// does not stop the rest. Files are deleted only if everything else has arrived. Files that arrived stay. Run
+/// the work again to send the rest, but work that renames or deletes must first look what is already done.
 ///
 /// Nothing is sent while a changed file is still open for writing. Afterwards the set is over in any case.
 pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.Tasks } {
@@ -65,17 +69,60 @@ pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.
     let failed: Map<u64, Cause> = Map.new()
     for step in all.steps {
         let ready: Vec<u64> = []
-        for i in step {
-            let missing = if i < all.after.len() { all.after[i].find { other => failed.contains(other) } } else { failed.keys().get_cloned(0) }
-            if missing is .Some(other) { failed.insert(i, SetFiles.hold(all.list[i], "${all.list[other].node.path} did not arrive")) } else { ready.push(i) }
+        let together: Vec<Unit> = []
+        for at in step {
+            let unit: view Unit = all.units[at]
+            let missing = if unit.deletes { failed.keys().get_cloned(0) } else { first_failed(all, unit, failed) }
+            if missing is .Some(other) {
+                for i in unit.files { failed.insert(i, SetFiles.hold(all.list[i], "${all.list[other].node.path} did not arrive")) }
+            } else if unit.together { together.push(unit.to_owned()) } else { ready.push(unit.files[0]) }
         }
         let answers = std.tasks.for_n_bounded(ready.len(), 32) { n => SetFiles.send_change(all.list[ready[n]], all.leaving) }
         for n in 0..ready.len() { if answers[n] is .Some(cause) { failed.insert(ready[n], cause.clone()) } }
+        for unit in together {
+            let said = send_unit(unit.files.map { i => all.list[i].clone() })
+            for n in 0..said.len() { if said[n] is .Some(cause) { failed.insert(unit.files[n], cause.clone()) } }
+        }
     }
     SetFiles.end_changes(all)
     let out = all.failed.clone()
     for i in 0..all.list.len() { if failed.lookup(i) is .Some(cause) { out.push(cause) } }
     out
+}
+
+priv fn first_failed(all: Departures, unit: Unit, failed: Map<u64, Cause>) -> Option<u64> {
+    for other in unit.after { for i in all.units[other].files { if failed.contains(i) { return .Some(i) } } }
+    .None
+}
+
+/// Sends the files of a place that changes in one step. The large ones are stored first, in groups, so that
+/// a set can be larger than the memory.
+priv fn send_unit(list: Vec<Departure>) -> Vec<Option<Cause>> needs { SetFiles, std.tasks.Tasks } {
+    let shipment = SetFiles.pack(list)
+    for group in groups_of(shipment.large) {
+        if !shipment.failed.is_empty() { break }
+        let stored = std.tasks.for_n_bounded(group.len(), GROUP_FILES) { n => SetFiles.store_file(shipment, group[n]) }
+        for n in 0..group.len() { put_stored(mut shipment, group[n], stored[n]) }
+    }
+    SetFiles.deliver(shipment)
+}
+
+const GROUP_FILES: u64 = 8
+const GROUP_BYTES: u64 = 1_000_000_000
+
+/// Large files that can be in memory at the same time. A very large one goes alone.
+priv fn groups_of(large: Vec<(u64, u64)>) -> Vec<Vec<u64>> {
+    let groups: Vec<Vec<u64>> = []
+    let room: u64 = 0
+    for (i, size) in large {
+        if groups.is_empty() || size > room || groups[groups.len() - 1].len() == GROUP_FILES {
+            groups.push([])
+            room = GROUP_BYTES
+        }
+        groups[groups.len() - 1].push(i)
+        room = std.u64.saturating_sub(room, size)
+    }
+    groups
 }
 
 /// The files of the installed [[Remote]] with the changes of one set. Reading, writing, renaming and deleting

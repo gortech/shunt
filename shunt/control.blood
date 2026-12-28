@@ -33,7 +33,7 @@ priv fn abilities_at(folders: CheckedFolders, path: str) -> Abilities needs { So
     let folder: view Folder = folders.list[i]
     let .Some(can) = abilities_of(folder)? else { fail unusable(folder, "no source named `${folder.source}` is installed") }
     // The start has refused `listing: true` on a source without listings. Parts of a file cannot be compared with the checksum of the whole.
-    Abilities { listing: folder.listing, checksums: can.checksums && folder.fetch is .Whole, writes: folder.writes, checks_deleting: folders.checks_deleting[i], ..can }
+    Abilities { listing: folder.listing, checksums: can.checksums && folder.fetch is .Whole, writes: folder.writes, checks_deleting: folders.checks[i].deleting, ..can }
 }
 
 /// A folder whose source is not installed passes, because a locked one with all its files needs none.
@@ -44,7 +44,7 @@ priv fn usable_folders() -> CheckedFolders needs { FolderList, Source, Writer, s
         let .Some(can) = abilities_of(folder)? else { continue }
         if folder.listing && !can.listing { fail unusable(folder, "`listing: true`, but the source `${folder.source}` cannot list folders") }
         if folder.fetch is .Pieces && can.versions is .Never { fail unusable(folder, "`fetch: .Pieces`, but the source `${folder.source}` never gives versions") }
-        if !(folder.writes is .Nothing) { folders.checks_deleting[i] = tested(folder)?.deleting }
+        if !(folder.writes is .Nothing) { folders.checks[i] = tested(folder)? }
     }
     folders
 }
@@ -53,7 +53,7 @@ priv fn usable_folders() -> CheckedFolders needs { FolderList, Source, Writer, s
 priv fn tested(folder: Folder) -> Writer.Checks needs { Writer, std.sys.Clock } fails { Folder.Error } {
     let checks = ask_again(folder) { => try Writer.checks(top_of(folder), folder.writes) } catch {
         Source.Error.NoSource => fail unusable(folder, "it is writable, but the source `${folder.source}` can only read"),
-        why => fail unusable(folder, "it is writable, but the source `${folder.source}` did not pass the test that it checks for changes: $why"),
+        why => fail unusable(folder, "it is writable, but the source `${folder.source}` cannot be changed: $why"),
     }
     if !checks.replacing { fail unusable(folder, "it is writable, but the source `${folder.source}` replaces files without checking whether somebody has changed them") }
     if folder.writes is .Delete && folder.strict && !checks.deleting {

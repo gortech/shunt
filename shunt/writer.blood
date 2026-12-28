@@ -1,10 +1,13 @@
 namespace shunt
 
 /// Which changes a service makes only if nobody else has changed the file.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Writer.Checks {
     pub replacing: bool
     pub deleting: bool
+    /// Changes in all folders of this source with the same text are made in one step, or none of them is.
+    /// They go to [[Writer.change_together]]. Without a text, each file goes to [[Writer.change]].
+    pub together: Option<str> = .None
 }
 
 /// One file that is added, replaced or deleted.
@@ -19,6 +22,49 @@ pub struct Writer.Change {
     pub like: Option<(Source.Place, Source.Described)>
 }
 
+/// A file that is going to be changed together with others, as far as the source must know it to tell
+/// whether it is large.
+pub struct Writer.Sample {
+    pub file: Source.Place
+    pub size: u64
+    /// Its first bytes, at most [[Writer.SAMPLE]].
+    pub start: Vec<u8>
+}
+
+pub const Writer.SAMPLE: u64 = 512
+
+/// What becomes of a file that is changed together with others.
+pub enum Writer.Content {
+    /// The whole new content.
+    Bytes(Vec<u8>)
+    /// The new content is at the source already, under the key that [[Writer.store]] gave.
+    Stored { key: str, size: u64 }
+    /// It stays the same. The change must fail if it is not at the version in `was` any more.
+    Same
+    Gone
+}
+
+/// One file of a change that is made together.
+pub struct Writer.Part {
+    pub file: Source.Place
+    pub content: Writer.Content
+    /// What the program saw. Without it, nothing was there.
+    pub was: Option<Source.Described>
+    /// The file that this one is a copy of, or was before it was renamed.
+    pub origin: Option<Source.Place> = .None
+}
+
+/// Why files were not changed together. None of them was, unless the cause is `MayHaveArrived`.
+@derive(Eq, Show)
+pub struct Writer.Failure {
+    pub why: Cause.Why
+    /// The place in the list of the file that was the reason.
+    pub at: Option<u64> = .None
+    /// Nobody knows whether the change was made, on top of this state of the source. shunt gives it back
+    /// with every later try.
+    pub base: Option<str> = .None
+}
+
 /// The other half of a [[Source]] that can write. It has the same name, belongs in the same layer, and
 /// passes on in the same way what is not for it. A source that only reads does without.
 pub shareable service Writer {
@@ -26,12 +72,29 @@ pub shareable service Writer {
     /// service gives no clear answer.
     fn checks(folder: Source.Place, level: Folder.Level) -> Writer.Checks fails { Source.Error };
 
-    /// Makes these changes at the source with this name, and returns what is there now, or nothing after a
-    /// deletion, in the same order. It must not follow a redirect.
+    /// Makes this change, and returns what is there now, or nothing after a deletion. It must not follow a
+    /// redirect.
     ///
     /// `Changed` means that something else was there, and that nothing was changed. After `Unreachable`, `Busy`
     /// or `BadReply`, shunt looks at the file, because it may have arrived.
-    fn change(source: str, changes: Vec<Writer.Change>) -> Vec<Option<Source.Described>> fails { Source.Error };
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error };
+
+    /// Whether each of these files, all in one place, must be stored before the change that names it. shunt
+    /// asks this and the next two only when `checks` gave a text.
+    fn large(source: str, files: Vec<Writer.Sample>) -> Vec<bool> fails { Writer.Failure };
+
+    /// Brings the content of one large file to the source, where nobody sees it yet, and returns the key for
+    /// the change.
+    fn store(file: Source.Place, bytes: Vec<u8>) -> str fails { Source.Error };
+
+    /// Makes all these changes in one step, or none, and returns for each what is there now, in the same order,
+    /// and nothing for a deletion. A file that has its new content already, or is already gone, is fine. If
+    /// nothing is left to do, it changes nothing.
+    ///
+    /// shunt tries again after `Busy` and `Unreachable`. With a `base`, an earlier try may have arrived. Then
+    /// it may send again only while the source is still in that state. Otherwise it only looks whether
+    /// everything is there, and fails with `MayHaveArrived` if not.
+    fn change_together(source: str, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure };
 
     /// Whether the file has exactly these bytes, at the version in `known`. `.None` when the service has no
     /// checksum that tells: shunt then downloads the file.

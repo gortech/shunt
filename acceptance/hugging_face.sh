@@ -55,7 +55,15 @@ owner_of "$other" >/dev/null
 # Set before the dataset is made, so that it is removed even if this stops halfway.
 repo=$owner/shunt-check-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 hf repos create --type dataset --private "$repo"
+hf repos tag create --type dataset "$repo" v1
 
 cd "$(dirname "$0")/.."
-HF_TOKEN="$writer" SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" SHUNT_HF_REPO="$repo" SHUNT_HF_TOOL="$tool" \
-    blood test "acceptance.a private Hugging Face repository is like a local folder, for a token that may read it"
+check() {
+    HF_TOKEN="$writer" SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" SHUNT_HF_REPO="$repo" SHUNT_HF_TOOL="$tool" blood test "$1"
+}
+# One after the other, because they count commits. The second one also runs if the first one fails.
+status=0
+check "acceptance.a private Hugging Face repository is like a local folder, for a token that may read it" || status=1
+check "acceptance.a private Hugging Face repository is written to, one commit for each set" || status=1
+[ "$status" = 0 ] && echo "Everything passed"
+exit "$status"

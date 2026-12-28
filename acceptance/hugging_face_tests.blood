@@ -76,6 +76,118 @@ test "a private Hugging Face repository is like a local folder, for a token that
     }
 }
 
+@derive(std.Json)
+priv struct HubCommit { title: str }
+
+/// The messages of all commits, the newest first.
+priv fn real_commits() -> Vec<str> needs { std.sys.Env, http.Client } {
+    let request = http.ClientRequest.get("https://huggingface.co/api/datasets/${hugging_face("REPO")}/commits/main?limit=100")
+    request.headers.set("Authorization", "Bearer ${hugging_face("TOKEN")}") catch { _ => return ["no token"] }
+    let reply = http.Client.execute(request) catch { _ => return ["no answer"] }
+    let commits = std.json.decode<Vec<HubCommit>>(std.text.from_utf8_lossy(reply.body)) catch { _ => return ["status ${reply.status}"] }
+    commits.map { one => one.title.clone() }
+}
+
+/// The messages of the commits since there were `before`.
+priv fn commits_since(before: u64) -> str needs { std.sys.Env, http.Client } {
+    let all = real_commits()
+    if all.len() < before { return "fewer commits than before: $all" }
+    std.text.join(all[..all.len() - before].to_vec(), ", ")
+}
+
+/// Saves these files in one set. A name without a content is deleted.
+priv fn save_together(files: Vec<(str, Option<Vec<u8>>)>) -> str needs { shunt.Control, shunt.SetFiles, std.tasks.Tasks, std.sys.Fs } {
+    let changes = shunt.start()
+    let saved = provide { shunt.Unsent(changes.inside()) } {
+        try {
+            for (name, bytes) in files {
+                if bytes is .Some(new) { std.sys.Fs.write("/data/$name", new)? } else { std.sys.Fs.remove("/data/$name")? }
+            }
+        }
+    }
+    let failed = shunt.publish(move changes)
+    if saved is .Err(why) { return "$why ${shunt.Control.last_causes(1)}" }
+    if failed.is_empty() { "arrived" } else { std.text.join(failed.map { cause => "${cause.path}: ${cause.why}" }, "; ") }
+}
+
+priv fn same_there(files: Vec<(str, Option<Vec<u8>>)>) -> str needs { shunt.Control, std.sys.Fs } {
+    let wrong = files.filter { file => (try std.sys.Fs.read("/data/${file.0}")).ok() != file.1 }
+    std.text.join(wrong.map { file => "${file.0} is different" }, ", ")
+}
+
+@tag("huggingface")
+@timeout(ms: 1_200_000)
+test "a private Hugging Face repository is written to, one commit for each set" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let theirs = tmp.join("theirs")?
+        let database = tmp.join("items.db")?
+        make_database(database, "old", 20_000)?
+        let rows = std.sys.Fs.read(database)?
+        std.sys.write_text(theirs, "*.ignored\n")?
+        upload_to_hub(theirs, ".gitignore")?
+        std.sys.write_text(theirs, THEIRS)?
+
+        let odd = "a b+c&#%41é;@1.txt"
+        let config = shunt.hf.Config { token: .Some(std.Redacted.new(hugging_face("TOKEN"))) }
+        let folder = shunt.Folder { path: "/data", source: "hub", address: "hf://datasets/${hugging_face("REPO")}", writes: .Delete, listing: true, retries: shunt.Folder.Retries { tries: 5 } }
+        let wrong: Vec<str> = []
+        provide { shunt.Folders([folder.clone()]), shunt.hf.Source("hub", config.clone()), shunt.Remote } {
+            let files: Vec<(str, Option<Vec<u8>>)> = [
+                ("out/$odd", .Some(std.bytes.of_str("odd"))), ("out/notes.txt", .Some(std.bytes.of_str("notes"))), ("out/large.txt", .Some(numbers(12_000_000))),
+                ("out/table.parquet", .Some(numbers(300))), ("out/empty.txt", .Some([])), ("out/empty.parquet", .Some([])),
+                ("out/items.db", .Some(rows)), ("out/folder/x", .Some(std.bytes.of_str("x"))),
+            ]
+            let before = real_commits().len()
+            compare(mut wrong, "save a set", .Ok(save_together(files)), "arrived")
+            compare(mut wrong, "read it at once", .Ok(same_there(files)), "")
+            compare(mut wrong, "its commits", .Ok(commits_since(before)), "Change 8 files")
+            compare(mut wrong, "save it again", .Ok(save_together(files)), "arrived")
+            compare(mut wrong, "the commits after that", .Ok(commits_since(before)), "Change 8 files")
+
+            before = real_commits().len()
+            compare(mut wrong, "replace", try { std.sys.write_text("/data/out/$odd", "odder")?; std.text.from_utf8_lossy(std.sys.Fs.read("/data/out/$odd")?) }, "odder")
+            compare(mut wrong, "rename", try { std.sys.Fs.rename("/data/out/large.txt", "/data/out/moved.txt")?; "${std.sys.Fs.read("/data/out/moved.txt")? == numbers(12_000_000)} ${std.sys.Fs.exists("/data/out/large.txt")?}" }, "true false")
+            compare(mut wrong, "delete", try { std.sys.Fs.remove("/data/out/table.parquet")?; "${std.sys.Fs.exists("/data/out/table.parquet")?}" }, "false")
+            compare(mut wrong, "their commits", .Ok(commits_since(before)), "Delete out/table.parquet, Rename out/large.txt to out/moved.txt, Update out/$odd")
+
+            before = real_commits().len()
+            let swapped: Vec<(str, Option<Vec<u8>>)> = [("out/notes.txt", .None), ("out/notes.txt/y", .Some(std.bytes.of_str("y"))), ("out/folder/x", .None), ("out/folder", .Some(std.bytes.of_str("file")))]
+            compare(mut wrong, "a file becomes a folder, and a folder a file", .Ok(save_together(swapped)), "arrived")
+            compare(mut wrong, "read them", .Ok(same_there([("out/notes.txt/y", .Some(std.bytes.of_str("y"))), ("out/folder", .Some(std.bytes.of_str("file")))])), "")
+            compare(mut wrong, "the commits for them", .Ok(commits_since(before)), "Change 4 files")
+
+            // Hugging Face's own tool leaves out what `.gitignore` names, without an error.
+            let ignored: Vec<(str, Option<Vec<u8>>)> = [("out/a.ignored", .Some(std.bytes.of_str("a"))), ("out/b.txt", .Some(std.bytes.of_str("b")))]
+            compare(mut wrong, "save a file that .gitignore names", .Ok(save_together(ignored)), "arrived")
+            compare(mut wrong, "read it", .Ok(same_there(ignored)), "")
+
+            // Another program commits another file, and then the same one, after this one has looked.
+            let changes = shunt.start()
+            let saved = provide { shunt.Unsent(changes.inside()) } { try { std.sys.write_text("/data/out/b.txt", MINE)? } }
+            let uploaded: Option<()> = try upload_to_hub(theirs, "out/other.txt")
+            compare(mut wrong, "publish after a commit of another file", .Ok("${shunt.publish(move changes)}"), "[]")
+            assert uploaded is .Some(_)
+            compare(mut wrong, "read both", try { saved?; "${std.sys.Fs.read("/data/out/b.txt")? == std.bytes.of_str(MINE)} ${std.sys.Fs.read("/data/out/other.txt")? == std.bytes.of_str(THEIRS)}" }, "true true")
+            upload_to_hub(theirs, "out/b.txt")?
+            compare(mut wrong, "save after a commit of the same file", try { std.sys.write_text("/data/out/b.txt", "mine again")?; "saved" }, "why: Changed")
+            compare(mut wrong, "read theirs", try { std.text.from_utf8_lossy(std.sys.Fs.read("/data/out/b.txt")?) }, THEIRS)
+        }
+        let refused: Vec<(str, shunt.Folder, str, str)> = [
+            ("a tag", shunt.Folder { address: "${folder.address}@v1", ..folder.clone() }, hugging_face("TOKEN"), "is a tag"),
+            ("a branch that is not there", shunt.Folder { address: "${folder.address}@nothing", ..folder.clone() }, hugging_face("TOKEN"), "no branch"),
+            ("a token without permission", folder.clone(), hugging_face("OTHER"), "cannot be changed"),
+        ]
+        for (what, where, token, want) in refused {
+            let why = provide { shunt.Folders([where.clone()]), shunt.hf.Source("hub", shunt.hf.Config { token: .Some(std.Redacted.new(token.clone())) }), shunt.Remote } { "it started" } catch { shunt.Folder.Error { why, .. } => why }
+            if !why.contains(want) { wrong.push("$what: $why, not $want") }
+        }
+        for line in wrong { std.sys.Stdio.eprintln(line) }
+        assert wrong.is_empty()
+    }
+}
+
 /// Calls itself `curl`, because Hugging Face's S3 service redirects only some programs.
 priv layer AsCurl: http.Client needs { http.Client } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {

@@ -21,10 +21,7 @@ priv fn like(change: shunt.Writer.Change, origin: str) -> shunt.Writer.Change {
 }
 
 priv fn make(change: shunt.Writer.Change) -> Result<Option<shunt.Source.Described>, shunt.Source.Error> needs { shunt.Writer } {
-    match try shunt.Writer.change("s3", [change.clone()]) {
-        .Ok(done) => .Ok(done[0].clone()),
-        .Err(why) => .Err(why.clone()),
-    }
+    try shunt.Writer.change(change)
 }
 
 priv fn sent_header(at: u64, name: str) -> Option<str> needs { http.ClientStubCtrl } {
@@ -230,7 +227,7 @@ test "what is for another source is passed on" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
         let elsewhere = shunt.Source.Place { source: "other", address: "s3://b", name: "f" }
         assert (try shunt.Writer.checks(elsewhere.clone(), .Add)) == .Err(.NoSource)
-        assert (try shunt.Writer.change("other", [put("f", .None)])) is .Err(.NoSource)
+        assert (try shunt.Writer.change(shunt.Writer.Change { file: elsewhere.clone(), ..put("f", .None) })) is .Err(.NoSource)
         assert (try shunt.Writer.same(elsewhere, known("\"v1\""), std.bytes.of_str("hello"))) == .Err(.NoSource)
         assert http.ClientStubCtrl.request_count() == 0
     }

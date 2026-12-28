@@ -75,8 +75,7 @@ pub struct Folder {
 
 priv struct CheckedFolders {
     list: Vec<Folder>
-    /// For each folder, whether its service checks for changes when it deletes.
-    checks_deleting: Vec<bool>
+    checks: Vec<Writer.Checks>
 }
 
 /// How [[Remote]] gets the folders from [[Folders]]. Programs do not need it.
@@ -104,7 +103,13 @@ pub layer Folders(list: Vec<Folder>): FolderList, Source, Writer fails { Folder.
 
     fn checks(_folder: Source.Place, _level: Folder.Level) -> Writer.Checks fails { Source.Error } { fail .NoSource }
 
-    fn change(_source: str, _changes: Vec<Writer.Change>) -> Vec<Option<Source.Described>> fails { Source.Error } { fail .NoSource }
+    fn change(_change: Writer.Change) -> Option<Source.Described> fails { Source.Error } { fail .NoSource }
+
+    fn large(_source: str, _files: Vec<Writer.Sample>) -> Vec<bool> fails { Writer.Failure } { fail Writer.Failure { why: .Source(.NoSource) } }
+
+    fn store(_file: Source.Place, _bytes: Vec<u8>) -> str fails { Source.Error } { fail .NoSource }
+
+    fn change_together(_source: str, _parts: Vec<Writer.Part>, _base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } { fail Writer.Failure { why: .Source(.NoSource) } }
 
     fn same(_file: Source.Place, _known: Source.Described, _bytes: [u8]) -> Option<bool> fails { Source.Error } { fail .NoSource }
 }
@@ -145,7 +150,7 @@ priv fn checked_folders(list: Vec<Folder>) -> CheckedFolders fails { Folder.Erro
         }
         checked.push(Folder { path: clean, ..folder.clone() })
     }
-    CheckedFolders { checks_deleting: checked.map { _ => false }, list: checked }
+    CheckedFolders { checks: checked.map { _ => Writer.Checks { replacing: false, deleting: false } }, list: checked }
 }
 
 priv fn lockfile_of(folder: Folder) -> Option<str> {

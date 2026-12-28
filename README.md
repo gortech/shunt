@@ -31,7 +31,7 @@ provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } 
 [examples/read](examples/read/main.blood) is the complete program. For another kind of storage, only the source and the
 address change. When something fails, [ask shunt why](#when-something-fails).
 
-Remote files are only read, unless you [allow more](#writing) for a folder. That works for S3 and Google.
+Remote files are only read, unless you [allow more](#writing) for a folder. That works for S3, Google and Hugging Face.
 
 shunt is at an early stage, so its API can change at any time.
 
@@ -71,7 +71,7 @@ What each of them can do:
 | Websites | no | if the site sends a strong `ETag` | no | no | if the site sends `Last-Modified` | no |
 | S3 | yes | if the service sends a strong `ETag`, as Amazon does | no | no | yes | yes |
 | Google | yes | yes | if the bucket [keeps old versions](#old-versions) | yes | yes | yes |
-| Hugging Face | yes | yes | as long as the repository's history has it | yes | yes: when it was last committed | no |
+| Hugging Face | yes | yes | as long as the repository's history has it | yes | yes: when it was last committed | yes |
 
 A file without a date, and every folder, has the date 1 January 1970.
 
@@ -220,8 +220,9 @@ the version that the program saw last. If it never looked at the file, that is t
 - It works for `write`, `write_text`, `write_atomic`, `write_durable`, `AtomicFile`, copying one file, and with `.Delete`
   also for `remove` and `rename`. Everything else needs [a set of changes](#many-changes-together), such as writing in
   the middle of a file, or deleting a whole folder.
-- A replaced, renamed or copied file keeps its content type, its caching rule and the notes that people added to it. Its
-  tags, its own access rules, its storage class, its own encryption key and an S3 website redirect are lost.
+- On S3 and Google, a replaced, renamed or copied file keeps its content type, its caching rule and the notes that people
+  added to it. Its tags, its own access rules, its storage class, its own encryption key and an S3 website redirect are
+  lost.
 - On S3, if somebody edits these details at the same moment as the program replaces the file, their edit is lost.
 - A file that already has the same content is not sent again.
 - If the answer to an upload gets lost, shunt looks whether the file has arrived.
@@ -256,9 +257,11 @@ fn add_month(rows: str) -> Vec<shunt.Cause> needs { std.sys.Fs, shunt.Control, s
   files.
 - If the code inside fails, `discard` throws its changes away. A program that forgets both `publish` and `discard` does
   not compile.
-- `publish` sends 32 files at a time and returns what did not arrive. An empty list means that everything did.
-- Storage services cannot change several files in one step. So others can see some of the new files before the rest, and
-  after a failure some have arrived. Run the work again: what has arrived is not sent twice.
+- `publish` returns what did not arrive. An empty list means that everything did.
+- On Hugging Face, all files arrive in one commit, or none of them does. If one file cannot be sent, the others are
+  `Held`.
+- S3 and Google cannot change several files in one step. shunt sends 32 at a time, so others can see some of the new files
+  before the rest, and after a failure some have arrived. Run the work again: what has arrived is not sent twice.
 - Work that renames or deletes must first look what is already done. For example, it renames `data.csv` to `old.csv` only if
   there is no `old.csv` yet. Otherwise the second run would replace `old.csv` with the new data.
 - Files are deleted last, and only if everything else has arrived. If you renamed a file and wrote a new one under its old
@@ -290,7 +293,7 @@ file do not fit together, and rows can be lost.
 shunt sends every change with a condition, such as "only if the file still has this version". The service itself checks it,
 so nobody can be faster. But not every service does:
 
-- **Amazon and Google** say in their manuals that they check it for adding, replacing and deleting.
+- **Amazon, Google and Hugging Face** say in their manuals that they check it for adding, replacing and deleting.
 - **MinIO** checks it for adding and replacing. We tested this. It ignores it for deleting.
 - **Other services** are tested by shunt when the program starts, with a request that must be refused. If one ignores
   the condition for replacing, or gives no clear answer, the program does not start, and an empty file such as
@@ -313,7 +316,7 @@ Besides [the reasons from the source](#when-something-fails), these can come up:
 | `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Look at the file later, or save it again. |
 | `BothNames` | A renamed file is there under its new name, and the old one can still be there, too. | Look at the old one. If it is there and nobody has saved it again, delete it. |
 | `StillOpen` | A changed file was still open for writing, so nothing was sent. | Close it before publishing. |
-| `Held` | The file was not sent, because another one that must come first did not arrive. Or files swapped their names, which cannot be sent safely. | Run the work again. Swap names in two sets. |
+| `Held` | The file was not sent, because another one that belongs to it or must come first did not arrive. Or files swapped their names, which only Hugging Face can do safely, within one repository. | Look at the reason of the other file. Swap names in two sets. |
 | `SetIsOver` | The set was already published or discarded. | Start a new one. |
 | `Exists` | A file or folder with this name is in the way. | Choose another name. |
 | `NoVersion` | The source gives no version, so shunt could not notice other changes. | Delete the file there and add it again. |
@@ -438,7 +441,7 @@ To open a version yourself, add `versions_in_names: true` to `Config` and write 
 
 ## Hugging Face
 
-`shunt.hf` reads models, datasets and Spaces. Public ones need no token:
+`shunt.hf` reads and writes models, datasets and Spaces. Public ones need no token:
 
 ```blood
 provide {
@@ -478,9 +481,9 @@ provide {
 - Hugging Face limits the number of requests. A token raises the limit. A full commit in the address needs far fewer:
   with 100 files in a folder, 1 request tells shunt about all of them, and with 1,000 files, 10. In a folder with more
   than 1,000 entries, each file that is opened costs one more. If you list it first, it is one for every 100 entries.
-- Make a token that can only read, at <https://huggingface.co/settings/tokens>. It is used only for the folders of its
-  own source. shunt does not look for a token, save it or show it in an error, and it never tries without one when a
-  token is refused.
+- Make a token at <https://huggingface.co/settings/tokens>, and let it only read unless you want to
+  [write](#writing-to-hugging-face). It is used only for the folders of its own source. shunt does not look for a token,
+  save it or show it in an error, and it never tries without one when a token is refused.
 - Hugging Face sends files from other servers, so this source always follows redirects. The token goes only to
   `huggingface.co`.
 - When Hugging Face refuses access, the cause has its reason. This is never taken for a missing file, and neither is an
@@ -494,6 +497,43 @@ provide {
   version back even without a local copy, as long as the repository's history has it.
 - Local copies are not encrypted, and reading them needs no token. After changing the account, use another source name or
   another local folder.
+
+### Writing to Hugging Face
+
+Set `writes` for the folder, and use a token that may write to this repository. Every change is a commit. Save files in
+[a set](#many-changes-together), and all of them go into one commit:
+
+```blood
+// shunt.Folder { path: "/data", source: "private", address: "hf://datasets/my-name/reports", writes: .Delete }
+let changes = shunt.start()
+let saved = provide { shunt.Unsent(changes.inside()) } {
+    try {
+        std.sys.write_text("/data/2026-12.csv", rows)?
+        std.sys.Fs.rename("/data/draft.md", "/data/README.md")?
+    }
+}
+let failed = shunt.publish(move changes)
+saved?
+```
+
+- Without a set, each saved file is a commit of its own. The history then gets long, a Space starts again after each one,
+  and Hugging Face refuses more commits when there were too many in an hour.
+- shunt writes the commit's message, such as `Add 2026-12.csv` or `Change 12 files`.
+- The address must name a branch that is there, or none for `main`. With a tag, a commit or `refs/pr/1`, the program does
+  not start.
+- If somebody else commits other files at the same time, shunt makes its commit after theirs. Only a change of the same
+  files gives `Changed`.
+- Hugging Face decides which files are large. shunt uploads them first, up to 8 at a time, and then makes the commit.
+  Running the work again does not upload them twice.
+- The small files of a commit must fit into memory together. Hugging Face advises at most 50 to 100 files in one commit.
+  With hundreds of large ones, the commit can take too long. Split them into several sets.
+- For a large set, use `retries: shunt.Folder.Retries { tries: 10 }`. Hugging Face refuses requests for some minutes when
+  there were too many.
+- `MayHaveArrived` means here that the commit got no answer, and that shunt could not find out whether it was made. Run
+  the work again: it sends only what is not there.
+- shunt cannot upload large files to repositories that take them only over Xet, Hugging Face's newer storage. The reason
+  is then `Refused`, and nothing is changed.
+- Hugging Face can change `.gitattributes` in the same commit, to note which files are large.
 
 ## Access tokens, retries and redirects
 
@@ -626,7 +666,8 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
 - `list` gives what is directly in a folder. Without listings, answer `CannotList`.
 - `abilities` says what your source can do. shunt checks the folder options against it.
 - To make it writable, let the same layer also provide `shunt.Writer`. [shunt/writer.blood](shunt/writer.blood) says what its
-  three functions have to do. A source that only reads does without.
+  functions have to do. If `checks` gives a text for `together`, shunt hands over all files of a set at once, for one
+  step. A source that only reads does without.
 - Pass requests for other source names on to `shunt.Source`, and to `shunt.Writer`, in all of them. Write them all out: with `..`, shunt does not
   notice that one is missing.
 - [When something fails](#when-something-fails) tells which failure to answer. `Busy` and `Refused` say nothing about the

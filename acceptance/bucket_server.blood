@@ -10,9 +10,11 @@ pub struct Bucket {
 
 pub layer Buckets(bucket: Shared<Mutex<Bucket>>): http.Client needs { http.Client, http.ClientStubCtrl } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
-        let reply = Shared.with_mutex(bucket) { mut b => if req.url.contains("googleapis.com") { from_google(mut b, req) } else { from_s3(mut b, req) } }
-        http.ClientStubCtrl.set_default_reply(.Some(move reply))
-        http.Client.open(req)?
+        // In one go, so that two requests at the same time do not get each other's reply.
+        Shared.with_mutex(bucket) { mut b =>
+            http.ClientStubCtrl.set_default_reply(.Some(if req.url.contains("googleapis.com") { from_google(mut b, req) } else { from_s3(mut b, req) }))
+            http.Client.open(req)?
+        }
     }
     ..
 }

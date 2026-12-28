@@ -32,10 +32,15 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
         shunt.Writer.Checks { replacing: true, deleting: true }
     }
 
-    fn change(source: str, changes: Vec<shunt.Writer.Change>) -> Vec<Option<shunt.Source.Described>> fails { shunt.Source.Error } {
-        if source != name { return shunt.Writer.change(source, changes)? }
-        provide { LiveLogin } { change_for(config, held, changes)? }
+    fn change(change: shunt.Writer.Change) -> Option<shunt.Source.Described> fails { shunt.Source.Error } {
+        if change.file.source != name { return shunt.Writer.change(change)? }
+        provide { LiveLogin } { change_for(config, held, change)? }
     }
+
+    // Each file is changed by itself here, so these are for other sources.
+    fn large(source: str, files: Vec<shunt.Writer.Sample>) -> Vec<bool> fails { shunt.Writer.Failure } { shunt.Writer.large(source, files)? }
+    fn store(file: shunt.Source.Place, bytes: Vec<u8>) -> str fails { shunt.Source.Error } { shunt.Writer.store(file, bytes)? }
+    fn change_together(source: str, parts: Vec<shunt.Writer.Part>, base: Option<str>) -> Vec<Option<shunt.Source.Described>> fails { shunt.Writer.Failure } { shunt.Writer.change_together(source, parts, base)? }
 
     fn same(file: shunt.Source.Place, known: shunt.Source.Described, bytes: [u8]) -> Option<bool> fails { shunt.Source.Error } {
         if file.source != name { return shunt.Writer.same(file, known, bytes)? }

@@ -1,0 +1,242 @@
+namespace shunt
+
+// Some sources change many files in one step, such as a commit. All files of such a place go this way, also
+// a single one.
+
+/// Where the new content of a file is.
+priv enum Load {
+    Bytes(Vec<u8>)
+    Draft(u64)
+    Gone
+}
+
+/// One file on its way to a place that changes together.
+priv struct Parcel {
+    folder: u64
+    path: str
+    file: Source.Place
+    load: Load
+    origin: Option<Source.Place> = .None
+    /// What must be there now. Without it, what the program has seen last.
+    was: Option<Seen> = .None
+}
+
+/// The files that one place gets in one step.
+priv struct Shipment {
+    op: str
+    list: Vec<Parcel>
+    /// The same files as the source gets them. Their bytes are added at the end.
+    parts: Vec<Writer.Part>
+    /// The files whose bytes must be stored before, and the size of each.
+    large: Vec<(u64, u64)>
+    /// Why files could not be sent. With one of these, nothing is.
+    failed: Map<u64, Cause.Why>
+}
+
+/// The text of the place that the folder belongs to, if its files change together.
+priv fn place_text(folders: CheckedFolders, folder: u64) -> Option<str> {
+    let .Some(text) = folders.checks[folder].together else { return .None }
+    .Some("${folders.list[folder].source}\n$text")
+}
+
+/// Sends files of one place outside of a set. Tasks that change the same files take turns.
+priv fn send_together(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move list: Vec<Parcel>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+    let turns = list.map { parcel => object_key(parcel.file) }
+    take_turns(state, turns)
+    defer end_turns(state, turns)
+    let shipment = packed(folders, state, op, move list)
+    for (i, _) in shipment.large.clone() { put_stored(mut shipment, i, try store_large(folders, state, shipment, i)) }
+    let answers = delivered(folders, state, mut shipment)
+    for i in 0..answers.len() {
+        if answers[i] is .Some(why) && !(why is .Held(_)) {
+            let parcel: view Parcel = shipment.list[i]
+            fail refuse(log, op, parcel.path, parcel.file.source, why.clone(), code_of(why))
+        }
+    }
+}
+
+/// Checks each file, and asks which ones are large.
+priv fn packed(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, move list: Vec<Parcel>) -> Shipment needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+    let shipment = Shipment { op: op.clone(), list, parts: [], large: [], failed: Map.new() }
+    let samples: Vec<Writer.Sample> = []
+    let asked: Vec<u64> = []
+    for i in 0..shipment.list.len() {
+        let parcel: view Parcel = shipment.list[i]
+        let part = Writer.Part { file: parcel.file.clone(), content: .Gone, was: .None, origin: parcel.origin.clone() }
+        try {
+            let (content, was) = checked_parcel(folders, state, op, parcel)?
+            if content is .Bytes(start) {
+                samples.push(Writer.Sample { file: parcel.file.clone(), size: size_of_load(state, parcel.load), start: start.clone() })
+                asked.push(i)
+            }
+            part.content = content
+            part.was = was
+        } catch { why => shipment.failed.insert(i, why) }
+        shipment.parts.push(move part)
+    }
+    if asked.is_empty() || !shipment.failed.is_empty() { return shipment }
+    let folder = most_patient(folders, shipment)
+    match try (ask_writer(folder) { => try Writer.large(shipment.list[0].file.source, samples) }) {
+        .Ok(answers) if answers.len() != asked.len() => fail_all(mut shipment, .Source(.BadReply("the source did not say for each file whether it is large"))),
+        .Ok(answers) => { for n in 0..asked.len() { if answers[n] { shipment.large.push((asked[n], samples[n].size)) } } },
+        .Err(failure) => {
+            if failure.at is .Some(n) && n < asked.len() { shipment.failed.insert(asked[n], failure.why.clone()) } else { fail_all(mut shipment, failure.why) }
+        },
+    }
+    shipment
+}
+
+priv fn fail_all(mut shipment: Shipment, why: Cause.Why) { for i in 0..shipment.list.len() { shipment.failed.insert(i, why.clone()) } }
+
+/// The content that the source gets, with only its first bytes, and what must be there now.
+priv fn checked_parcel(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> (Writer.Content, Option<Source.Described>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
+    let folder: view Folder = folders.list[parcel.folder]
+    let deletes = parcel.load is .Gone
+    if folder.writes is .Nothing || (deletes && folder.writes != .Delete) { fail .LevelTooLow }
+    let seen = parcel.was.clone() ?? (quietly { log => try basis(folder, log, state, 0, op, parcel.path, parcel.file) }?)
+    let .There(known) = seen else {
+        if !deletes { return (.Bytes(first_bytes(state, op, parcel)?), .None) }
+        // It was missing when the program looked, but another program can have added it.
+        let now_there = there_now(folder, parcel.file) catch { failure => fail unsent(failure) }
+        fail .Source(if now_there is .Some(_) { .Changed } else { .Missing })
+    }
+    if !deletes {
+        // The source compares it again with what is there when it makes the change.
+        if known.size == size_of_load(state, parcel.load) && is_same(folder, state, op, parcel, known)? { return (.Same, .Some(known)) }
+        if folder.writes is .Add { fail .LevelTooLow }
+    }
+    if known.version is .None { fail .NoVersion }
+    (if deletes { .Gone } else { .Bytes(first_bytes(state, op, parcel)?) }, .Some(known))
+}
+
+priv fn is_same(folder: Folder, state: Shared<Mutex<State>>, op: str, parcel: Parcel, known: Source.Described) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
+    let bytes = bytes_of(state, op, parcel)?
+    has_same(folder, parcel.file, known, bytes) catch { failure => fail unsent(failure) }
+}
+
+/// "Not found" would read as if nothing was wrong with the change.
+priv fn unsent(failure: Source.Error) -> Cause.Why { .Source(if failure is .Missing { .Changed } else { failure.clone() }) }
+
+priv fn size_of_load(state: Shared<Mutex<State>>, load: Load) -> u64 {
+    match load {
+        .Bytes(bytes) => bytes.len(),
+        .Draft(id) => Shared.with_mutex(state) { mut s => draft_size(s, id) },
+        .Gone => 0,
+    }
+}
+
+priv fn first_bytes(state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec<u8> needs { std.sys.Fs } fails { Cause.Why } {
+    match parcel.load {
+        .Bytes(bytes) => bytes[..std.num.min(bytes.len(), Writer.SAMPLE)].to_vec(),
+        .Draft(id) => {
+            let into = std.bytes.Bytes.new()
+            let got = quietly { log => try read_draft(log, state, op, parcel.path, id, 0, Writer.SAMPLE, mut into) }?
+            if got is .None { fail .SetIsOver }
+            std.bytes.Bytes.into_vec(move into)
+        },
+        .Gone => [],
+    }
+}
+
+priv fn bytes_of(state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec<u8> needs { std.sys.Fs } fails { Cause.Why } {
+    match parcel.load {
+        .Bytes(bytes) => bytes.clone(),
+        .Draft(id) => quietly { log => try draft_bytes(log, state, op, parcel.path, id) }?,
+        .Gone => [],
+    }
+}
+
+/// Runs something with a log of its own, for a caller that has more to say about a failure.
+priv fn quietly<T>(work: (Shared<Mutex<Log>>) -> Result<T, std.sys.IoError>) -> T fails { Cause.Why } {
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    match work(log) {
+        .Ok(done) => done,
+        .Err(_) => fail last_in(log, 1)[0].why.clone(),
+    }
+}
+
+priv fn store_large(folders: CheckedFolders, state: Shared<Mutex<State>>, shipment: Shipment, i: u64) -> Writer.Content needs { std.sys.Fs, std.sys.Clock, Writer } fails { Cause.Why } {
+    let parcel: view Parcel = shipment.list[i]
+    let bytes = bytes_of(state, shipment.op, parcel)?
+    let key = ask_again(folders.list[parcel.folder]) { => try Writer.store(parcel.file, bytes) } catch { failure => fail unsent(failure) }
+    .Stored { key, size: bytes.len() }
+}
+
+priv fn put_stored(mut shipment: Shipment, i: u64, stored: Result<Writer.Content, Cause.Why>) {
+    match stored {
+        .Ok(content) => { shipment.parts[i].content = content.clone() },
+        .Err(why) => shipment.failed.insert(i, why.clone()),
+    }
+}
+
+/// Makes the change, unless a file has failed already, and returns for each file why it did not arrive.
+priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut shipment: Shipment) -> Vec<Option<Cause.Why>> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+    let op = shipment.op.clone()
+    for i in 0..shipment.parts.len() {
+        if shipment.failed.is_empty() && shipment.parts[i].content is .Bytes(_) {
+            try { shipment.parts[i].content = .Bytes(bytes_of(state, op, shipment.list[i])?) } catch { why => shipment.failed.insert(i, why) }
+        }
+    }
+    if !shipment.failed.is_empty() { return held_back(shipment) }
+    let base: Option<str> = .None
+    let result = try (ask_writer(most_patient(folders, shipment)) { =>
+        let answer = try Writer.change_together(shipment.list[0].file.source, shipment.parts, base)
+        if answer is .Err(failure) && failure.base is .Some(state_there) { base = .Some(state_there.clone()) }
+        answer
+    })
+    let answers = match result {
+        .Ok(now) => {
+            // Sources come from anyone. A file without an answer must not count as arrived.
+            if now.len() != shipment.parts.len() || !answers_each(shipment, now) {
+                fail_all(mut shipment, .MayHaveArrived(.BadReply("the source did not say for each file what is there now")))
+                return held_back(shipment)
+            }
+            now
+        },
+        .Err(failure) => {
+            if base is .Some(_) {
+                // Whatever a later try said, the earlier one can still have arrived.
+                fail_all(mut shipment, .MayHaveArrived(if failure.why is .Source(why) | .MayHaveArrived(why) { why.clone() } else { Source.Error.Changed }))
+            } else if failure.at is .Some(i) && i < shipment.list.len() { shipment.failed.insert(i, failure.why.clone()) } else { fail_all(mut shipment, failure.why) }
+            return held_back(shipment)
+        },
+    }
+    let out: Vec<Option<Cause.Why>> = []
+    for i in 0..answers.len() { out.push(arrived(folders, state, op, shipment.list[i], shipment.parts[i].content, answers[i])) }
+    out
+}
+
+priv fn answers_each(shipment: Shipment, now: Vec<Option<Source.Described>>) -> bool {
+    for i in 0..now.len() { if (now[i] is .None) != (shipment.parts[i].content is .Gone) { return false } }
+    true
+}
+
+/// Brings what shunt remembers in line with a file that was changed. The others have arrived, whatever
+/// happens here.
+priv fn arrived(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel, content: Writer.Content, now: Option<Source.Described>) -> Option<Cause.Why> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+    let folder: view Folder = folders.list[parcel.folder]
+    try {
+        let bytes: Option<Vec<u8>> = if content is .Gone || !remembers(folder) { .None } else { .Some(bytes_of(state, op, parcel)?) }
+        // Some services change a file of their own that is sent to them, so these are not its bytes.
+        if bytes is .Some(sent) && now is .Some(known) && (try Writer.same(parcel.file, known, sent)) is .Ok(.Some(false)) { bytes = .None }
+        quietly { log => try after_change(folder, log, state, op, parcel.path, parcel.file, now, bytes) }?
+    } catch { why => return .Some(why) }
+    .None
+}
+
+priv fn held_back(shipment: Shipment) -> Vec<Option<Cause.Why>> {
+    let first = shipment.failed.keys().get_cloned(0) ?? 0
+    [.Some(shipment.failed.lookup(i) ?? .Held("${shipment.list[first].path} did not arrive")) for i in 0..shipment.list.len()]
+}
+
+priv fn most_patient(folders: CheckedFolders, shipment: Shipment) -> Folder {
+    let best = shipment.list[0].folder
+    for parcel in shipment.list { if folders.list[parcel.folder].retries.tries > folders.list[best].retries.tries { best = parcel.folder } }
+    folders.list[best].clone()
+}
+
+/// Like [[ask_again]], for questions that fail with a [[Writer.Failure]].
+priv fn ask_writer<T>(folder: Folder, question: () -> Result<T, Writer.Failure>) -> T needs { std.sys.Clock } fails { Writer.Failure } {
+    ask_while(folder, question, { failure => failure.why is .Source(why) | .MayHaveArrived(why) && passes(why) })?
+}

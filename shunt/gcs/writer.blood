@@ -29,9 +29,9 @@ priv struct Sum {
     md5: str = ""
 }
 
-priv fn change_for(config: Config, held: std.sync.Mutex<Held>, changes: Vec<shunt.Writer.Change>) -> Vec<Option<shunt.Source.Described>> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+priv fn change_for(config: Config, held: std.sync.Mutex<Held>, change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
     let token = token_for(config, held)?
-    provide { shunt.https.WithToken(SITE, token) } { [gcs_change(config, token, change)? for change in changes] }
+    provide { shunt.https.WithToken(SITE, token) } { gcs_change(config, token, change)? }
 }
 
 priv fn same_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Source.Place, known: shunt.Source.Described, bytes: [u8]) -> Option<bool> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {

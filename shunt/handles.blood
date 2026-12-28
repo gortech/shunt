@@ -261,19 +261,25 @@ priv fn lockfile_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Fol
 
 /// Asks a source, and asks again when it is busy or cannot be reached.
 priv fn ask_again<T>(folder: Folder, question: () -> Result<T, Source.Error>) -> T needs { std.sys.Clock } fails { Source.Error } {
+    ask_while(folder, question, { failure => passes(failure) })?
+}
+
+priv fn passes(failure: Source.Error) -> bool { failure is .Busy(_) | .Unreachable(_) }
+
+priv fn ask_while<T, E>(folder: Folder, question: () -> Result<T, E>, may_pass: E -> bool) -> Result<T, E> needs { std.sys.Clock } {
     // shortcut: a listing starts again at its first part, go on from the last one when large folders never get through
     let wait = folder.retries.first_wait_ms.to_i64()
     let tries_left = folder.retries.tries
     loop {
         let failure = match question() {
-            .Ok(answer) => return answer,
+            .Ok(answer) => return .Ok(answer),
             .Err(why) => why,
         }
         tries_left -= 1
-        if tries_left == 0 || !(failure is .Busy(_) | .Unreachable(_)) || std.tasks.scope_cancelled() { fail failure }
+        if tries_left == 0 || !may_pass(failure) || std.tasks.scope_cancelled() { return .Err(failure) }
         std.sys.Clock.sleep(std.time.millis(wait))
         // A cancelled task is not woken.
-        if std.tasks.scope_cancelled() { fail failure }
+        if std.tasks.scope_cancelled() { return .Err(failure) }
         wait *= 2
     }
 }

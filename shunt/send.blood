@@ -18,6 +18,11 @@ priv struct Outgoing {
 priv fn send(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move out: Outgoing, leaving: Set<str> = Set.new()) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     let folder: view Folder = folders.list[out.folder]
     let path = out.path.clone()
+    if folders.checks[out.folder].together is .Some(_) {
+        let load = if std.mem.take(mut out.bytes) is .Some(bytes) { Load.Bytes(bytes) } else { Load.Gone }
+        let origin = out.like.clone().map { move found => found.0 }
+        return send_together(folders, log, state, op, [Parcel { folder: out.folder, path, file: out.file.clone(), load, origin, was: out.was.clone() }])?
+    }
     if folder.writes is .Nothing || (out.bytes is .None && folder.writes != .Delete) { fail level_too_low(log, op, path, folder) }
     let turn = object_key(out.file)
     take_turn(state, turn)
@@ -31,24 +36,24 @@ priv fn send(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
         (_, .Some(known)) if out.bytes is .Some(_) => Option<(Source.Place, Source.Described)>.Some((out.file.clone(), known.clone())),
         _ => Option<(Source.Place, Source.Described)>.None,
     }
-    let changes: Vec<Writer.Change> = [Writer.Change { file: out.file.clone(), bytes: std.mem.take(mut out.bytes), was: was.clone(), like }]
+    let change = Writer.Change { file: out.file.clone(), bytes: std.mem.take(mut out.bytes), was: was.clone(), like }
     if was is .Some(known) {
-        if changes[0].bytes is .Some(bytes) {
+        if change.bytes is .Some(bytes) {
             if known.size == bytes.len() && (has_same(folder, out.file, known, bytes) catch { failure => fail not_sent(log, op, path, folder, failure) }) {
-                return after_change(folder, log, state, op, path, changes[0], was)?
+                return after_change(folder, log, state, op, path, change.file, was, change.bytes)?
             }
             if folder.writes is .Add { fail level_too_low(log, op, path, folder) }
         }
         if known.version is .None { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
-    } else if changes[0].bytes is .Some(_) {
+    } else if change.bytes is .Some(_) {
         check_name(folder, log, state, op, path, out.file, leaving)?
     } else {
         // It was missing when the program looked, but another program can have added it.
         let now_there = there_now(folder, out.file) catch { failure => fail not_sent(log, op, path, folder, failure) }
         fail if now_there is .Some(_) { not_sent(log, op, path, folder, .Changed) } else { source_failed(log, op, path, folder, .Missing) }
     }
-    let now = transmit(folder, log, op, path, folders.checks_deleting[out.folder], changes)?
-    after_change(folder, log, state, op, path, changes[0], now)?
+    let now = transmit(folder, log, op, path, folders.checks[out.folder].deleting, change)?
+    after_change(folder, log, state, op, path, change.file, now, change.bytes)?
 }
 
 priv fn level_too_low(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder) -> std.sys.IoError {
@@ -68,12 +73,11 @@ priv fn has_same(folder: Folder, file: Source.Place, known: Source.Described, by
 }
 
 /// Sends one change and returns what is there now. An answer that gets lost says nothing, so shunt then looks.
-priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, checks_deleting: bool, changes: Vec<Writer.Change>) -> Option<Source.Described> needs { std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
-    let change: view Writer.Change = changes[0]
+priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, checks_deleting: bool, change: Writer.Change) -> Option<Source.Described> needs { std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     // One of several tries can have arrived, even if the last one was refused.
     let is_unsure = false
     let failure = match try (ask_again(folder) { =>
-        let answer = try send_once(folder, checks_deleting, changes)
+        let answer = try send_once(folder, checks_deleting, change)
         if answer is .Err(.Changed | .Missing | .Unreachable(_) | .Busy(_) | .BadReply(_)) { is_unsure = true }
         answer
     }) {
@@ -97,14 +101,13 @@ priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, ch
     fail not_sent(log, op, path, folder, if is_as_before { failure } else { .Changed })
 }
 
-priv fn send_once(folder: Folder, checks_deleting: bool, changes: Vec<Writer.Change>) -> Option<Source.Described> needs { Source, Writer } fails { Source.Error } {
-    let change: view Writer.Change = changes[0]
+priv fn send_once(folder: Folder, checks_deleting: bool, change: Writer.Change) -> Option<Source.Described> needs { Source, Writer } fails { Source.Error } {
     if change.bytes is .None && !checks_deleting {
         // Before every try: another program can have saved the file again since the last one.
         let now = Source.describe(change.file) catch { failure => if counts_as_missing(folder, failure) { return .None } else { fail failure } }
         if change.was is .Some(known) && !same_bytes(now, known) { fail .Changed }
     }
-    Writer.change(change.file.source, changes)?[0].clone()
+    Writer.change(change)?
 }
 
 /// A service lets a file and a folder have the same name, but no local folder could hold both.
@@ -141,9 +144,8 @@ priv fn has_files(folder: Folder, place: Source.Place, leaving: Set<str>) -> boo
     false
 }
 
-/// Everything that shunt remembers gets in line with a change that has been made.
-priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, change: Writer.Change, now: Option<Source.Described>) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    let file: view Source.Place = change.file
+/// Everything that shunt remembers gets in line with a change that has been made. `bytes` are what was sent.
+priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, now: Option<Source.Described>, bytes: Option<Vec<u8>>) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let event = Shared.with_mutex(state) { mut s =>
         let event = next_number(mut s)
         s.sent.insert(object_key(file), event)
@@ -159,15 +161,18 @@ priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
         }
         event
     }
-    if folder.data is .Newest | .Locked(_) { return }
-    let what: Change = match (now, change.bytes) {
-        (.Some(known), .Some(bytes)) => .Set(kept_note(folder, log, state, op, path, file, with_date(folder, file, known), bytes)?),
+    if !remembers(folder) { return }
+    let what: Change = match (now, bytes) {
+        // Some services change a file of their own that is sent to them.
+        (.Some(known), .Some(sent)) if known.size == sent.len() => .Set(kept_note(folder, log, state, op, path, file, with_date(folder, file, known), sent)?),
         // There can be a folder with this name now.
         _ => .Drop,
     }
     change_at(folder, log, state, op, path, file, what)?
     if folder.listing { change_listings(folder, log, state, op, path, file, now is .Some(_), event)? }
 }
+
+priv fn remembers(folder: Folder) -> bool { !(folder.data is .Newest | .Locked(_)) }
 
 /// Some services do not say when they saved the file.
 priv fn with_date(folder: Folder, file: Source.Place, known: Source.Described) -> Source.Described needs { std.sys.Clock, Source } {
@@ -210,9 +215,24 @@ priv fn change_listings(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<M
     }
 }
 
-/// Only one task at a time does something with this name. The others look again after a moment.
-priv fn take_turn(state: Shared<Mutex<State>>, name: str) needs { std.sys.Clock } {
-    while !(Shared.with_mutex(state) { mut s => s.turns.insert(name.clone()) }) { std.sys.Clock.sleep(std.time.millis(1)) }
+priv fn take_turn(state: Shared<Mutex<State>>, name: str) needs { std.sys.Clock } { take_turns(state, [name.clone()]) }
+
+priv fn end_turn(state: Shared<Mutex<State>>, name: str) { end_turns(state, [name.clone()]) }
+
+/// Only one task at a time does something with these names. The others look again after a moment.
+/// It takes all names at once, so that two tasks never wait for each other.
+priv fn take_turns(state: Shared<Mutex<State>>, names: Vec<str>) needs { std.sys.Clock } {
+    loop {
+        let is_free = Shared.with_mutex(state) { mut s =>
+            if (names.any { name => s.turns.contains(name) }) { return false }
+            for name in names { let _ = s.turns.insert(name.clone()) }
+            true
+        }
+        if is_free { return }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
 }
 
-priv fn end_turn(state: Shared<Mutex<State>>, name: str) { Shared.with_mutex(state) { mut s => let _ = s.turns.remove(name) } }
+priv fn end_turns(state: Shared<Mutex<State>>, names: Vec<str>) {
+    Shared.with_mutex(state) { mut s => for name in names { let _ = s.turns.remove(name) } }
+}
