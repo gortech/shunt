@@ -519,3 +519,21 @@ test "an empty folder that only the bucket has cannot be removed, and that is sa
         assert removed.is_err()
     }
 }
+
+test "a rename between two sources is refused, because both can lead to one file" {
+    for in_set in [false, true] {
+        let server = serving_all([("f", "precious"), ("dir/g", "too")])
+        defer Shared.release_mutex<Server>(move server)
+        let folder = Folder { listing: true, ..open_to(.Delete) }
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([folder.clone(), Folder { path: "/near", source: "near", ..folder }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            for name in ["f", "dir"] {
+                let changes = start()
+                let refused = if in_set { provide { Unsent(changes.inside()) } { try std.sys.Fs.rename("/data/$name", "/near/$name") } } else { try std.sys.Fs.rename("/data/$name", "/near/$name") }
+                let left = not_arrived(try publish(move changes))
+                assert "$name: ${refused.is_err()} ${why_not("/data/$name")} $left" == "$name: true Option.Some { value: Why.OtherSource } []"
+            }
+            assert at_source(server, "f") == .Some("precious") && at_source(server, "dir/g") == .Some("too")
+            assert done(server).is_empty()
+        }
+    }
+}

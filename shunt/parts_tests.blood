@@ -116,7 +116,7 @@ test "whatever a set does to a large file, the source gets the same bytes" {
                     let changes = start()
                     let result = provide { Unsent(changes.inside()) } { try random_changes("/data/f", 1_000 * round + seed, mut plain, 6) }
                     assert result is .Ok(difference) && difference == ""
-                    assert publish(move changes).is_empty()
+                    assert not_arrived(try publish(move changes)).is_empty()
                     assert bytes_at_source(server, "f") == plain
                     assert std.sys.Fs.read("/data/f")? == plain
                 }

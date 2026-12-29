@@ -180,7 +180,7 @@ test "files are added, replaced, renamed and deleted in a Google bucket, also as
                     std.sys.Fs.remove("/data/renamed.txt")?
                 }
             }
-            let failed = shunt.publish(move changes)
+            let failed = not_arrived(try shunt.publish(move changes))
             saved?
             assert failed.is_empty()
             assert std.sys.Fs.list("/data/many")?.len() == 40 && !std.sys.Fs.exists("/data/renamed.txt")?

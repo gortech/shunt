@@ -44,7 +44,7 @@ priv fn step_by_step(config: shunt.s3.Config, folder: shunt.Folder, total: Share
     let before = Shared.with_mutex(total) { mut n => n }
     let first = shunt.start()
     let changed = provide { shunt.Unsent(first.inside()) } { try overwrite("/data/a b+é.bin", PART + 7, 5, 4 * PART + 9) }
-    let failed = shunt.publish(move first)
+    let failed = not_arrived(try shunt.publish(move first))
     if changed is .Err(e) { return "changing: $e" }
     if !failed.is_empty() { return "changing: $failed" }
     let moved = Shared.with_mutex(total) { mut n => n } - before
@@ -62,7 +62,7 @@ priv fn step_by_step(config: shunt.s3.Config, folder: shunt.Folder, total: Share
     let second = shunt.start()
     let late = provide { shunt.Unsent(second.inside()) } { try overwrite("/data/copy.bin", 0, 1, 4 * PART + 9) }
     let theirs = provide { shunt.Folders([folder.clone()]), shunt.s3.Source("s3", config), shunt.Remote } { (try std.sys.Fs.write("/data/copy.bin", std.bytes.of_str(THEIRS))).is_ok() } catch { _ => false }
-    let refused = shunt.publish(move second)
+    let refused = not_arrived(try shunt.publish(move second))
     if late is .Err(e) { return "changing too late: $e" }
     if !theirs || refused.len() != 1 || !(refused[0].why is .Source(.Changed)) { return "changing too late: $refused" }
     if std.sys.Fs.read("/data/copy.bin")? != std.bytes.of_str(THEIRS) { return "changing too late: their file is gone" }

@@ -73,7 +73,7 @@ priv fn run_on_hub() -> Option<u64> needs { shunt.Control, shunt.SetFiles, std.t
         shunt.discard(move changes)
         return .None
     }
-    .Some(shunt.publish(move changes).len())
+    .Some(not_arrived(try shunt.publish(move changes)).len())
 }
 
 test "a set is one commit, and the same work again is none" {
@@ -138,7 +138,7 @@ test "whenever another program commits, nothing of it is lost" {
                         h.trouble = trouble
                         h.meanwhile = .Some((h.asked.len() + at, name.clone()))
                     }
-                    let failed = shunt.publish(move changes)
+                    let failed = not_arrived(try shunt.publish(move changes))
                     result?
                     let messages = commit_messages(hub)
                     if messages.contains("by another program") { assert on_hub(hub, name) == .Some(THEIRS) }
@@ -173,7 +173,7 @@ test "hundreds of new files need few requests" {
             let changes = shunt.start()
             let result = provide { shunt.Unsent(changes.inside()) } { try { for i in 0..500 { std.sys.write_text("/data/dir/$i", "$i")? } } }
             let before = requests_to(hub)
-            assert shunt.publish(move changes).is_empty() && requests_to(hub) - before <= 6
+            assert not_arrived(try shunt.publish(move changes)).is_empty() && requests_to(hub) - before <= 6
             result?
             assert before <= 1_002 && commit_messages(hub) == ["Change 500 files"]
         }
@@ -188,7 +188,7 @@ test "a database in a repository gets new rows, in a set of changes" {
         provide { HuggingFace(hub), shunt.Folders([hub_folder(1)]), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
             let changes = shunt.start()
             let said = provide { shunt.Unsent(changes.inside()) } { two_connections("/data/items.db") }
-            assert shunt.publish(move changes).is_empty() && said == "busy, then 2003 rows"
+            assert not_arrived(try shunt.publish(move changes)).is_empty() && said == "busy, then 2003 rows"
             assert row_count("/data/items.db") == "2003 5000 \n" && commit_messages(hub) == ["Update items.db"]
         }
     }
@@ -208,7 +208,7 @@ test "a folder can take the place of a file, and a file that of a folder" {
                     std.sys.write_text("/data/b", "file")?
                 }
             }
-            assert shunt.publish(move changes).is_empty() && hub_names(hub) == "a/y b" && commit_messages(hub).len() == 1
+            assert not_arrived(try shunt.publish(move changes)).is_empty() && hub_names(hub) == "a/y b" && commit_messages(hub).len() == 1
             result?
             // Outside of a set, nothing removes the file that is in the way.
             assert (try std.sys.write_text("/data/b/z", "x")).is_err() && hub_names(hub) == "a/y b"
