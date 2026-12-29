@@ -188,3 +188,19 @@ test "files are added, replaced, renamed and deleted in a Google bucket, also as
         }
     }
 }
+
+@tag("google")
+@timeout(ms: 300_000)
+test "a Google bucket answers as we know it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        let config = account()?
+        let address = "gs://${google("PLAIN")}/questions"
+        let closed = "gs://${google("CLOSED")}"
+        provide { Asking("Google", []), RealServer, Noted("google") } { provide { http.Client.Stub(http.ClientStubConfig {}) } {
+            provide { ToUpstream, shunt.Folders([]), shunt.gcs.Source("gcs", config), shunt.gcs.Source("stranger", from_token("wrong")) } {
+                ask_google_storage(address, closed)
+                assert is_right(Quiz.result())
+            }
+        } }
+    }
+}

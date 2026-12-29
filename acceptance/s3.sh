@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs the test that needs a real S3 bucket, at Amazon or at a service like Scaleway. It works in a folder of its
+# Runs the tests that need a real S3 bucket, at Amazon or at a service like Scaleway. It works in a folder of its
 # own in a bucket that you already have, and removes the folder again. It sends and downloads about 300 MB, which
 # costs a few cents at most.
 #
@@ -55,10 +55,13 @@ folder=shunt-check-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 echo "Working in the folder $folder of the bucket $bucket"
 
 cd "$(dirname "$0")/.."
-SHUNT_S3_SERVICE="$service" SHUNT_S3_REGION="$region" SHUNT_S3_BUCKET="$bucket" SHUNT_S3_FOLDER="$folder" \
-    SHUNT_S3_ID="$id" SHUNT_S3_SECRET="$secret" \
-    BLOOD_NO_VERDICT_CACHE=1 blood test acceptance --tag s3
+export SHUNT_S3_SERVICE="$service" SHUNT_S3_REGION="$region" SHUNT_S3_BUCKET="$bucket" SHUNT_S3_FOLDER="$folder"
+export SHUNT_S3_ID="$id" SHUNT_S3_SECRET="$secret" BLOOD_NO_VERDICT_CACHE=1
+# One after the other, because the first one looks at what is in the folder.
+blood test "acceptance.large files are changed, added, renamed and copied in a real bucket"
+blood test "acceptance.a real bucket answers as we know it" --show-output
 
 left=$(uploads)
 [ -z "$left" ] || { echo "Unfinished uploads were left: $left" >&2; exit 1; }
-echo "Large files work here"
+echo "Large files work here. A line above with \"says\" shows where this service differs from Amazon."
+echo "Not tried, because that needs one more key: what a key gets that may only read"

@@ -62,7 +62,7 @@ test_buckets floci || status=1
 # large FOLDER SECRET runs the test for large files as if this were Amazon.
 large() {
     SHUNT_S3_SERVICE='' SHUNT_S3_REGION=us-east-1 SHUNT_S3_BUCKET=large SHUNT_S3_FOLDER="$1" SHUNT_S3_ID=test SHUNT_S3_SECRET="$2" \
-        SHUNT_S3_IP="$ip" BLOOD_NO_VERDICT_CACHE=1 blood test acceptance --tag s3 --show-output
+        SHUNT_S3_IP="$ip" BLOOD_NO_VERDICT_CACHE=1 blood test "acceptance.large files are changed, added, renamed and copied in a real bucket" --show-output
 }
 large right test || status=1
 if said=$(large wrong wrong 2>&1) || ! printf '%s' "$said" | grep -qF SignatureDoesNotMatch; then

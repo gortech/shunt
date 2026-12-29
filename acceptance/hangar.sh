@@ -31,6 +31,7 @@ as() {
 }
 as owner admin/users '{"username":"other","password":"made-up-password-other"}' >/dev/null
 writer=$(as owner me/tokens '{"name":"tests","scope":"write"}' | field secret)
+reader=$(as owner me/tokens '{"name":"reader","scope":"read"}' | field secret)
 other=$(as other me/tokens '{"name":"tests","scope":"write"}' | field secret)
 # The tests want this one to be refused, and one that does not work would be refused too.
 curl --silent --show-error --fail --output /dev/null --header "Authorization: Bearer $other" "$server/api/whoami-v2"
@@ -45,6 +46,6 @@ printf '%s\n' '{"key":"header","value":{"summary":"left over"}}' \
     curl --silent --show-error --fail-with-body --output /dev/null --header "Authorization: Bearer $writer" \
         --header 'Content-Type: application/x-ndjson' --data-binary @- "$server/api/datasets/owner/shunt-check/commit/main"
 
-SHUNT_HF_SERVER="$server" SHUNT_HF_REPO=owner/shunt-check SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" \
+SHUNT_HF_SERVER="$server" SHUNT_HF_REPO=owner/shunt-check SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" SHUNT_HF_READER="$reader" \
     "$(dirname "$0")/hub.sh"
 echo "Everything passed on Hangar"

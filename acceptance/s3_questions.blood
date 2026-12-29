@@ -161,12 +161,12 @@ priv fn ask_with_help(address: str, open: str, guarded: str) needs { Quiz, Upstr
 
     // One more than a page has.
     let _ = std.tasks.for_n_bounded(1_001, 32) { i => Upstream.answer(http.ClientRequest.put("$open/many/$i").with_bytes_body([])) is .Ok { status: 200, .. } }
-    let _ = question("list a folder with many files", "GET 200 1000 names, and more; GET 200 1 name") { => try shunt.Source.list(at_s3(address, "many"), .None) }
+    let _ = question("list a folder with many files", "GET 200 1000 names, and more; GET 200 999") { => try shunt.Source.list(at_s3(address, "many"), .None) }
     let _ = std.tasks.for_n_bounded(1_001, 32) { i => Upstream.answer(http.ClientRequest.delete("$open/many/$i")) is .Ok { status: 204, .. } }
 }
 
 /// The answer in the words of these questions. What is different each time is only named.
-pub fn told_by_s3(req: http.ClientRequest, reply: http.StubReply) -> str {
+priv fn told_by_s3(req: http.ClientRequest, reply: http.StubReply) -> str {
     let out = http.method_name(req.method)
     let .Ok { status, headers, body } = reply else { return "$out no answer" }
     out.push(" $status")
@@ -179,7 +179,7 @@ pub fn told_by_s3(req: http.ClientRequest, reply: http.StubReply) -> str {
         for (entry, tag) in [("Contents", "Key"), ("CommonPrefixes", "Prefix")] {
             for part in tagged(text, entry) { for name in tagged(part, tag) { names.push(std.text.strip_prefix(std.text.replace(name, "%2F", "/"), start) ?? name.clone()) } }
         }
-        out.push(match names.len() { 0 => " nothing", 1 if names[0].len() < 4 => " 1 name", n if n < 5 => " ${std.text.join(names, ", ")}", n => " $n names" })
+        out.push(match names.len() { 0 => " nothing", n if n < 5 => " ${std.text.join(names, ", ")}", n => " $n names" })
         if tagged(text, "IsTruncated") == ["true"] && tagged(text, "NextContinuationToken").len() == 1 { out.push(", and more") }
         return out
     }

@@ -318,7 +318,7 @@ priv fn form_encoded(name: str) -> str {
     std.text.replace(std.text.replace(out, "%2F", "/"), "%20", "+")
 }
 
-priv fn google_error(status: u16, message: str) -> http.StubReply { said(status, [], "{\"error\":{\"message\":\"$message\"}}") }
+priv fn google_error(status: u16, message: str) -> http.StubReply { said(status, [], "{\"error\":{\"message\":${std.json.encode(message.clone())}}}") }
 
 priv fn google_sum(bytes: [u8]) -> str {
     let sum: Vec<u8> = []
@@ -326,35 +326,79 @@ priv fn google_sum(bytes: [u8]) -> str {
     std.enc.base64_str(sum, .Standard)
 }
 
-priv fn about(bytes: Vec<u8>, version: u64) -> str { "{\"size\":\"${bytes.len()}\",\"generation\":\"$version\",\"crc32c\":\"${google_sum(bytes)}\"}" }
+/// What Google tells about a file, as far as `fields` in the address asks for it.
+priv fn about(file: BucketFile, url: str) -> str {
+    let all: Vec<(str, str)> = [
+        ("size", "\"${file.bytes.len()}\""), ("generation", "\"${file.version}\""), ("timeCreated", "\"2024-01-01T00:00:00.000Z\""),
+        ("md5Hash", "\"${std.enc.base64_str(std.crypto.md5(file.bytes), .Standard)}\""), ("metageneration", "\"1\""),
+    ]
+    let notes: Vec<str> = []
+    for (name, value) in file.details {
+        let text = std.json.encode(value.clone())
+        match name {
+            "content-type" => all.push(("contentType", text)),
+            "cache-control" => all.push(("cacheControl", text)),
+            "content-disposition" => all.push(("contentDisposition", text)),
+            "content-language" => all.push(("contentLanguage", text)),
+            _ => notes.push("${std.json.encode(name[11..].clone())}:$text"),
+        }
+    }
+    if !notes.is_empty() { all.push(("metadata", "{${std.text.join(notes, ",")}}")) }
+    let asked = (question_in(url, "fields") ?? "").split(",")
+    "{${std.text.join(all.filter { one => asked.contains(one.0) }.map { one => "\"${one.0}\":${one.1}" }, ",")}}"
+}
 
 priv fn from_google(mut b: Bucket, req: http.ClientRequest) -> http.StubReply {
+    let reply = with_a_message(mut b, req)
+    // Google answers a download that fails with the bare message.
+    if !req.url.contains("alt=media") { return reply }
+    if reply is .Ok { status, body, .. } && status >= 400 && (try std.json.decode<GoogleReply>(std.text.from_utf8_lossy(body))) is .Ok(said) && said.error is .Some(why) { return said_text(status, why.message) }
+    reply
+}
+
+priv fn said_text(status: u16, text: str) -> http.StubReply { said(status, [], text) }
+
+/// Any token is good except `wrong`, and none may look into the bucket `closed`.
+priv fn with_a_message(mut b: Bucket, req: http.ClientRequest) -> http.StubReply {
     if b.trouble is .NoConnection { return .Err { kind: .Transport { detail: "cut" } } }
     let method = http.method_name(req.method)
-    let query = (req.url.split_once("?") catch { _ => return google_error(400, "no question") }).after.clone()
+    let bucket = req.url.split("/b/")[1].split("/")[0].clone()
+    if req.headers.get("Authorization") == .Some("Bearer wrong") { return google_error(401, "Invalid Credentials") }
+    if bucket == "shunt-has-no-such-bucket" { return google_error(404, "The specified bucket does not exist.") }
+    let right = match method { "POST" => "create", "DELETE" => "delete", _ => "get" }
+    let no_permission = google_error(403, "x does not have storage.objects.$right access to the Google Cloud Storage object.")
+    if bucket == "closed" { return no_permission }
     if method is "POST" | "DELETE" {
-        if in_the_way(b, google_error(403, "x does not have storage.objects.create access to the object."), google_error(401, "Invalid Credentials")) is .Some(reply) { return reply }
-        let expected = std.num.parse_u64(std.url.query_param(query, "ifGenerationMatch") ?? "") ?? return google_error(400, "no condition")
-        let is_new = method == "POST"
-        let (name, bytes) = if is_new { uploaded(body_of(req)) ?? return google_error(400, "not two parts") } else { (google_name(req.url), Vec<u8>.new()) }
-        if (if b.files.lookup(name) is .Some(file) { file.version } else { 0 }) != expected { return google_error(412, "conditionNotMet") }
-        if is_new { save(mut b, name, bytes) } else { let _ = b.files.remove(name) }
-        return made(mut b, if is_new { said(200, [], about(bytes, b.last_version)) } else { said(204, [], "") })
+        if in_the_way(b, no_permission, google_error(401, "Invalid Credentials")) is .Some(reply) { return reply }
+        let expected = std.num.parse_u64(question_in(req.url, "ifGenerationMatch") ?? "") ?? return google_error(400, "no condition")
+        let sent: Option<(str, BucketFile)> = .None
+        if method == "POST" { sent = .Some(uploaded(body_of(req)) ?? return google_error(400, "not two parts")) }
+        let name = if sent is .Some((named, _)) { named.clone() } else { google_name(req.url) }
+        let there: u64 = if b.files.lookup(name) is .Some(file) { file.version } else { 0 }
+        if there != expected { return if method == "DELETE" && there == 0 { google_error(404, "No such object: $bucket/$name") } else { google_error(412, "conditionNotMet") } }
+        let .Some((_, file)) = sent else {
+            let _ = b.files.remove(name)
+            return made(mut b, said(204, [], ""))
+        }
+        keep_file(mut b, name, file)
+        let kept = b.files.get(name) catch { _ => return google_error(500, "it is not there") }
+        return made(mut b, said(200, [], about(kept, req.url)))
     }
     if req.url.contains("/o?") {
-        let names = entries_below(b, asked_prefix(req.url))
-        let files = names.filter { name => !name.ends_with("/") }.map { name => "{\"name\":\"$name\"}" }
-        let folders = names.filter { name => name.ends_with("/") }.map { name => "\"$name\"" }
+        let (names, next) = page_of(entries_below(b, asked_prefix(req.url)), question_in(req.url, "maxResults"), question_in(req.url, "pageToken"))
+        let files = names.filter { name => !name.ends_with("/") }.map { name => "{\"name\":${std.json.encode(name.clone())}}" }
+        let folders = names.filter { name => name.ends_with("/") }.map { name => std.json.encode(name.clone()) }
+        let more = if next is .Some(token) { ",\"nextPageToken\":\"$token\"" } else { "" }
         if names.is_empty() { return said(200, [], "{\"kind\":\"storage#objects\"}") }
-        return said(200, [], "{\"kind\":\"storage#objects\",\"items\":[${std.text.join(files, ",")}],\"prefixes\":[${std.text.join(folders, ",")}]}")
+        return said(200, [], "{\"kind\":\"storage#objects\"$more,\"items\":[${std.text.join(files, ",")}],\"prefixes\":[${std.text.join(folders, ",")}]}")
     }
-    let missing = google_error(404, "No such object: b/f")
-    let .Some(file) = b.files.lookup(google_name(req.url)) else { return missing }
-    let (bytes, version) = (file.bytes.clone(), file.version)
-    if (std.url.query_param(query, "generation") ?? "$version") != "$version" { return missing }
-    if (std.url.query_param(query, "ifGenerationMatch") ?? "$version") != "$version" { return google_error(412, "conditionNotMet") }
-    if !req.url.contains("alt=media") { return said(200, [], about(bytes, version)) }
-    part_of(req, bytes, [("x-goog-generation", "$version"), ("x-goog-hash", "crc32c=${google_sum(bytes)}")])
+    let name = google_name(req.url)
+    let missing = google_error(404, "No such object: $bucket/$name")
+    let .Some(file) = b.files.lookup(name) else { return missing }
+    if (question_in(req.url, "generation") ?? "${file.version}") != "${file.version}" { return missing }
+    if (question_in(req.url, "ifGenerationMatch") ?? "${file.version}") != "${file.version}" { return google_error(412, "conditionNotMet") }
+    if !req.url.contains("alt=media") { return said(200, [], about(file, req.url)) }
+    part_of(req, file.bytes, [("x-goog-generation", "${file.version}"), ("x-goog-hash", "crc32c=${google_sum(file.bytes)}")])
 }
 
 priv fn google_name(url: str) -> str {
@@ -367,9 +411,14 @@ priv fn google_name(url: str) -> str {
 @derive(std.Json)
 priv struct Uploaded {
     name: str
+    @std.Json(rename: "contentType")
+    content_type: str = ""
+    @std.Json(rename: "cacheControl")
+    cache_control: str = ""
+    metadata: Map<str, str> = Map.new()
 }
 
-priv fn uploaded(body: Vec<u8>) -> Option<(str, Vec<u8>)> {
+priv fn uploaded(body: Vec<u8>) -> Option<(str, BucketFile)> {
     let blank_line = std.bytes.of_str("\r\n\r\n")
     let boundary = body[..std.bytes.find(body, 0, body.len(), std.bytes.of_str("\r\n"))].to_vec()
     let delimiter = std.bytes.of_str("\r\n")
@@ -384,7 +433,10 @@ priv fn uploaded(body: Vec<u8>) -> Option<(str, Vec<u8>)> {
     // A server that splits on the boundary would cut the content off at one inside it.
     if std.bytes.find(body, start, body.len() - closing.len(), delimiter) != body.len() - closing.len() { return .None }
     let object = std.json.decode<Uploaded>(std.text.from_utf8_lossy(body[metadata_start..middle])) catch { _ => return .None }
-    .Some((object.name, body[start..body.len() - closing.len()].to_vec()))
+    let details: Vec<(str, str)> = []
+    for (name, value) in [("content-type", object.content_type.clone()), ("cache-control", object.cache_control.clone())] { if !value.is_empty() { details.push((name.clone(), value.clone())) } }
+    for (name, value) in object.metadata.entries() { details.push(("x-amz-meta-$name", value.clone())) }
+    .Some((object.name, BucketFile { bytes: body[start..body.len() - closing.len()].to_vec(), version: 0, etag: "", details }))
 }
 
 priv fn said(status: u16, pairs: Vec<(str, str)>, body: str) -> http.StubReply {

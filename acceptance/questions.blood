@@ -95,14 +95,19 @@ pub layer Asking(server: str, differences: Vec<Difference>): Quiz {
     }
 }
 
-/// Tells the [[Quiz]] every answer.
-pub layer Noted: Upstream needs { Upstream, Quiz } {
+/// Tells the [[Quiz]] every answer of this service: `s3`, `google` or `hub`.
+pub layer Noted(service: str): Upstream needs { Upstream, Quiz } {
     fn answer(req: http.ClientRequest) -> http.StubReply {
         if Quiz.other_for("${http.method_name(req.method)} ${req.url}") is .Some(other) { let _ = Upstream.answer(other) }
         let reply = Upstream.answer(req)
-        Quiz.hear(told_by_s3(req, reply))
+        if in_words(service, req, reply) is .Some(answer) { Quiz.hear(answer) }
         reply
     }
+}
+
+/// Never what a request was signed with: a failed test shows this text.
+priv fn in_words(service: str, req: http.ClientRequest, reply: http.StubReply) -> Option<str> {
+    match service { "google" => .Some(told_by_google(req, reply)), "hub" => told_by_hub(req, reply), _ => .Some(told_by_s3(req, reply)) }
 }
 
 /// Does what the question is about, and compares the answers of the server with `want`. A question that sends nothing
