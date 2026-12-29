@@ -1,6 +1,7 @@
 namespace acceptance
 
-// Run these with google.sh, which makes the buckets and the logins and sets the variables.
+// Run these with google.sh, which makes the buckets and the logins and sets the variables. No local server will do:
+// shunt reads the texts of Google's errors, and those we tried word them in another way.
 
 priv fn google(name: str) -> str needs { std.sys.Env } {
     std.sys.Env.var("SHUNT_GOOGLE_$name") ?? ""

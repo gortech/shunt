@@ -1,6 +1,6 @@
 namespace acceptance
 
-// Run this with s3.sh, which asks for the bucket and sets the variables.
+// Run this with s3.sh, which asks for a bucket, or with floci.sh. They set the variables.
 
 priv fn real(name: str) -> str needs { std.sys.Env } { std.sys.Env.var("SHUNT_S3_$name") ?? "" }
 
@@ -15,11 +15,32 @@ priv fn from_script() -> (shunt.s3.Config, shunt.Folder) needs { std.sys.Env } {
     (config, shunt.Folder { address: "s3://${real("BUCKET")}/${real("FOLDER")}", strict: service.is_empty(), listing: true, ..large_folder() })
 }
 
+/// Finds Amazon's names at `ip`, where the server of floci.sh is, and no other name, so nothing goes to a real service.
+priv layer OnlyLocal(ip: str): http.HostLookup {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if host.ends_with(".amazonaws.com") { return [ip.clone()] }
+        fail .NoAddress { host: host.clone() }
+    }
+}
+
+/// Sends without TLS, because that server has no certificate. The name stays Amazon's, because shunt signs it.
+priv layer WithoutTls: http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let request = req.clone()
+        request.url = std.text.replace(req.url, "https://", "http://")
+        http.Client.open(request)?
+    }
+    ..
+}
+
 @tag("s3")
 @timeout(ms: 1_800_000)
 test "large files are changed, added, renamed and copied in a real bucket" {
     let (config, folder) = provide { std.sys.SystemEnv } { from_script() }
-    let said = if config.endpoint is .Some(service) && service.starts_with("http://") {
+    let ip = provide { std.sys.SystemEnv } { real("IP") }
+    let said = if !ip.is_empty() {
+        provide { std.sys.Host, std.tasks.PoolTasks, OnlyLocal(ip), http.ClientFetch(local()), WithoutTls } { large_files_at(config, folder) }
+    } else if config.endpoint is .Some(service) && service.starts_with("http://") {
         provide { Here, http.ClientFetch(local()) } { large_files_at(config, folder) }
     } else {
         provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } { large_files_at(config, folder) }

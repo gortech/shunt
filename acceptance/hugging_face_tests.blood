@@ -1,10 +1,63 @@
 namespace acceptance
 
-// Run these with hugging_face.sh and hugging_face_s3.sh, which make the repository and the bucket and set
-// the variables.
+// Run these with hangar.sh, hugging_face.sh and hugging_face_s3.sh, which set the variables.
 
 priv fn hugging_face(name: str) -> str needs { std.sys.Env } {
     std.sys.Env.var("SHUNT_HF_$name") ?? ""
+}
+
+/// Finds no name if there is a server that stands in for Hugging Face, so nothing goes to a real service.
+priv layer OnlyServer(server: str): http.HostLookup needs { http.HostLookup } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if !server.is_empty() && host != "127.0.0.1" { fail .NoAddress { host: host.clone() } }
+        http.HostLookup.resolve(host)?
+    }
+}
+
+priv fn hub_client(server: str) -> http.ClientReactorConfig {
+    http.ClientReactorConfig { allow_http: !server.is_empty(), allow_private_ips: !server.is_empty(), ..http.ClientReactorConfig.default() }
+}
+
+/// Where large files go. As long as `http://127.0.0.1:` and five digits, so that a reply keeps its length.
+const STORAGE: str = "https://storage-x.test"
+
+/// Sends what is meant for Hugging Face to `server`, if there is one.
+priv layer Rerouted(server: str): http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if server.is_empty() { return http.Client.open(req)? }
+        let request = req.clone()
+        for address in ["https://huggingface.co", STORAGE] {
+            if (try std.text.strip_prefix(req.url, address)) is .Ok(rest) { request.url = "$server$rest" }
+        }
+        let (status, headers, body) = http.OpenedResponse.into_parts(http.Client.open(request)?)
+        if headers.get("Link") is .Some(link) {
+            headers.set("Link", std.text.replace(link, server, "https://huggingface.co")) catch { _ => () }
+        }
+        http.OpenedResponse.new(status, move headers, move body)
+    }
+
+    // Hangar wants large files at its own http:// address, and shunt sends nothing to such an address.
+    // shortcut: finds the address only if it arrives in one piece, look for it across pieces if that ever fails.
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let chunk = http.Client.read_body(mut handle, max_bytes)?
+        if server.is_empty() { return chunk }
+        let text = std.text.from_utf8_lossy(chunk.data)
+        if !text.contains("\"href\":\"$server") { return chunk }
+        http.ClientBodyChunk { data: std.bytes.of_str(std.text.replace(text, "\"href\":\"$server", "\"href\":\"$STORAGE")), done: chunk.done }
+    }
+    ..
+}
+
+/// Another program commits the file `name` right before the first commit that goes through here.
+priv layer Between(name: str, commits: Shared<Mutex<u64>>): http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if req.url.contains("/commit/main") && Shared.with_mutex(commits, { mut n => n += 1; n == 1 }) {
+            let other = req.clone().with_bytes_body(std.bytes.of_str("{\"key\":\"header\",\"value\":{\"summary\":\"in between\"}}\n{\"key\":\"file\",\"value\":{\"path\":\"$name\",\"encoding\":\"utf-8\",\"content\":\"in between\"}}\n"))
+            assert http.Client.execute(other)?.status == 200
+        }
+        http.Client.open(req)?
+    }
+    ..
 }
 
 /// Puts a file or a folder into the repository with Hugging Face's own tool, which reads `HF_TOKEN`.
@@ -32,7 +85,7 @@ priv fn report(token: str, data: shunt.Folder.Data) -> str needs { std.sys.Env, 
 @tag("huggingface")
 @timeout(ms: 1_200_000)
 test "a private Hugging Face repository is like a local folder, for a token that may read it" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { OnlyServer(hugging_face("SERVER")), http.Client.Reactor(hub_client(hugging_face("SERVER"))) } { provide { Rerouted(hugging_face("SERVER")) } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.join("files")?
@@ -73,26 +126,28 @@ test "a private Hugging Face repository is like a local folder, for a token that
         for wrong in ["", "hf_madeupmadeupmadeupmadeupmadeup", hugging_face("OTHER")] {
             assert outcome(report(wrong, .Newest)) == "Refused"
         }
-    }
+    } } }
 }
 
 @derive(std.Json)
-priv struct HubCommit { title: str }
+priv struct HubCommit { id: str, title: str }
 
-/// The messages of all commits, the newest first.
-priv fn real_commits() -> Vec<str> needs { std.sys.Env, http.Client } {
+/// The newest commits, the newest first. Without them, one commit whose title says why.
+priv fn real_commits() -> Vec<HubCommit> needs { std.sys.Env, http.Client } {
     let request = http.ClientRequest.get("https://huggingface.co/api/datasets/${hugging_face("REPO")}/commits/main?limit=100")
-    request.headers.set("Authorization", "Bearer ${hugging_face("TOKEN")}") catch { _ => return ["no token"] }
-    let reply = http.Client.execute(request) catch { _ => return ["no answer"] }
-    let commits = std.json.decode<Vec<HubCommit>>(std.text.from_utf8_lossy(reply.body)) catch { _ => return ["status ${reply.status}"] }
-    commits.map { one => one.title.clone() }
+    request.headers.set("Authorization", "Bearer ${hugging_face("TOKEN")}") catch { _ => return [HubCommit { id: "", title: "no token" }] }
+    let reply = http.Client.execute(request) catch { _ => return [HubCommit { id: "", title: "no answer" }] }
+    std.json.decode<Vec<HubCommit>>(std.text.from_utf8_lossy(reply.body)) catch { _ => [HubCommit { id: "", title: "status ${reply.status}" }] }
 }
 
-/// The messages of the commits since there were `before`.
-priv fn commits_since(before: u64) -> str needs { std.sys.Env, http.Client } {
-    let all = real_commits()
-    if all.len() < before { return "fewer commits than before: $all" }
-    std.text.join(all[..all.len() - before].to_vec(), ", ")
+/// The messages of the commits after the one with the id `last`.
+priv fn commits_since(last: str) -> str needs { std.sys.Env, http.Client } {
+    let titles: Vec<str> = []
+    for one in real_commits() {
+        if one.id == last && !last.is_empty() { return std.text.join(titles, ", ") }
+        titles.push(one.title.clone())
+    }
+    "`$last` is not among $titles"
 }
 
 /// Saves these files in one set. A name without a content is deleted.
@@ -118,7 +173,7 @@ priv fn same_there(files: Vec<(str, Option<Vec<u8>>)>) -> str needs { shunt.Cont
 @tag("huggingface")
 @timeout(ms: 1_200_000)
 test "a private Hugging Face repository is written to, one commit for each set" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { OnlyServer(hugging_face("SERVER")), http.Client.Reactor(hub_client(hugging_face("SERVER"))) } { provide { Rerouted(hugging_face("SERVER")) } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let theirs = tmp.join("theirs")?
@@ -139,20 +194,20 @@ test "a private Hugging Face repository is written to, one commit for each set" 
                 ("out/table.parquet", .Some(numbers(300))), ("out/empty.txt", .Some([])), ("out/empty.parquet", .Some([])),
                 ("out/items.db", .Some(rows)), ("out/folder/x", .Some(std.bytes.of_str("x"))),
             ]
-            let before = real_commits().len()
+            let before = real_commits()[0].id.clone()
             compare(mut wrong, "save a set", .Ok(save_together(files)), "arrived")
             compare(mut wrong, "read it at once", .Ok(same_there(files)), "")
             compare(mut wrong, "its commits", .Ok(commits_since(before)), "Change 8 files")
             compare(mut wrong, "save it again", .Ok(save_together(files)), "arrived")
             compare(mut wrong, "the commits after that", .Ok(commits_since(before)), "Change 8 files")
 
-            before = real_commits().len()
+            before = real_commits()[0].id.clone()
             compare(mut wrong, "replace", try { std.sys.write_text("/data/out/$odd", "odder")?; std.text.from_utf8_lossy(std.sys.Fs.read("/data/out/$odd")?) }, "odder")
             compare(mut wrong, "rename", try { std.sys.Fs.rename("/data/out/large.txt", "/data/out/moved.txt")?; "${std.sys.Fs.read("/data/out/moved.txt")? == numbers(12_000_000)} ${std.sys.Fs.exists("/data/out/large.txt")?}" }, "true false")
             compare(mut wrong, "delete", try { std.sys.Fs.remove("/data/out/table.parquet")?; "${std.sys.Fs.exists("/data/out/table.parquet")?}" }, "false")
             compare(mut wrong, "their commits", .Ok(commits_since(before)), "Delete out/table.parquet, Rename out/large.txt to out/moved.txt, Update out/$odd")
 
-            before = real_commits().len()
+            before = real_commits()[0].id.clone()
             let swapped: Vec<(str, Option<Vec<u8>>)> = [("out/notes.txt", .None), ("out/notes.txt/y", .Some(std.bytes.of_str("y"))), ("out/folder/x", .None), ("out/folder", .Some(std.bytes.of_str("file")))]
             compare(mut wrong, "a file becomes a folder, and a folder a file", .Ok(save_together(swapped)), "arrived")
             compare(mut wrong, "read them", .Ok(same_there([("out/notes.txt/y", .Some(std.bytes.of_str("y"))), ("out/folder", .Some(std.bytes.of_str("file")))])), "")
@@ -174,6 +229,17 @@ test "a private Hugging Face repository is written to, one commit for each set" 
             compare(mut wrong, "save after a commit of the same file", try { std.sys.write_text("/data/out/b.txt", "mine again")?; "saved" }, "why: Changed")
             compare(mut wrong, "read theirs", try { std.text.from_utf8_lossy(std.sys.Fs.read("/data/out/b.txt")?) }, THEIRS)
         }
+        // Another program commits while this one saves: the same file, and then another one.
+        for (name, said, there) in [("out/b.txt", "why: Changed", "in between"), ("out/theirs.txt", "saved", "mine")] {
+            let commits = Shared.new_mutex<u64>(0)
+            defer Shared.release_mutex<u64>(move commits)
+            provide { Between(name.clone(), commits) } { provide { shunt.Folders([folder.clone()]), shunt.hf.Source("hub", config.clone()), shunt.Remote } {
+                compare(mut wrong, "save while $name is committed", try { std.sys.write_text("/data/out/b.txt", "mine")?; "saved" }, said)
+                compare(mut wrong, "read it after that", try { std.text.from_utf8_lossy(std.sys.Fs.read("/data/out/b.txt")?) }, there)
+                compare(mut wrong, "read $name", try { std.text.from_utf8_lossy(std.sys.Fs.read("/data/$name")?) }, "in between")
+            } }
+            if Shared.with_mutex(commits, { mut n => n }) == 0 { wrong.push("nothing was sent while $name should be committed") }
+        }
         let refused: Vec<(str, shunt.Folder, str, str)> = [
             ("a tag", shunt.Folder { address: "${folder.address}@v1", ..folder.clone() }, hugging_face("TOKEN"), "is a tag"),
             ("a branch that is not there", shunt.Folder { address: "${folder.address}@nothing", ..folder.clone() }, hugging_face("TOKEN"), "no branch"),
@@ -185,7 +251,7 @@ test "a private Hugging Face repository is written to, one commit for each set" 
         }
         for line in wrong { std.sys.Stdio.eprintln(line) }
         assert wrong.is_empty()
-    }
+    } } }
 }
 
 /// Calls itself `curl`, because Hugging Face's S3 service redirects only some programs.
@@ -207,6 +273,7 @@ priv fn compare(mut wrong: Vec<str>, op: str, move got: Result<str, std.sys.IoEr
     if text != want && !(want.starts_with("why: ") && text.contains(want[5..])) { wrong.push("$op: $text, not $want") }
 }
 
+// Only Hugging Face itself will do: Hangar has no S3 service, and this is about its redirects.
 @tag("huggingface")
 @timeout(ms: 300_000)
 test "a bucket at Hugging Face's S3 service is read and written, also through its redirects" {

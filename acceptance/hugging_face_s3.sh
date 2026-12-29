@@ -1,58 +1,43 @@
 #!/bin/sh
-# Runs the test that needs Hugging Face's S3 service, which redirects downloads. It makes a bucket in
-# your account and removes it again.
+# Runs the test that needs Hugging Face's S3 service, which redirects downloads. It works in the folder `in` of a
+# bucket named shunt-check in your account.
 #
-# Needs curl and S3 keys: make a token of the type "Write" at https://huggingface.co/settings/tokens,
-# and choose "Generate S3 credentials" in its menu.
-#
-# The script asks for the keys, does not show or save them, and gives them to no program as an argument.
-# Delete the token when you are done with it.
+# Needs curl and S3 keys. It asks for them once, says how to make them, and saves them in your keyring.
 set -eu
 
+. "$(dirname "$0")/keys.sh"
+
 work=$(mktemp -d)
-bucket=
+trap 'rm -rf "$work"' EXIT
 send() {
     printf 'user = "%s:%s"\n' "$id" "$secret" | curl --config - --silent --show-error --fail \
         --aws-sigv4 aws:amz:us-east-1:s3 --output /dev/null "$@"
 }
-clean() {
-    trap - EXIT
-    stty echo 2>/dev/null || true
-    if [ -n "$bucket" ]; then
-        echo "Removing $bucket again"
-        odd='a%20b%2Bc%26%23%2541%C3%A9%3B%3Cy%3E.txt'
-        for name in numbers.txt gone.txt "$odd" "new/$odd"; do send --request DELETE "$service/$bucket/in/$name" || true; done
-        send --request DELETE "$service/$bucket" ||
-            echo "Could not remove it. Please delete https://huggingface.co/buckets/$owner/$bucket" >&2
-    fi
-    rm -rf "$work"
-}
-trap clean EXIT
-trap 'exit 1' HUP INT TERM
 
-ask() {
-    printf '%s: ' "$1" >&2
-    [ "${2-}" = shown ] || stty -echo 2>/dev/null || true
-    IFS= read -r answer || true
-    stty echo 2>/dev/null || true
-    [ "${2-}" = shown ] || echo >&2
-    [ -n "$answer" ] || { echo "Nothing was given" >&2; exit 1; }
-}
-ask "Your user name at Hugging Face" shown
-owner=$answer
-ask "Access key ID"
-id=$answer
-ask "Secret access key"
-secret=$answer
+if ! load hugging-face-s3; then
+    ask "Your user name at Hugging Face"
+    cat >&2 <<END
+Make these once:
+  1. A private bucket named shunt-check: https://huggingface.co/new-bucket
+  2. A token of the type "Fine-grained" that may write only to this bucket: https://huggingface.co/settings/tokens
+  3. Its S3 keys, with "Generate S3 credentials" in the menu of the token
+END
+    ask "Access key ID" hidden
+    ask "Secret access key" hidden
+fi
+owner=$(line 1) id=$(line 2) secret=$(line 3)
 service="https://$owner.s3.hf.co"
+accepted "$(send --write-out '%{http_code}' "$service/shunt-check?list-type=2&max-keys=1" 2>/dev/null || true)" "The key for the bucket shunt-check"
+keep
 
+bucket="$service/shunt-check"
+# What the last run left.
+odd='a%20b%2Bc%26%23%2541%C3%A9%3B%3Cy%3E.txt'
+for name in numbers.txt gone.txt "$odd" "new/$odd"; do send --request DELETE "$bucket/in/$name"; done
 seq 1 50000 >"$work/numbers.txt"
-# Set before the bucket is made, so that it is removed even if this stops halfway.
-bucket=shunt-check-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
-send --request PUT "$service/$bucket"
-send --upload-file "$work/numbers.txt" "$service/$bucket/in/numbers.txt"
+send --upload-file "$work/numbers.txt" "$bucket/in/numbers.txt"
 
 cd "$(dirname "$0")/.."
 SHUNT_HF_S3_SERVICE="$service" SHUNT_HF_S3_ID="$id" SHUNT_HF_S3_SECRET="$secret" \
-    SHUNT_HF_S3_BUCKET="$bucket" SHUNT_HF_S3_FILE="$work/numbers.txt" \
-    blood test "acceptance.a bucket at Hugging Face's S3 service is read and written, also through its redirects"
+    SHUNT_HF_S3_BUCKET=shunt-check SHUNT_HF_S3_FILE="$work/numbers.txt" \
+    BLOOD_NO_VERDICT_CACHE=1 blood test "acceptance.a bucket at Hugging Face's S3 service is read and written, also through its redirects"

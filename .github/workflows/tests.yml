@@ -22,5 +22,19 @@ jobs:
       - run: blood pkg fetch
       - run: blood check
       - run: acceptance/outside.sh
-      # The live tests read public files and fail when a connection times out. The others need MinIO or an account.
-      - run: blood test --skip-tag live --skip-tag minio --skip-tag google --skip-tag huggingface --skip-tag s3
+      # The live tests read public files and fail when a connection times out. The others need a server or an account.
+      - run: blood test --skip-tag live --skip-tag bucket --skip-tag google --skip-tag huggingface --skip-tag s3
+
+  local:
+    name: Local servers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: blood pkg fetch
+      - run: acceptance/keys_test.sh
+      - run: acceptance/local.sh
