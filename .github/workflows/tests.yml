@@ -23,4 +23,4 @@ jobs:
       - run: blood check
       - run: acceptance/outside.sh
       # The live tests read public files and fail when a connection times out. The others need MinIO or an account.
-      - run: blood test --skip-tag live --skip-tag minio --skip-tag google --skip-tag huggingface --skip-tag s3
+      - run: blood test --skip-tag live --skip-tag bucket --skip-tag google --skip-tag huggingface --skip-tag s3

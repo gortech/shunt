@@ -772,7 +772,7 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
 
 ```
 blood pkg fetch                    # once, to download the packages
-blood test --skip-tag live --skip-tag minio --skip-tag google --skip-tag huggingface --skip-tag s3    # no internet needed
+blood test --skip-tag live --skip-tag bucket --skip-tag google --skip-tag huggingface --skip-tag s3    # no internet needed
 blood test acceptance --tag live
 acceptance/minio.sh                # S3 with keys, needs Docker
 acceptance/s3.sh                   # large files in a real bucket of yours, asks for its keys

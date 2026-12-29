@@ -5,7 +5,7 @@
 ```
 blood check                             # first: it finds most mistakes in seconds
 blood test shunt/https -k "signed"      # one package, only tests with this text in their name
-blood test --skip-tag live --skip-tag minio --skip-tag google --skip-tag huggingface --skip-tag s3    # before every commit
+blood test --skip-tag live --skip-tag bucket --skip-tag google --skip-tag huggingface --skip-tag s3    # before every commit
 blood test acceptance --tag live        # after a change to a source, needs internet
 acceptance/minio.sh                     # after a change to S3, needs Docker
 acceptance/outside.sh                   # tests the last commit, so commit first
