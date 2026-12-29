@@ -23,27 +23,27 @@ pub const MINE: str = "from this program"
 
 /// The rules for changes that this source breaks, one per line. No line means that all is well.
 ///
-/// `reset` gives the server the file `f` with the text [[OLD]] and nothing else, `put` brings it into trouble,
-/// and `now` tells what a file has there. A source with `asks_first` reads what is there before it
-/// sends a change, so a lost connection then tells more, and a failure of the service itself tells less.
-pub fn broken_writing_rules(source: str, address: str, asks_first: bool, reset: () -> (), put: (Trouble) -> (), now: (str) -> Option<str>) -> str needs { std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
+/// A source with `asks_first` reads what is there before it sends a change, so a lost connection then tells more, and
+/// a failure of the service itself tells less. The setting `strict` is that of the folder.
+pub fn broken_writing_rules(source: str, address: str, asks_first: bool, strict: bool = true) -> str needs { World, std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
     let lines: Vec<str> = []
     for which in [shunt.Folder.Data.Newest, .Kept, .Recording("/data.lock")] {
         for (op, trouble, want, left) in after_changes(asks_first) {
             let name = if op == "add" { "n" } else { "f" }
-            reset()
-            let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), writes: .Delete, data: which.clone(), retries: shunt.Folder.Retries { tries: 2 } }
+            World.reset()
+            let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), writes: .Delete, strict, data: which.clone(), retries: shunt.Folder.Retries { tries: 2 } }
             let how = "$op, $trouble, ${data_name(which)}"
             provide { std.sys.MemFs } {
                 provide { shunt.FolderList = shunt.Folders([folder]), shunt.Remote } {
                     if (try std.sys.Fs.exists("/data/$name")) != .Ok(name == "f") { lines.push("$how: it is not found before") }
-                    put(trouble)
+                    World.cause(trouble)
                     let got = what_happens(op, "/data/$name")
+                    if !World.has_happened() { lines.push("$how: this was not in the way") }
                     if got != want { lines.push("$how: $got, not $want") }
-                    put(.None)
-                    let there = now(name) ?? "nothing"
+                    World.cause(.None)
+                    let there = World.there(name) ?? "nothing"
                     if there != left { lines.push("$how: then the server has $there, not $left") }
-                    let moved = now("new name") ?? "nothing"
+                    let moved = World.there("new name") ?? "nothing"
                     if op == "rename" && moved != OLD { lines.push("$how: then the server has $moved under the new name, not $OLD") }
                     let read = std.sys.Fs.read_text("/data/$name") catch { _ => "nothing" }
                     if want == "done" && read != left { lines.push("$how: then the program reads $read, not $left") }

@@ -1,0 +1,148 @@
+namespace acceptance
+
+// The right answers are from Google's manual and from questions to its public buckets. Nobody has confirmed what it says
+// when a file with a condition is gone, until these questions have been put to Google itself: that file cannot be
+// replaced (412) or deleted (404).
+
+priv fn at_google(address: str, name: str) -> shunt.Source.Place { shunt.Source.Place { source: "gcs", address: address.clone(), name: name.clone() } }
+
+priv fn saved_like_before(file: shunt.Source.Place, text: str, was: Option<shunt.Source.Described>) -> Option<shunt.Source.Described> needs { shunt.Writer } {
+    shunt.Writer.change(shunt.Writer.Change { file: file.clone(), bytes: .Some(std.bytes.of_str(text)), was: was.clone(), like: .Some((file.clone(), or_never(was))) }) catch { _ => .None }
+}
+
+/// Google takes one change a second for the same file.
+priv fn pause() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.seconds(1)) }
+
+/// Puts the questions about Google to the source `gcs` and to `stranger`, whose token is wrong. The folder at `address`
+/// must have one file, `details`, that says `with details`, is a PNG picture, is cached for a minute, and has the note
+/// `two  spaces`. Nothing else is left there. The login must have no permission for the bucket at `closed`.
+pub fn ask_google_storage(address: str, closed: str) needs { Quiz, std.sys.Clock, shunt.Source, shunt.Writer } {
+    let f = at_google(address, "f")
+    let nothing: Option<shunt.Source.Described> = .None
+    let _ = question("list a folder that is not there", "GET list 200 nothing") { => try shunt.Source.list(at_google(address, "missing"), .None) }
+    let _ = question("look at a missing file", "GET 404 No such object") { => looked(f) }
+
+    let first = question("add a file", "POST 200 10 bytes, generation, date") { => saved(f, "older text", nothing) }
+    let _ = question("add a file that is there", "POST 412") { => saved(f, "other", nothing) }
+    let _ = question("look at a file", "GET 200 10 bytes, generation, date") { => looked(f) }
+    let known = or_never(first)
+    let _ = question("read a file", "GET media 200 `older text` generation crc32c") { => try shunt.Source.fetch(f, known, .None) }
+    let _ = question("read a part of a file", "GET media 206 `text` bytes 6-9/10 generation") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 6, len: 4 })) }
+    let _ = question("read more than there is", "GET media 206 `text` bytes 6-9/10 generation") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 6, len: 40 })) }
+    let _ = question("read after the end", "GET media 416") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 10, len: 4 })) }
+    let _ = question("compare a file with its checksum", "GET 200 10 bytes, md5") { => try shunt.Writer.same(f, known, []) }
+
+    pause()
+    let second = question("replace a file", "POST 200 10 bytes, generation, date") { => saved(f, "newer text", first) }
+    let _ = question("read a version that was replaced", "GET media 404 No such object, as text") { => try shunt.Source.fetch(f, known, .None) }
+    let _ = question("compare a version that was replaced", "GET 412") { => try shunt.Writer.same(f, known, []) }
+    let _ = question("replace a version that was replaced", "POST 412") { => saved(f, "other", first) }
+    question("delete a version that was replaced", "DELETE 412") { => deleted(f, first) }
+
+    let empty = question("add an empty file", "POST 200 0 bytes, generation, date") { => saved(at_google(address, "empty"), "", nothing) }
+    let _ = question("read an empty file", "GET media 200 `` generation crc32c") { => try shunt.Source.fetch(at_google(address, "empty"), or_never(empty), .None) }
+    let odd = at_google(address, "sub/a b+&é.txt")
+    let there = question("add a file with an odd name", "POST 200 3 bytes, generation, date") { => saved(odd, "odd", nothing) }
+    let _ = question("look at a file with an odd name", "GET 200 3 bytes, generation, date") { => looked(odd) }
+    let _ = question("list a folder", "GET list 200 details, empty, f, sub/") { => try shunt.Source.list(at_google(address, ""), .None) }
+    let _ = question("list a folder with an odd name in it", "GET list 200 a b+&é.txt") { => try shunt.Source.list(at_google(address, "sub"), .None) }
+    let _ = question("see whether a folder has anything", "GET list 200 details, and more") { => try shunt.Source.list(at_google(address, ""), .Some(1)) }
+
+    // Some programs make a file with the name of the folder, so the first page can be empty.
+    let (own, inside) = (at_google(address, "own/"), at_google(address, "own/x"))
+    let (marker, only) = (saved(own, "", nothing), saved(inside, "x", nothing))
+    let _ = question("list a folder in two pages", "GET list 200 , and more; GET list 200 x") { => try shunt.Source.list(at_google(address, "own"), .Some(1)) }
+    deleted(own, marker)
+    deleted(inside, only)
+
+    let details = at_google(address, "details")
+    let before = looked(details)
+    let kept = "GET 200 image/png, max-age=60, note two  spaces; POST 200 12 bytes, generation, date"
+    let after = question("replace a file and keep its details", kept) { => saved_like_before(details, "same details", before) }
+    pause()
+    let _ = question("see that they were kept", kept) { => saved_like_before(details, "with details", after) }
+
+    question("delete a file", "DELETE 204") { => deleted(at_google(address, "empty"), empty) }
+    deleted(odd, there)
+    deleted(f, second)
+    question("delete a file that is gone", "DELETE 404 No such object") { => deleted(f, second) }
+    let _ = question("replace a file that is gone", "POST 412") { => saved(f, "other", second) }
+    let _ = question("read a file that is gone", "GET media 404 No such object, as text") { => try shunt.Source.fetch(f, or_never(second), .None) }
+    let _ = question("compare a file that is gone", "GET 404 No such object") { => try shunt.Writer.same(f, or_never(second), []) }
+
+    let _ = question("look at a file with a wrong token", "GET 401 Invalid Credentials") { => looked(shunt.Source.Place { source: "stranger", ..f.clone() }) }
+    let _ = question("look at a file without permission", "GET 403 does not have storage.objects.get") { => looked(at_google(closed, "f")) }
+    let _ = question("add a file without permission", "POST 403 does not have storage.objects.create") { => saved(at_google(closed, "f"), "other", nothing) }
+    let _ = question("look at a file in a bucket that is not there", "GET 404 The specified bucket does not exist.") { => looked(at_google("gs://shunt-has-no-such-bucket", "f")) }
+}
+
+@derive(std.Json)
+priv struct GoogleReply {
+    error: Option<GoogleSaid> = .None
+    size: str = ""
+    generation: str = ""
+    @std.Json(rename: "timeCreated")
+    created: str = ""
+    @std.Json(rename: "md5Hash")
+    md5: str = ""
+    @std.Json(rename: "contentType")
+    content_type: str = ""
+    @std.Json(rename: "cacheControl")
+    cache_control: str = ""
+    metadata: Map<str, str> = Map.new()
+    items: Vec<GoogleItem> = []
+    prefixes: Vec<str> = []
+    @std.Json(rename: "nextPageToken")
+    next: str = ""
+}
+
+@derive(std.Json)
+priv struct GoogleSaid { message: str = "" }
+
+@derive(std.Json)
+priv struct GoogleItem { name: str }
+
+/// The answer in the words of these questions. What is different each time is only named.
+priv fn told_by_google(req: http.ClientRequest, reply: http.StubReply) -> str {
+    let is_media = req.url.contains("alt=media")
+    let is_list = req.url.contains("/o?delimiter")
+    let out = "${http.method_name(req.method)}${if is_media { " media" } else if is_list { " list" } else { "" }}"
+    let .Ok { status, headers, body } = reply else { return "$out no answer" }
+    out.push(" $status")
+    let text = std.text.from_utf8_lossy(body)
+    if status is 412 | 416 | 204 { return out }
+    if is_media && status < 300 {
+        out.push(" ${in_short(body)}")
+        if headers.get("Content-Range") is .Some(range) { out.push(" $range") }
+        if headers.contains("x-goog-generation") { out.push(" generation") }
+        // For a part, Google sometimes leaves it out.
+        if status == 200 && (headers.get("x-goog-hash") ?? "").contains("crc32c=") { out.push(" crc32c") }
+        return out
+    }
+    let said = std.json.decode<GoogleReply>(text) catch { _ => GoogleReply { error: .Some(GoogleSaid { message: "$text, as text" }) } }
+    if said.error is .Some(why) {
+        let message = why.message.clone()
+        if message.starts_with("No such object: ") { return "$out No such object${if message.ends_with(", as text") { ", as text" } else { "" }}" }
+        let parts = message.split(" access to")
+        if parts[0].contains(" does not have ") { return "$out does not have ${parts[0].split(" does not have ")[1]}" }
+        return "$out $message"
+    }
+    if is_list {
+        let start = asked_prefix(req.url)
+        let names = said.items.map { item => item.name.clone() }
+        names.append_cloned(said.prefixes)
+        out.push(" ${if names.is_empty() { "nothing" } else { std.text.join(names.map { name => std.text.strip_prefix(name, start) ?? name.clone() }, ", ") }}")
+        if !said.next.is_empty() { out.push(", and more") }
+        return out
+    }
+    let facts: Vec<str> = []
+    if !said.size.is_empty() { facts.push("${said.size} bytes") }
+    if !said.generation.is_empty() { facts.push("generation") }
+    if !said.created.is_empty() { facts.push("date") }
+    if !said.md5.is_empty() { facts.push("md5") }
+    if !said.content_type.is_empty() { facts.push(said.content_type.clone()) }
+    if !said.cache_control.is_empty() { facts.push(said.cache_control.clone()) }
+    for (name, note) in said.metadata.entries() { facts.push("$name $note") }
+    if !facts.is_empty() { out.push(" ${std.text.join(facts, ", ")}") }
+    out
+}

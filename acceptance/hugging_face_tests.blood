@@ -254,6 +254,45 @@ test "a private Hugging Face repository is written to, one commit for each set" 
     } } }
 }
 
+priv fn hub_differences(server: str) -> Vec<Difference> {
+    if server.is_empty() { return [] }
+    [Difference { question: "read at a commit that is not there", answer: "GET resolve 404 RevisionNotFound", why: "Hugging Face says that the file is missing. shunt takes both as a version that is gone" }]
+}
+
+@tag("huggingface")
+@timeout(ms: 300_000)
+test "a private Hugging Face repository answers as we know it" {
+    let server = provide { std.sys.SystemEnv } { hugging_face("SERVER") }
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { OnlyServer(server), http.Client.Reactor(hub_client(server)) } { provide { Rerouted(server) } {
+        provide { Asking(if server.is_empty() { "Hugging Face" } else { "Hangar" }, hub_differences(server)), RealServer, Noted("hub") } { provide { http.Client.Stub(http.ClientStubConfig {}) } {
+            let reader = hugging_face("READER")
+            provide {
+                ToUpstream, shunt.Folders([]), shunt.hf.Source("hub", hub_token(hugging_face("TOKEN"))), shunt.hf.Source("stranger", hub_token("hf_madeupmadeupmadeupmadeupmadeup"))
+                shunt.hf.Source("reader", hub_token(reader)), shunt.hf.Source("outsider", hub_token(hugging_face("OTHER")))
+            } {
+                ask_hub_storage(hugging_face("REPO"), hugging_face("TOKEN"), !reader.is_empty())
+                assert is_right(Quiz.result())
+            }
+        } }
+    } } }
+}
+
+@tag("huggingface")
+@timeout(ms: 600_000)
+test "a server for Hugging Face follows both sets of rules" {
+    let server = provide { std.sys.SystemEnv } { hugging_face("SERVER") }
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { OnlyServer(server), http.Client.Reactor(hub_client(server)) } { provide { Rerouted(server) } {
+        let (repo, token) = (hugging_face("REPO"), hugging_face("TOKEN"))
+        let address = "hf://datasets/$repo/rules"
+        provide { RealServer } { provide { http.Client.Stub(http.ClientStubConfig {}) } {
+            provide { Around(World.Place { kind: "hub", at: "datasets/$repo", folder: "rules/", token: token.clone() }) } { provide { NoWait, Disturbed, ToUpstream, shunt.Folders([]), Lister, shunt.hf.Source("hub", hub_token(token)) } {
+                assert broken_rules("hub", address, "s3://b") { now, later => World.bring(now, later) } == NOT_AT_HUB
+                assert broken_writing_rules("hub", address, true) == ""
+            } }
+        } }
+    } } }
+}
+
 /// Calls itself `curl`, because Hugging Face's S3 service redirects only some programs.
 priv layer AsCurl: http.Client needs { http.Client } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {

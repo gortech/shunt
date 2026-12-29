@@ -1,0 +1,203 @@
+namespace acceptance
+
+// The right answers are Amazon's own, from its recordings at https://github.com/aws/aws-emulator-evaluation-suite and
+// its manual. Nobody has recorded a deletion of a file that is gone, with a condition, in a bucket without versions:
+// that answer is floci's.
+
+const FIRST_PART: u64 = 5_242_880
+
+priv fn at_s3(address: str, name: str) -> shunt.Source.Place { shunt.Source.Place { source: "s3", address: address.clone(), name: name.clone() } }
+
+priv fn saved(file: shunt.Source.Place, text: str, was: Option<shunt.Source.Described>) -> Option<shunt.Source.Described> needs { shunt.Writer } {
+    shunt.Writer.change(shunt.Writer.Change { file: file.clone(), bytes: .Some(std.bytes.of_str(text)), was: was.clone(), like: .None }) catch { _ => .None }
+}
+
+priv fn deleted(file: shunt.Source.Place, was: Option<shunt.Source.Described>) needs { shunt.Writer } {
+    let _ = try shunt.Writer.change(shunt.Writer.Change { file: file.clone(), bytes: .None, was: was.clone(), like: .None })
+}
+
+priv fn looked(file: shunt.Source.Place) -> Option<shunt.Source.Described> needs { shunt.Source } { (try shunt.Source.describe(file)).ok() }
+
+/// What nobody knows is a version that no file has.
+priv fn or_never(known: Option<shunt.Source.Described>) -> shunt.Source.Described {
+    known.clone() ?? shunt.Source.Described { size: 1, version: .Some("\"never\"") }
+}
+
+/// Puts the questions about S3 to the source `s3` and to `stranger`, whose key does not exist. The folder at `address` must
+/// be empty, and is empty again afterwards.
+///
+/// Anyone may write to that folder at the web address `open`, and the source `reader` may read `open.txt` at the address
+/// `guarded`, but not `denied.txt`. Without `open`, the questions about this are left out.
+pub fn ask_s3(address: str, open: str, guarded: str) needs { Quiz, Upstream, shunt.Source, shunt.Writer, std.tasks.Tasks } {
+    let f = at_s3(address, "f")
+    let nothing: Option<shunt.Source.Described> = .None
+    let _ = question("see whether changes are checked", "PUT 404 NoSuchKey; DELETE 404 NoSuchKey") { => try shunt.Writer.checks(at_s3(address, ""), .Delete) }
+    let _ = question("list a folder that is not there", "GET 200 nothing") { => try shunt.Source.list(at_s3(address, ""), .None) }
+    let _ = question("look at a missing file", "GET 404 NoSuchKey") { => looked(f) }
+
+    let first = question("add a file", "PUT 200 etag") { => saved(f, "older text", nothing) }
+    let _ = question("add a file that is there", "PUT 412 PreconditionFailed") { => saved(f, "other", nothing) }
+    let _ = question("look at a file", "GET 206 `o` bytes 0-0/10 etag date") { => looked(f) }
+    let known = or_never(first)
+    let _ = question("read a file", "GET 200 `older text` etag date") { => try shunt.Source.fetch(f, known, .None) }
+    let _ = question("read a part of a file", "GET 206 `text` bytes 6-9/10 etag date") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 6, len: 4 })) }
+    let _ = question("read more than there is", "GET 206 `text` bytes 6-9/10 etag date") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 6, len: 40 })) }
+    let _ = question("read after the end", "GET 416 InvalidRange") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 10, len: 4 })) }
+    let _ = question("compare a file with its checksum", "HEAD 200 etag date sha256 FULL_OBJECT") { => try shunt.Writer.same(f, known, []) }
+
+    let second = question("replace a file", "PUT 200 etag") { => saved(f, "newer text", first) }
+    let _ = question("read a version that was replaced", "GET 412 PreconditionFailed") { => try shunt.Source.fetch(f, known, .None) }
+    let _ = question("compare a version that was replaced", "HEAD 412") { => try shunt.Writer.same(f, known, []) }
+    let _ = question("replace a version that was replaced", "PUT 412 PreconditionFailed") { => saved(f, "other", first) }
+    // A file of its own, because some services delete it all the same.
+    let g = at_s3(address, "g")
+    let replaced = saved(g, "older text", nothing)
+    let _ = saved(g, "newer text", replaced)
+    question("delete a version that was replaced", "DELETE 412 PreconditionFailed") { => deleted(g, replaced) }
+    deleted(g, looked(g))
+
+    let empty = question("add an empty file", "PUT 200 etag") { => saved(at_s3(address, "empty"), "", nothing) }
+    let _ = question("look at an empty file", "GET 416 InvalidRange; GET 200 `` etag date") { => looked(at_s3(address, "empty")) }
+    let odd = at_s3(address, "sub/a b+&é.txt")
+    let there = question("add a file with an odd name", "PUT 200 etag") { => saved(odd, "odd", nothing) }
+    let _ = question("look at a file with an odd name", "GET 206 `o` bytes 0-0/3 etag date") { => looked(odd) }
+    let _ = question("list a folder", "GET 200 empty, f, sub/") { => try shunt.Source.list(at_s3(address, ""), .None) }
+    let _ = question("list a folder with an odd name in it", "GET 200 a+b%2B%26%C3%A9.txt") { => try shunt.Source.list(at_s3(address, "sub"), .None) }
+    let _ = question("see whether a folder has anything", "GET 200 empty, and more") { => try shunt.Source.list(at_s3(address, ""), .Some(1)) }
+
+    question("delete a file", "DELETE 204") { => deleted(at_s3(address, "empty"), empty) }
+    deleted(odd, there)
+    deleted(f, second)
+    question("delete a file that is gone", "DELETE 404 NoSuchKey") { => deleted(f, second) }
+    let _ = question("replace a file that is gone", "PUT 404 NoSuchKey") { => saved(f, "other", second) }
+    let _ = question("read a file that is gone", "GET 404 NoSuchKey") { => try shunt.Source.fetch(f, or_never(second), .None) }
+    let _ = question("compare a file that is gone", "HEAD 404") { => try shunt.Writer.same(f, or_never(second), []) }
+
+    ask_about_parts(address)
+
+    let _ = question("look at a file with a key that does not exist", "GET 403 InvalidAccessKeyId") { => looked(shunt.Source.Place { source: "stranger", ..f.clone() }) }
+    let _ = question("add a file with a key that does not exist", "PUT 403 InvalidAccessKeyId") { => saved(shunt.Source.Place { source: "stranger", ..f.clone() }, "other", nothing) }
+    if open.is_empty() { return }
+    ask_with_help(address, open, guarded)
+}
+
+/// What was not sent has no name, and the server says so.
+priv fn part_name(sent: Result<str, shunt.Source.Error>) -> str { match sent { .Ok(name) => name.clone(), .Err(_) => "none" } }
+
+priv fn upload_of(file: shunt.Source.Place, key: Result<str, shunt.Source.Error>, size: u64, was: Option<shunt.Source.Described>) -> shunt.Writer.Upload {
+    shunt.Writer.Upload { file: file.clone(), key: part_name(key), size, part: FIRST_PART, was: was.clone() }
+}
+
+priv fn copy_of(from: shunt.Source.Place, known: Option<shunt.Source.Described>, first: u64, len: u64) -> shunt.Writer.PartContent {
+    .Copy { from: from.clone(), known: or_never(known), range: shunt.Source.Range { from: first, len } }
+}
+
+/// Files that are put together from parts.
+priv fn ask_about_parts(address: str) needs { Quiz, shunt.Source, shunt.Writer } {
+    let nothing: Option<shunt.Source.Described> = .None
+    let large = at_s3(address, "large")
+    let key = question("start an upload in parts", "POST 200 upload") { => try shunt.Writer.start_parts(large, .None) }
+    let upload = upload_of(large, key, FIRST_PART + 4, nothing)
+    let one = question("send a part", "PUT 200 etag") { => try shunt.Writer.send_part(upload, 0, .Bytes(Vec.filled<u8>(FIRST_PART, 65))) }
+    let two = try shunt.Writer.send_part(upload, 1, .Bytes(std.bytes.of_str("last")))
+    let names: Vec<str> = [part_name(one), part_name(two)]
+    let made = question("put a file together", "GET 200 parts 5242880, 4; GET 404 NoSuchKey; POST 200 etag of 2") { => (try shunt.Writer.finish_parts(upload, names)).ok() }
+    let _ = question("put a file together again", "GET 404 NoSuchUpload; GET 206 `A` bytes 0-0/5242884 etag of 2 date") { => try shunt.Writer.finish_parts(upload, names) }
+    let _ = question("remove the parts of a finished file", "DELETE 204") { => try shunt.Writer.drop_parts(upload) }
+    let _ = question("compare a file in parts with its checksum", "HEAD 200 etag of 2 date") { => try shunt.Writer.same(large, or_never(made), []) }
+
+    let small = at_s3(address, "small")
+    let old = saved(small, "older text", nothing)
+    let new = saved(small, "newer text", old)
+    let _ = question("see how large files can be sent", "POST 200 upload; PUT 200 etag; GET 200 parts 1; POST 404 NoSuchKey; PUT 412 PreconditionFailed; DELETE 204") { => try shunt.Writer.limits(at_s3(address, ""), .Some((small.clone(), or_never(new)))) }
+    let copies = upload_of(at_s3(address, "copy"), try shunt.Writer.start_parts(at_s3(address, "copy"), .None), 10, nothing)
+    let copied = question("copy a part", "PUT 200 etag") { => try shunt.Writer.send_part(copies, 0, copy_of(small, new, 0, 10)) }
+    let _ = question("copy a part of a version that was replaced", "PUT 412 PreconditionFailed") { => try shunt.Writer.send_part(copies, 0, copy_of(small, old, 0, 10)) }
+    let _ = question("copy a part of a missing file", "PUT 404 NoSuchKey") { => try shunt.Writer.send_part(copies, 0, copy_of(at_s3(address, "missing"), new, 0, 10)) }
+    let _ = question("copy more than there is", "PUT 400 InvalidArgument") { => try shunt.Writer.send_part(copies, 0, copy_of(small, new, 0, 11)) }
+    let copy = (try shunt.Writer.finish_parts(copies, [part_name(copied)])).ok()
+    // Some services copy no parts, and then the upload is still open.
+    let _ = try shunt.Writer.drop_parts(copies)
+
+    // The same upload in place of a version that was replaced, and of a file that is gone.
+    let again = upload_of(small, try shunt.Writer.start_parts(small, .None), 5, old)
+    let part = try shunt.Writer.send_part(again, 0, .Bytes(std.bytes.of_str("other")))
+    let _ = question("put a file together in place of a version that was replaced", "GET 200 parts 5; POST 412 PreconditionFailed; GET 206 `n` bytes 0-0/10 etag date") { => try shunt.Writer.finish_parts(again, [part_name(part)]) }
+    deleted(small, new)
+    let _ = question("put a file together in place of one that is gone", "GET 200 parts 5; POST 404 NoSuchKey; GET 404 NoSuchKey") { => try shunt.Writer.finish_parts(again, [part_name(part)]) }
+    let _ = question("remove the parts of an upload", "DELETE 204") { => try shunt.Writer.drop_parts(again) }
+    let _ = question("remove parts that are gone", "DELETE 204") { => try shunt.Writer.drop_parts(again) }
+    deleted(large, made)
+    deleted(at_s3(address, "copy"), copy)
+}
+
+/// What somebody else has to prepare, who needs no key.
+priv fn ask_with_help(address: str, open: str, guarded: str) needs { Quiz, Upstream, shunt.Source, shunt.Writer, std.tasks.Tasks } {
+    let nothing: Option<shunt.Source.Described> = .None
+    let f = at_s3(address, "f")
+    let request = http.ClientRequest.put("$open/f").with_bytes_body(std.bytes.of_str("with details"))
+    for (name, value) in [("Content-Type", "image/png"), ("Cache-Control", "max-age=60"), ("x-amz-meta-note", "two  spaces")] { let _ = try request.headers.set(name, value) }
+    let _ = Upstream.answer(request)
+    let known = looked(f)
+    let like = shunt.Writer.Change { file: f.clone(), bytes: .Some(std.bytes.of_str("same details")), was: known.clone(), like: .Some((f.clone(), or_never(known))) }
+    let details = "image/png, max-age=60, two  spaces"
+    let _ = question("replace a file and keep its details", "GET 206 `w` bytes 0-0/12 etag date $details; PUT 200 etag") { => try shunt.Writer.change(like) }
+    let _ = question("look at the details that were kept", "GET 206 `s` bytes 0-0/12 etag date $details") { => looked(f) }
+    deleted(f, looked(f))
+
+    // Another program adds the file after shunt has looked for the last time.
+    let late = at_s3(address, "late")
+    let upload = upload_of(late, try shunt.Writer.start_parts(late, .None), 4, nothing)
+    let part = try shunt.Writer.send_part(upload, 0, .Bytes(std.bytes.of_str("mine")))
+    Quiz.before("POST $open/late?uploadId", http.ClientRequest.put("$open/late").with_bytes_body(std.bytes.of_str("theirs")))
+    let _ = question("put a file together that somebody has added meanwhile", "GET 200 parts 4; GET 404 NoSuchKey; POST 412 PreconditionFailed; GET 206 `t` bytes 0-0/6 etag date") { => try shunt.Writer.finish_parts(upload, [part_name(part)]) }
+    let _ = try shunt.Writer.drop_parts(upload)
+    deleted(late, looked(late))
+
+    let readable = shunt.Source.Place { source: "reader", address: guarded.clone(), name: "open.txt" }
+    let now = looked(readable)
+    let _ = question("replace a file with a key that may only read", "PUT 403 AccessDenied") { => saved(readable, "other", now) }
+    question("delete a file with a key that may only read", "DELETE 403 AccessDenied") { => deleted(readable, now) }
+    let _ = question("look at a file with a key that may not", "GET 403 AccessDenied") { => looked(shunt.Source.Place { name: "denied.txt", ..readable.clone() }) }
+    let _ = question("look at a file in a bucket that is not there", "GET 404 NoSuchBucket") { => looked(shunt.Source.Place { address: "s3://shunt-has-no-such-bucket", ..readable.clone() }) }
+
+    // One more than a page has.
+    let _ = std.tasks.for_n_bounded(1_001, 32) { i => Upstream.answer(http.ClientRequest.put("$open/many/$i").with_bytes_body([])) is .Ok { status: 200, .. } }
+    let _ = question("list a folder with many files", "GET 200 1000 names, and more; GET 200 999") { => try shunt.Source.list(at_s3(address, "many"), .None) }
+    let _ = std.tasks.for_n_bounded(1_001, 32) { i => Upstream.answer(http.ClientRequest.delete("$open/many/$i")) is .Ok { status: 204, .. } }
+}
+
+/// The answer in the words of these questions. What is different each time is only named.
+priv fn told_by_s3(req: http.ClientRequest, reply: http.StubReply) -> str {
+    let out = http.method_name(req.method)
+    let .Ok { status, headers, body } = reply else { return "$out no answer" }
+    out.push(" $status")
+    let text = if !body.is_empty() && body[0] == 60 { std.text.from_utf8_lossy(body) } else { "" }
+    for code in tagged(text, "Code") { out.push(" $code") }
+    if status >= 300 { return out }
+    if text.contains("<ListBucketResult") {
+        let start = form_encoded(asked_prefix(req.url))
+        let names: Vec<str> = []
+        for (entry, tag) in [("Contents", "Key"), ("CommonPrefixes", "Prefix")] {
+            for part in tagged(text, entry) { for name in tagged(part, tag) { names.push(std.text.strip_prefix(std.text.replace(name, "%2F", "/"), start) ?? name.clone()) } }
+        }
+        out.push(match names.len() { 0 => " nothing", n if n < 5 => " ${std.text.join(names, ", ")}", n => " $n names" })
+        if tagged(text, "IsTruncated") == ["true"] && tagged(text, "NextContinuationToken").len() == 1 { out.push(", and more") }
+        return out
+    }
+    if text.contains("<ListPartsResult") { return "$out parts ${std.text.join(tagged(text, "Size"), ", ")}" }
+    if tagged(text, "UploadId").len() == 1 { return "$out upload" }
+    if out.starts_with("GET") { out.push(" ${in_short(body)}") }
+    if headers.get("Content-Range") is .Some(range) { out.push(" $range") }
+    let tag = headers.get("ETag") ?? tagged(text, "ETag").get(0) ?? ""
+    if !tag.is_empty() {
+        out.push(if tag.starts_with("W/") { " weak etag" } else { " etag" })
+        if tag.contains("-") { out.push(" of ${std.text.trim_matches(tag.split("-")[1], "\"").split("&")[0]}") }
+    }
+    if http.parse_date(headers.get("Last-Modified") ?? "") is .Some(_) { out.push(" date") }
+    if out.starts_with("HEAD") && headers.contains("x-amz-checksum-sha256") { out.push(" sha256 ${headers.get("x-amz-checksum-type") ?? "without a type"}") }
+    let details: Vec<str> = []
+    for name in ["Content-Type", "Cache-Control", "x-amz-meta-note"] { if headers.get(name) is .Some(value) && !value.ends_with("octet-stream") && !value.ends_with("xml") { details.push(value) } }
+    if !details.is_empty() { out.push(" ${std.text.join(details, ", ")}") }
+    out
+}

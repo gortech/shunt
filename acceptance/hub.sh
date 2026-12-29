@@ -25,8 +25,9 @@ printf '%s\n' "$tags" | grep -qx v1 || hf repos tag create --type dataset "$SHUN
 }
 
 cd "$(dirname "$0")/.."
-# One after the other, because they use the same dataset. The second one also runs if the first one fails.
+# One after the other, because they use the same dataset. The next one also runs if one fails.
 status=0
 blood test "acceptance.a private Hugging Face repository is like a local folder, for a token that may read it" || status=1
 blood test "acceptance.a private Hugging Face repository is written to, one commit for each set" || status=1
+blood test "acceptance.a private Hugging Face repository answers as we know it" --show-output || status=1
 exit "$status"

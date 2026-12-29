@@ -11,37 +11,20 @@ priv fn new_bucket(files: Vec<(str, Vec<u8>)>) -> Shared<Mutex<Bucket>> {
 }
 
 priv fn stored(bucket: Shared<Mutex<Bucket>>, name: str) -> Option<Vec<u8>> {
-    Shared.with_mutex(bucket) { mut b => if b.files.lookup(name) is .Some((bytes, _)) { .Some(bytes) } else { .None } }
+    Shared.with_mutex(bucket) { mut b => if b.files.lookup(name) is .Some(file) { .Some(file.bytes.clone()) } else { .None } }
 }
 
 priv fn amazon() -> shunt.s3.Config { shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }) } }
 
-priv fn trouble(bucket: Shared<Mutex<Bucket>>, now: Trouble) {
-    Shared.with_mutex(bucket) { mut b =>
-        match now {
-            .Saved => { for name in ["f", "n"] { save(mut b, name, std.bytes.of_str(THEIRS)) } },
-            .Deleted => b.files.clear(),
-            _ => b.trouble = now,
-        }
-    }
-}
-
-priv fn fresh(bucket: Shared<Mutex<Bucket>>) {
-    Shared.with_mutex(bucket) { mut b =>
-        b = Bucket {}
-        save(mut b, "f", std.bytes.of_str(OLD))
-    }
-}
+/// Our fake server for S3 and Google has the same files for both, so another program changes them by the way of S3.
+priv fn fake_bucket(kind: str) -> World.Place { World.Place { kind: kind.clone(), at: "https://s3.us-east-1.amazonaws.com/b", ignores_versions: kind == "s3" } }
 
 test "S3 and Google follow the rules for changes" {
     let bucket = new_bucket([])
     defer Shared.release_mutex<Bucket>(move bucket)
-    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Buckets(bucket), shunt.Folders([]), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("gcs", from_token("t")) } {
-            for (source, address) in [("s3", "s3://b"), ("gcs", "gs://b")] {
-                assert broken_writing_rules(source, address, false, { => fresh(bucket) }, { now => trouble(bucket, now) }, { name => stored(bucket, name).map { move bytes => std.text.from_utf8_lossy(bytes) } }) == ""
-            }
-        }
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), BucketServer(bucket) } {
+        provide { Around(fake_bucket("s3")) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.s3.Source("s3", amazon()) } { assert broken_writing_rules("s3", "s3://b", false) == "" } }
+        provide { Around(fake_bucket("google")) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.gcs.Source("gcs", from_token("t")) } { assert broken_writing_rules("gcs", "gs://b", false) == "" } }
     }
 }
 

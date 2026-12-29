@@ -48,6 +48,33 @@ test "large files are changed, added, renamed and copied in a real bucket" {
     assert said == "all is well"
 }
 
+@tag("s3")
+@timeout(ms: 600_000)
+test "a real bucket answers as we know it" {
+    let (config, folder) = provide { std.sys.SystemEnv } { from_script() }
+    let address = "${folder.address}/questions"
+    let service = config.endpoint.clone() ?? ""
+    let is_right = if service.starts_with("http://") {
+        provide { Here, std.sys.SystemStdio, http.ClientFetch(local()) } { questions_at(config, address, service)? }
+    } else {
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } { questions_at(config, address, service)? }
+    }
+    // The right answers are Amazon's. What another service does differently is only shown.
+    assert is_right || !service.is_empty()
+}
+
+priv fn questions_at(config: shunt.s3.Config, address: str, service: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, http.Client, std.tasks.Tasks } fails { shunt.Folder.Error } {
+    // With the address written out, shunt asks also what it knows about Amazon.
+    let asked = shunt.s3.Config { endpoint: .Some(if service.is_empty() { "https://s3.${config.region_name}.amazonaws.com" } else { service.clone() }), ..config.clone() }
+    let nobody = shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "nobody", secret: std.Redacted.new("wrong") }), ..asked.clone() }
+    provide { Asking(if service.is_empty() { "Amazon" } else { service.clone() }, []), RealServer, Noted("s3") } { provide { http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { ToUpstream, shunt.Folders([]), shunt.s3.Source("s3", asked), shunt.s3.Source("stranger", nobody) } {
+            ask_s3(address, "", "")
+            is_right(Quiz.result())
+        }
+    } }
+}
+
 priv fn large_files_at(config: shunt.s3.Config, folder: shunt.Folder) -> str needs { std.sys.Fs, std.sys.Clock, http.Client, std.tasks.Tasks } {
     let total: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
     defer Shared.release_mutex<u64>(move total)

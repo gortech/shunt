@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs the tests that need private Google buckets, with every kind of login. It makes two buckets, an
+# Runs the tests that need private Google buckets, with every kind of login. It makes three buckets, an
 # account and a small machine in your project, and removes them again. This costs a few cents.
 #
 # Once, with gcloud installed (https://cloud.google.com/sdk/docs/install) and a billing account:
@@ -54,7 +54,7 @@ wait_until() {
 
 cloud services enable storage.googleapis.com iam.googleapis.com iamcredentials.googleapis.com compute.googleapis.com
 
-for bucket in "$name-files" "$name-closed"; do
+for bucket in "$name-files" "$name-closed" "$name-plain"; do
     later "cloud storage rm --recursive gs://$bucket" "bucket $bucket"
     cloud storage buckets create "gs://$bucket" --location=us-central1 --uniform-bucket-level-access \
         --public-access-prevention --soft-delete-duration=0
@@ -67,11 +67,17 @@ cloud iam service-accounts create "$name"
 # The account may write as well, so that only its token can be what forbids that.
 wait_until "the bucket knows the account" cloud storage buckets add-iam-policy-binding "gs://$name-files" \
     --member="serviceAccount:$account" --role=roles/storage.objectAdmin
+# Without old versions, because one of the questions is what Google says when a version is gone.
+wait_until "the second bucket knows the account" cloud storage buckets add-iam-policy-binding "gs://$name-plain" \
+    --member="serviceAccount:$account" --role=roles/storage.objectAdmin
+printf 'with details' | cloud storage cp - "gs://$name-plain/questions/details" --content-type=image/png \
+    --cache-control=max-age=60 --custom-metadata='note=two  spaces'
 # Lets you act as the account, also where it can have no key.
 cloud iam service-accounts add-iam-policy-binding "$account" \
     --member="user:$(gcloud config get-value account 2>/dev/null)" --role=roles/iam.serviceAccountTokenCreator >/dev/null
 as_account() { gcloud --quiet --impersonate-service-account="$account" "$@"; }
 wait_until "the account may read" as_account storage cat "gs://$name-files/readers.txt"
+wait_until "the account may read the second bucket" as_account storage cat "gs://$name-plain/questions/details"
 
 key=$work/key.json
 skipped=
@@ -92,10 +98,10 @@ fi
 
 cd "$repo"
 failed=0
-SHUNT_GOOGLE_FILES="$name-files" SHUNT_GOOGLE_CLOSED="$name-closed" \
+SHUNT_GOOGLE_FILES="$name-files" SHUNT_GOOGLE_CLOSED="$name-closed" SHUNT_GOOGLE_PLAIN="$name-plain" \
     SHUNT_GOOGLE_KEY="$key" SHUNT_GOOGLE_USER="$user_login" \
     SHUNT_GOOGLE_TOKEN="$(as_account auth print-access-token)" SHUNT_GOOGLE_OWNER="$(cloud auth print-access-token)" \
-    blood test acceptance --tag google || failed=1
+    blood test acceptance --tag google --show-output || failed=1
 
 mkdir "$work/machine"
 web='[.Clock, .Fs, .Net, .Process, .Random, .Scheduler]'

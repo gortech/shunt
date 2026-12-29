@@ -1,0 +1,198 @@
+namespace acceptance
+
+// The right answers are from questions to public repositories at Hugging Face, from its client library, and from reports
+// of people who tried it. Nobody has confirmed yet what a token that may only read gets for a change (403).
+
+/// A commit that no repository has.
+const NO_COMMIT: str = "0123456789012345678901234567890123456789"
+
+priv fn at_hub(address: str, name: str) -> shunt.Source.Place { shunt.Source.Place { source: "hub", address: address.clone(), name: name.clone() } }
+
+priv fn part_with(file: shunt.Source.Place, content: shunt.Writer.Content, was: Option<shunt.Source.Described>) -> shunt.Writer.Part { shunt.Writer.Part { file: file.clone(), content: content.clone(), was: was.clone() } }
+
+/// Makes one commit, and returns what is there now for its last file.
+priv fn committed(parts: Vec<shunt.Writer.Part>) -> Option<shunt.Source.Described> needs { shunt.Writer } {
+    let made = shunt.Writer.change_together(parts[0].file.source, parts, .None) catch { _ => return .None }
+    made[made.len() - 1].clone()
+}
+
+/// The same file at another commit. A version is a commit and the hash of the file.
+priv fn at_commit(known: shunt.Source.Described, commit: str) -> shunt.Source.Described {
+    let version = known.version.clone() ?? ""
+    let parts = version.split("-")
+    shunt.Source.Described { size: known.size, version: .Some("$commit-${parts[parts.len() - 1]}") }
+}
+
+priv fn text_of_hub(text: str) -> shunt.Writer.Content { .Bytes(std.bytes.of_str(text)) }
+
+/// Puts the questions about Hugging Face to the source `hub` and to `stranger`, whose token is wrong. `repo` is a dataset,
+/// such as `owner/name`, in which the folder `questions` must be empty, and is empty again afterwards. `token` may write
+/// to it. The token of `outsider` may not even read it, and that of `reader` may only read: without `has_readers`, the
+/// questions about that one are left out.
+pub fn ask_hub_storage(repo: str, token: str, has_readers: bool) needs { Quiz, shunt.Source, shunt.Writer } {
+    let address = "hf://datasets/$repo/questions"
+    let f = at_hub(address, "f")
+    let nothing: Option<shunt.Source.Described> = .None
+    let _ = question("see whether changes are possible", "GET refs 200 main") { => try shunt.Writer.checks(at_hub(address, ""), .Delete) }
+    let _ = question("list a folder that is not there", "GET tree 404 EntryNotFound") { => try shunt.Source.list(at_hub(address, "missing"), .None) }
+    let _ = question("look at a missing file", "POST paths-info 200 nothing") { => looked(f) }
+
+    let first = question("add a file", "GET revision 200 commit; POST paths-info 200 nothing; POST commit 200 commit; POST paths-info 200 f 10 date") { => committed([part_with(f, text_of_hub("older text"), nothing)]) }
+    let known = or_never(first)
+    let _ = question("look at a file", "POST paths-info 200 f 10 date") { => looked(f) }
+    let _ = question("read a file", "GET resolve 200 `older text`") { => try shunt.Source.fetch(f, known, .None) }
+    let _ = question("read a part of a file", "GET resolve 206 `text` bytes 6-9/10") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 6, len: 4 })) }
+    let _ = question("read more than there is", "GET resolve 206 `text` bytes 6-9/10") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 6, len: 40 })) }
+    let _ = question("read after the end", "GET resolve 416") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 10, len: 4 })) }
+
+    let second = question("replace a file", "GET revision 200 commit; POST paths-info 200 f 10, questions/; POST commit 200 commit; POST paths-info 200 f 10 date") { => committed([part_with(f, text_of_hub("newer text"), first)]) }
+    let _ = question("read a version that was replaced", "GET resolve 200 `older text`") { => try shunt.Source.fetch(f, known, .None) }
+    let nowhere = at_commit(known, NO_COMMIT)
+    let _ = question("read at a commit that is not there", "GET resolve 404 EntryNotFound") { => try shunt.Source.fetch(f, nowhere, .None) }
+    let elsewhere = at_hub("hf://datasets/$repo@$NO_COMMIT/questions", "f")
+    let _ = question("look at a file at a commit that is not there", "GET tree 404 RevisionNotFound") { => looked(elsewhere) }
+    let _ = question("read a file that never was", "GET resolve 404 EntryNotFound") { => try shunt.Source.fetch(at_hub(address, "missing"), or_never(second), .None) }
+
+    let table = at_hub(address, "table.parquet")
+    // Different in each run, because Hugging Face never forgets a large file.
+    let bytes = std.bytes.of_str("${std.text.repeat("A", 1_919)}${known.version.clone() ?? ""}")
+    let samples: Vec<shunt.Writer.Sample> = [shunt.Writer.Sample { file: f.clone(), size: 10, start: [65] }, shunt.Writer.Sample { file: table.clone(), size: 2_000, start: bytes[..512].to_vec() }]
+    let _ = question("see which files are large", "POST preupload 200 regular, lfs") { => try shunt.Writer.large("hub", samples) }
+    let key = question("store a large file", "POST batch 200 upload, verify; PUT storage 200; POST verify 200") { => shunt.Writer.store(table, bytes) catch { _ => "none" } }
+    let _ = question("store it again", "POST batch 200 nothing to do") { => try shunt.Writer.store(table, bytes) }
+    let odd = at_hub(address, "sub/a b+&é.txt")
+    let both = "GET revision 200 commit; POST paths-info 200 questions/; POST commit 200 commit; POST paths-info 200 sub/a b+&é.txt 3 date, table.parquet 2000 stored apart date"
+    let there = question("add a large file and one with an odd name", both) { => committed([part_with(table, .Stored { key: key.clone(), size: 2_000 }, nothing), part_with(odd, text_of_hub("odd"), nothing)]) }
+    let large = looked(table)
+    let _ = question("read a large file", "GET resolve 200 2000 bytes") { => try shunt.Source.fetch(table, or_never(large), .None) }
+    let _ = question("read a part of a large file", "GET resolve 206 `AAAA` bytes 6-9/2000") { => try shunt.Source.fetch(table, or_never(large), .Some(shunt.Source.Range { from: 6, len: 4 })) }
+    let _ = question("list a folder", "GET tree 200 f, sub/, table.parquet") { => try shunt.Source.list(at_hub(address, ""), .None) }
+    let _ = question("list a folder with an odd name in it", "GET tree 200 a b+&é.txt") { => try shunt.Source.list(at_hub(address, "sub"), .None) }
+    let _ = question("see whether a folder has anything", "GET tree 200 1 name, and more") { => try shunt.Source.list(at_hub(address, ""), .Some(1)) }
+
+    // Another program commits after shunt has looked for the last time.
+    let theirs = "{\"key\":\"header\",\"value\":{\"summary\":\"theirs\"}}\n{\"key\":\"file\",\"value\":{\"path\":\"questions/theirs\",\"encoding\":\"utf-8\",\"content\":\"theirs\"}}\n"
+    let other = http.ClientRequest.post("https://huggingface.co/api/datasets/$repo/commit/main").with_bytes_body(std.bytes.of_str(theirs))
+    for (name, value) in [("Content-Type", "application/x-ndjson"), ("Authorization", "Bearer $token")] { let _ = try other.headers.set(name, value) }
+    Quiz.before("POST https://huggingface.co/api/datasets/$repo/commit/", other)
+    let _ = question("replace a file on top of an old commit", "GET revision 200 commit; POST paths-info 200 f 10, questions/; POST commit 412") { => committed([part_with(f, text_of_hub("mine"), second)]) }
+
+    let many = [part_with(at_hub(address, "many/$i"), text_of_hub("$i"), nothing) for i in 0..101]
+    let commit = (or_never(committed(many)).version ?? "").split("-")[0].clone()
+    let _ = question("list a folder with many files at a commit", "GET tree 200 100 names, and more; GET tree 200 99") { => try shunt.Source.list(at_hub("hf://datasets/$repo@$commit/questions", "many"), .None) }
+
+    let gone: Vec<shunt.Writer.Part> = [part_with(f, .Gone, second), part_with(table, .Gone, large), part_with(odd, .Gone, there)]
+    for file in [at_hub(address, "theirs")] { gone.push(part_with(file, .Gone, looked(file))) }
+    let left = shunt.Source.list(at_hub(address, "many"), .None) catch { _ => [] }
+    for entry in left { gone.push(part_with(at_hub(address, "many/${entry.name}"), .Gone, looked(at_hub(address, "many/${entry.name}")))) }
+    let _ = committed(gone)
+    let _ = question("delete a file that is gone", "GET revision 200 commit; POST paths-info 200 nothing") { => committed([part_with(f, .Gone, second)]) }
+    let _ = question("read a file that was deleted", "GET resolve 200 `newer text`") { => try shunt.Source.fetch(f, or_never(second), .None) }
+
+    let _ = question("look at a file with a wrong token", "POST paths-info 401") { => looked(shunt.Source.Place { source: "stranger", ..f.clone() }) }
+    let _ = question("look at a file in a repository that the token cannot see", "POST paths-info 404 RepoNotFound") { => looked(shunt.Source.Place { source: "outsider", ..f.clone() }) }
+    if !has_readers { return }
+    let readable = shunt.Source.Place { source: "reader", ..f.clone() }
+    let _ = question("add a file with a token that may only read", "GET revision 200 commit; POST paths-info 200 nothing; POST commit 403") { => committed([part_with(readable, text_of_hub("other"), nothing)]) }
+    let _ = question("see which files are large with a token that may only read", "POST preupload 403") { => try shunt.Writer.large("reader", [shunt.Writer.Sample { file: readable.clone(), size: 10, start: [65] }]) }
+    let _ = question("store a file with a token that may only read", "POST batch 403") { => try shunt.Writer.store(readable, bytes) }
+}
+
+@derive(std.Json)
+priv struct HubReply {
+    sha: str = ""
+    @std.Json(rename: "commitOid")
+    commit: str = ""
+    branches: Vec<HubNamed> = []
+    files: Vec<HubMode> = []
+    objects: Vec<HubStored> = []
+}
+
+@derive(std.Json)
+priv struct HubNamed { name: str }
+
+@derive(std.Json)
+priv struct HubMode {
+    @std.Json(rename: "uploadMode")
+    mode: str
+}
+
+@derive(std.Json)
+priv struct HubStored { actions: Option<HubActions> = .None }
+
+@derive(std.Json)
+priv struct HubActions {
+    upload: Option<HubLink> = .None
+    verify: Option<HubLink> = .None
+}
+
+@derive(std.Json)
+priv struct HubLink { href: str }
+
+@derive(std.Json)
+priv struct HubEntry {
+    @std.Json(rename: "type")
+    kind: str
+    path: str
+    size: u64 = 0
+    lfs: Option<HubObject> = .None
+    @std.Json(rename: "lastCommit")
+    last: Option<HubDated> = .None
+}
+
+@derive(std.Json)
+priv struct HubDated { date: str = "" }
+
+/// The answer in the words of these questions. What is different each time is only named. A redirect is no answer: whether
+/// there is one depends on where the file is stored.
+priv fn told_by_hub(req: http.ClientRequest, reply: http.StubReply) -> Option<str> {
+    let path = std.text.strip_prefix(req.url, "https://huggingface.co/") ?? ""
+    let kind = "storage"
+    for word in ["paths-info", "resolve", "tree", "refs", "revision", "preupload", "batch", "verify", "commit"] { if path.contains("/$word") { kind = word.clone(); break } }
+    // Large files are elsewhere: they are sent there with PUT, and one more request says that they have arrived.
+    if kind == "storage" { kind = match http.method_name(req.method) { "GET" => "resolve", "POST" => "verify", _ => "storage" } }
+    let out = "${http.method_name(req.method)} $kind"
+    let .Ok { status, headers, body } = reply else { return .Some("$out no answer") }
+    if http.is_redirect(status) { return .None }
+    out.push(" $status")
+    if status >= 400 {
+        if headers.get("X-Error-Code") is .Some(code) && status == 404 { out.push(" $code") }
+        return .Some(out)
+    }
+    if kind == "resolve" {
+        out.push(" ${in_short(body)}")
+        if headers.get("Content-Range") is .Some(range) { out.push(" $range") }
+        return .Some(out)
+    }
+    let text = std.text.from_utf8_lossy(body)
+    if kind is "paths-info" | "tree" {
+        let entries = std.json.decode<Vec<HubEntry>>(text) catch { _ => return .Some("$out that is no list") }
+        let start = if kind == "tree" { "${decoded_url(std.text.join(path.split("?")[0].split("/")[6..].to_vec(), "/"))}/" } else { "questions/" }
+        let names = entries.map { one =>
+            let name = "${std.text.strip_prefix(one.path, start) ?? one.path.clone()}${if one.kind == "directory" { "/" } else { "" }}"
+            if kind == "paths-info" && one.kind == "file" {
+                name.push(" ${if one.lfs is .Some(real) { "${real.size} stored apart" } else { "${one.size}" }}")
+                if one.last is .Some(last) && !last.date.is_empty() { name.push(" date") }
+            }
+            name
+        }
+        names.sort()
+        out.push(match names.len() { 0 => " nothing", n if n < 5 && !req.url.ends_with("limit=1") => " ${std.text.join(names, ", ")}", 1 => " 1 name", n => " $n names" })
+        if (headers.get("Link") ?? "").contains("rel=\"next\"") { out.push(", and more") }
+        return .Some(out)
+    }
+    if kind is "storage" | "verify" { return .Some(out) }
+    let said = std.json.decode<HubReply>(text) catch { _ => return .Some("$out that cannot be read") }
+    let facts: Vec<str> = []
+    if !said.sha.is_empty() || !said.commit.is_empty() { if kind != "preupload" { facts.push("commit") } }
+    for branch in said.branches { if branch.name == "main" { facts.push("main") } }
+    for file in said.files { facts.push(file.mode.clone()) }
+    for one in said.objects {
+        let actions = one.actions.clone() ?? HubActions {}
+        if actions.upload is .Some(_) { facts.push("upload") }
+        if actions.verify is .Some(_) { facts.push("verify") }
+        if facts.is_empty() { facts.push("nothing to do") }
+    }
+    out.push(" ${std.text.join(facts, ", ")}")
+    .Some(out)
+}

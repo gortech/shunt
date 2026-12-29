@@ -1,0 +1,63 @@
+namespace acceptance
+
+priv fn key_of(id: str) -> shunt.s3.Config { shunt.s3.Config { endpoint: .Some("https://s3.test"), keys: .Some(shunt.s3.Keys { id: id.clone(), secret: std.Redacted.new("secret") }) } }
+
+test "our S3 fake answers like Amazon" {
+    let bucket = new_bucket([("guarded/open.txt", std.bytes.of_str("for readers"))])
+    defer Shared.release_mutex<Bucket>(move bucket)
+    provide { std.sys.SystemStdio, std.tasks.PoolTasks, std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Asking("our fake", []), BucketServer(bucket), Noted("s3") } {
+        provide { ToUpstream, shunt.Folders([]), shunt.s3.Source("s3", key_of("id")), shunt.s3.Source("reader", key_of("reader")), shunt.s3.Source("stranger", key_of("nobody")) } {
+            ask_s3("s3://b/in", "https://s3.test/b/in", "s3://b/guarded")
+            assert is_right(Quiz.result())
+            assert Shared.with_mutex(bucket) { mut b => b.files.keys() == ["guarded/open.txt"] && b.uploads.is_empty() }
+        }
+    }
+}
+
+test "our Google fake answers like Google" {
+    let bucket = new_bucket([])
+    defer Shared.release_mutex<Bucket>(move bucket)
+    Shared.with_mutex(bucket) { mut b => keep_file(mut b, "in/details", BucketFile { bytes: std.bytes.of_str("with details"), version: 0, etag: "", details: [("content-type", "image/png"), ("cache-control", "max-age=60"), ("x-amz-meta-note", "two  spaces")] }) }
+    provide { std.sys.SystemStdio, std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Asking("our fake", []), BucketServer(bucket), Noted("google") } {
+        provide { ToUpstream, shunt.Folders([]), shunt.gcs.Source("gcs", from_token("t")), shunt.gcs.Source("stranger", from_token("wrong")) } {
+            ask_google_storage("gs://b/in", "gs://closed")
+            assert is_right(Quiz.result())
+            assert Shared.with_mutex(bucket) { mut b => b.files.keys() } == ["in/details"]
+        }
+    }
+}
+
+priv fn hub_token(token: str) -> shunt.hf.Config { shunt.hf.Config { token: .Some(std.Redacted.new(token.clone())) } }
+
+test "our Hugging Face fake answers like Hugging Face" {
+    let hub = new_hub([])
+    defer Shared.release_mutex<Hub>(move hub)
+    provide { std.sys.SystemStdio, std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Asking("our fake", []), HubServer(hub), Noted("hub") } {
+        provide {
+            ToUpstream, shunt.Folders([]), shunt.hf.Source("hub", hub_token("t")), shunt.hf.Source("stranger", hub_token("wrong"))
+            shunt.hf.Source("reader", hub_token("r")), shunt.hf.Source("outsider", hub_token("o"))
+        } {
+            ask_hub_storage("o/n", "t", true)
+            assert is_right(Quiz.result())
+            assert hub_names(hub) == ""
+        }
+    }
+}
+
+test "a difference counts only while it is there, and a question without an answer is wrong" {
+    let questions: Vec<str> = ["same", "other", "right now", "not asked"]
+    let known = questions.map { question => Difference { question: question.clone(), answer: "GET 404", why: "it is old" } }
+    provide { Asking("it", known) } {
+        for (what, answers) in [("fine", "GET 200"), ("same", "GET 404"), ("other", "GET 500"), ("right now", "GET 200"), ("unknown", "GET 200; PUT 200")] {
+            question(what, "GET 200") { => for answer in answers.split("; ") { Quiz.hear(answer) } }
+        }
+        question("nothing sent", "GET 200") { => () }
+        assert Quiz.result() == std.text.join([
+            "other: it says `GET 500`, and not `GET 404` as before. `GET 200` is right",
+            "right now: it gives the right answer now, so this is no difference any more: it is old",
+            "unknown: it says `GET 200; PUT 200`, not `GET 200`",
+            "nothing sent: it says ``, not `GET 200`",
+            "not asked: nobody asked this, but it is said to differ",
+        ], "\n")
+    }
+}

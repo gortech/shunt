@@ -27,27 +27,13 @@ priv fn hub_folder(tries: u32) -> shunt.Folder {
     shunt.Folder { path: "/data", source: "hub", address: "hf://datasets/o/n", writes: .Delete, listing: true, retries: shunt.Folder.Retries { tries } }
 }
 
+priv fn fake_hub() -> World.Place { World.Place { kind: "hub", at: "datasets/o/n", token: "t" } }
+
 test "Hugging Face follows the rules for changes" {
     let hub = new_hub([])
     defer Shared.release_mutex<Hub>(move hub)
-    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { HuggingFace(hub), shunt.Folders([]), shunt.hf.Source("hub", hub_login()) } {
-            let broken = broken_writing_rules("hub", "hf://datasets/o/n", true, { =>
-                Shared.with_mutex(hub) { mut h =>
-                    h = Hub {}
-                    commit_to(mut h, "the start", [("f", .Some(std.bytes.of_str(OLD)), false)])
-                }
-            }, { now =>
-                Shared.with_mutex(hub) { mut h =>
-                    match now {
-                        .Saved => commit_to(mut h, "theirs", [(name.clone(), .Some(std.bytes.of_str(THEIRS)), false) for name in ["f", "n"]]),
-                        .Deleted => commit_to(mut h, "theirs", [("f", .None, false)]),
-                        _ => h.trouble = now,
-                    }
-                }
-            }, { name => on_hub(hub, name) })
-            assert broken == ""
-        }
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), HubServer(hub) } {
+        provide { Around(fake_hub()) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.hf.Source("hub", hub_login()) } { assert broken_writing_rules("hub", "hf://datasets/o/n", true) == "" } }
     }
 }
 
@@ -126,7 +112,7 @@ test "wherever the connection breaks, the branch has the whole set or nothing, a
 
 @timeout(ms: 120_000)
 test "whenever another program commits, nothing of it is lost" {
-    for (name, trouble) in [("replaced", Trouble.None), ("another", .None), ("another", .LostAnswer), ("replaced", .LostAnswer)] {
+    for (name, loses_answer) in [("replaced", false), ("another", false), ("another", true), ("replaced", true)] {
         for at in 0u64..14 {
             let hub = new_hub(hub_files())
             defer Shared.release_mutex<Hub>(move hub)
@@ -135,7 +121,7 @@ test "whenever another program commits, nothing of it is lost" {
                     let changes = shunt.start()
                     let result = provide { shunt.Unsent(changes.inside()) } { try work_on_hub() }
                     Shared.with_mutex(hub) { mut h =>
-                        h.trouble = trouble
+                        h.loses_answer = loses_answer
                         h.meanwhile = .Some((h.asked.len() + at, name.clone()))
                     }
                     let failed = not_arrived(try shunt.publish(move changes))

@@ -783,6 +783,10 @@ acceptance/outside.sh              # the last commit, as another project gets it
 [MinIO](https://github.com/pgsty/minio), and on [Hangar](https://github.com/hangar-hub/hangar), which stands in for Hugging
 Face. `floci.sh`, `minio.sh` and `hangar.sh` run only one of them.
 
+The files `acceptance/*_questions.blood` hold single questions to each service, with the right answers. The same questions
+go to the fake servers of the offline tests, to the local servers and to the real services, so a fake that answers
+differently is noticed.
+
 These run the tests on the real services:
 
 ```

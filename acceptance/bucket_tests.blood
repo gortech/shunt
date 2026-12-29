@@ -419,3 +419,66 @@ test "a key that may not look at parts sends large files whole" {
         assert !(http.Client.head(written_url("plain/f"))?.headers.get("etag") ?? "-").contains("-")
     }
 }
+
+/// Nobody has to wait before shunt tries again. The time of day is right, because a signature with another one is refused.
+priv layer NoWait: std.sys.Clock needs { std.sys.Clock } {
+    fn sleep(d: std.time.Duration) {}
+    ..
+}
+
+@tag("bucket")
+@timeout(ms: 300_000)
+test "a real server follows the rules for every source" {
+    provide { Here, http.ClientFetch(local()) } { provide { RealServer } { provide { http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { Around(World.Place { kind: "s3", at: "${setting("SERVICE")}/written", folder: "rules/" }) } { provide { NoWait, Disturbed, ToUpstream, shunt.Folders([]), Lister, shunt.s3.Source("s3", writer()) } {
+            // A server that ignores the version it is asked for is only a fake one.
+            assert broken_rules("s3", "s3://written/rules", "https://h.test") { now, later => World.bring(now, later) } == "not produced: Situation.OldVersionKept\nnot produced: Situation.SameSize"
+        } }
+    } } }
+}
+
+@tag("bucket")
+@timeout(ms: 300_000)
+test "a real server follows the rules for changes" {
+    provide { Here, http.ClientFetch(local()) } { provide { RealServer } { provide { http.Client.Stub(http.ClientStubConfig {}) } {
+        provide { Around(World.Place { kind: "s3", at: "${setting("SERVICE")}/written", folder: "changes/" }) } { provide { NoWait, Disturbed, ToUpstream, shunt.Folders([]), shunt.s3.Source("s3", writer()) } {
+            // MinIO deletes a file without looking at its version, and then shunt does not start.
+            if !on_floci() { assert broken_writing_rules("s3", "s3://written/changes", false).split("`strict: false`").len() == 100 }
+            assert broken_writing_rules("s3", "s3://written/changes", false, on_floci()) == ""
+        } }
+    } } }
+}
+
+/// What this server answers differently from Amazon.
+priv fn known_differences() -> Vec<Difference> needs { std.sys.Env } {
+    if on_floci() {
+        let gone = "Amazon still knows an upload that is over. shunt takes both answers"
+        return [
+            Difference { question: "list a folder with an odd name in it", answer: "GET 200 a%20b%2B%26%C3%A9.txt", why: "the names are encoded in another way, and shunt can read both" },
+            Difference { question: "remove the parts of a finished file", answer: "DELETE 404 NoSuchUpload", why: gone.clone() },
+            Difference { question: "remove parts that are gone", answer: "DELETE 404 NoSuchUpload", why: gone.clone() },
+        ]
+    }
+    let unchecked = "MinIO deletes without looking at the version, so shunt wants `strict: false`"
+    [
+        Difference { question: "see whether changes are checked", answer: "PUT 404 NoSuchKey; DELETE 204", why: unchecked.clone() },
+        Difference { question: "delete a version that was replaced", answer: "DELETE 204", why: unchecked.clone() },
+        Difference { question: "delete a file that is gone", answer: "DELETE 204", why: unchecked.clone() },
+    ]
+}
+
+@tag("bucket")
+@timeout(ms: 120_000)
+test "the server answers like Amazon, except where we know better" {
+    provide { Here, std.sys.SystemStdio, http.ClientFetch(local()) } {
+        let service = setting("SERVICE")
+        let stranger = shunt.s3.Config { endpoint: .Some(service.clone()), keys: .Some(shunt.s3.Keys { id: "nobody", secret: std.Redacted.new("secret") }) }
+        let reading = shunt.s3.Config { endpoint: .Some(service.clone()), keys: .Some(reader()) }
+        provide { Asking(setting("SERVER"), known_differences()), RealServer, Noted("s3") } { provide { http.Client.Stub(http.ClientStubConfig {}) } {
+            provide { ToUpstream, shunt.Folders([]), shunt.s3.Source("s3", writer()), shunt.s3.Source("reader", reading), shunt.s3.Source("stranger", stranger) } {
+                ask_s3("s3://written/questions", written_url("questions"), "s3://guarded")
+                assert is_right(Quiz.result())
+            }
+        } }
+    }
+}

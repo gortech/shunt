@@ -46,4 +46,4 @@ accepted "$status" "The token without permissions"
 keep
 
 SHUNT_HF_SERVER= SHUNT_HF_REPO="$owner/shunt-check" SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" "$(dirname "$0")/hub.sh"
-echo "Everything passed"
+echo "Everything passed. Not tried, because that needs one more token: what a token gets that may only read"

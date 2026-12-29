@@ -22,6 +22,7 @@ acceptance/outside.sh                   # tests the last commit, so commit first
 - Never show a key, a token or a signed address in an error or a log, and never commit a real one. Keep secrets in `std.Redacted`.
 - `shunt` is the core and knows no service. `shunt.s3`, `shunt.gcs` and `shunt.hf` may use `shunt.https`, but never each other, so that a program installs only what it needs.
 - Every source follows the same rules. A new source or a new failure also goes into `acceptance/source_rules_tests.blood`.
+- A new kind of request to a service also goes into its list of questions, such as `acceptance/s3_questions.blood`, with the answer of the real service.
 - Every request that changes something at a source carries a condition, or somebody else's change is lost without a word. Where a service ignores it, shunt refuses, or the user has turned `strict` off.
 - A folder is read-only unless its `writes` says otherwise.
 - shunt does not know file formats. Ask before changing that.
