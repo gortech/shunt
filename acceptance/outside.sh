@@ -12,8 +12,8 @@ trap 'exit 1' INT TERM
 web='[.Clock, .Fs, .Net, .Process, .Random, .Scheduler]'
 cat >"$project/package.blood" <<PACKAGE
 Package {
-    name: "read"
-    entry: "read.main"
+    name: "query"
+    entry: "query.main"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "shunt", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt" }, caps: [.Clock, .Fs, .Scheduler] }
@@ -22,6 +22,7 @@ Package {
         Dep { name: "shunt.gcs", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/gcs" }, caps: $web }
         Dep { name: "shunt.hf", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/hf" }, caps: $web }
         Dep { name: "http", source: .Blood, caps: $web }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
     ]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
@@ -30,7 +31,7 @@ Package {
     ]
 }
 PACKAGE
-cp "$repo/examples/read/main.blood" "$project/"
+cp "$repo/examples/query/main.blood" "$project/"
 
 # Without a workspace, Blood would use the default version of this computer.
 BLOOD_TOOLCHAIN=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' "$repo/workspace.blood")

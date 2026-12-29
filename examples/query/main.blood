@@ -1,0 +1,28 @@
+namespace query
+
+/// The questions of a Stack Exchange site, in a public dataset. The commit in the address keeps the answer the same.
+const DATABASES: str = "hf://datasets/birdsql/bird-critic-1.0-sqlite@af2b1c3e2f8b3480e5569212198761c770df06d0/database"
+
+/// Knows nothing about remote files, and neither does the SQLite library.
+fn question(path: str, id: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let sql = "SELECT p.Title || ', asked by ' || u.DisplayName FROM posts p JOIN users u ON u.Id = p.OwnerUserId WHERE p.Id = ?"
+    let found = db.query_params(sql, [.Int(id)])?
+    if found.cell(0, 0) is .Some(text) { text.as_str() ?? "" } else { "no question $id" }
+}
+
+fn main() fails { std.sys.IoError, shunt.Folder.Error } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        provide {
+            shunt.Folders([shunt.Folder { path: "/data", source: "hub", address: DATABASES, fetch: .Pieces }])
+            shunt.hf.Source("hub", shunt.hf.Config {})
+            shunt.Remote
+        } {
+            let line = question("/data/codebase_community/codebase_community_template.sqlite", 2691) catch {
+                e => "failed: $e, ${shunt.Control.last_causes(1)}"
+            }
+            std.sys.Stdio.write_out("$line\n")?
+        }
+    }
+}

@@ -1,5 +1,5 @@
 Workspace {
-    members: ["shunt", "shunt/https", "shunt/s3", "shunt/gcs", "shunt/hf", "acceptance", "examples/read"]
+    members: ["shunt", "shunt/https", "shunt/s3", "shunt/gcs", "shunt/hf", "acceptance", "examples/query"]
     toolchain: "0.0.26"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
