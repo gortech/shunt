@@ -49,16 +49,10 @@ priv layer Rerouted(server: str): http.Client needs { http.Client } {
 }
 
 /// Another program commits the file `name` right before the first commit that goes through here.
-priv layer Between(name: str, left: Shared<Mutex<u64>>): http.Client needs { http.Client } {
+priv layer Between(name: str, commits: Shared<Mutex<u64>>): http.Client needs { http.Client } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
-        let first = req.url.contains("/commit/main") && Shared.with_mutex(left) { mut n =>
-            let is_first = n == 1
-            if is_first { n = 0 }
-            is_first
-        }
-        if first {
-            let other = http.ClientRequest.post(req.url).with_bytes_body(std.bytes.of_str("{\"key\":\"header\",\"value\":{\"summary\":\"in between\"}}\n{\"key\":\"file\",\"value\":{\"path\":\"$name\",\"encoding\":\"utf-8\",\"content\":\"in between\"}}\n"))
-            for header in ["Authorization", "Content-Type"] { other.headers.set(header, req.headers.get(header) ?? "") catch { _ => () } }
+        if req.url.contains("/commit/main") && Shared.with_mutex(commits, { mut n => n += 1; n == 1 }) {
+            let other = req.clone().with_bytes_body(std.bytes.of_str("{\"key\":\"header\",\"value\":{\"summary\":\"in between\"}}\n{\"key\":\"file\",\"value\":{\"path\":\"$name\",\"encoding\":\"utf-8\",\"content\":\"in between\"}}\n"))
             assert http.Client.execute(other)?.status == 200
         }
         http.Client.open(req)?
@@ -237,14 +231,14 @@ test "a private Hugging Face repository is written to, one commit for each set" 
         }
         // Another program commits while this one saves: the same file, and then another one.
         for (name, said, there) in [("out/b.txt", "why: Changed", "in between"), ("out/theirs.txt", "saved", "mine")] {
-            let left = Shared.new_mutex<u64>(1)
-            defer Shared.release_mutex<u64>(move left)
-            provide { Between(name.clone(), left) } { provide { shunt.Folders([folder.clone()]), shunt.hf.Source("hub", config.clone()), shunt.Remote } {
+            let commits = Shared.new_mutex<u64>(0)
+            defer Shared.release_mutex<u64>(move commits)
+            provide { Between(name.clone(), commits) } { provide { shunt.Folders([folder.clone()]), shunt.hf.Source("hub", config.clone()), shunt.Remote } {
                 compare(mut wrong, "save while $name is committed", try { std.sys.write_text("/data/out/b.txt", "mine")?; "saved" }, said)
                 compare(mut wrong, "read it after that", try { std.text.from_utf8_lossy(std.sys.Fs.read("/data/out/b.txt")?) }, there)
                 compare(mut wrong, "read $name", try { std.text.from_utf8_lossy(std.sys.Fs.read("/data/$name")?) }, "in between")
             } }
-            if Shared.with_mutex(left, { mut n => n }) != 0 { wrong.push("nothing was sent while $name should be committed") }
+            if Shared.with_mutex(commits, { mut n => n }) == 0 { wrong.push("nothing was sent while $name should be committed") }
         }
         let refused: Vec<(str, shunt.Folder, str, str)> = [
             ("a tag", shunt.Folder { address: "${folder.address}@v1", ..folder.clone() }, hugging_face("TOKEN"), "is a tag"),

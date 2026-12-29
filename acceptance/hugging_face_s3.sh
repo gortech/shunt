@@ -8,26 +8,14 @@ set -eu
 . "$(dirname "$0")/keys.sh"
 
 work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 send() {
     printf 'user = "%s:%s"\n' "$id" "$secret" | curl --config - --silent --show-error --fail \
         --aws-sigv4 aws:amz:us-east-1:s3 --output /dev/null "$@"
 }
-empty() {
-    odd='a%20b%2Bc%26%23%2541%C3%A9%3B%3Cy%3E.txt'
-    for name in numbers.txt gone.txt "$odd" "new/$odd"; do send --request DELETE "$bucket/in/$name" || return 1; done
-}
-bucket=
-clean() {
-    trap - EXIT
-    stty echo 2>/dev/null || true
-    [ -z "$bucket" ] || empty || echo "Could not delete the test's files. The next run tries again" >&2
-    rm -rf "$work"
-}
-trap clean EXIT
 
 if ! load hugging-face-s3; then
     ask "Your user name at Hugging Face"
-    owner=$answer
     cat >&2 <<END
 Make these once:
   1. A private bucket named shunt-check: https://huggingface.co/new-bucket
@@ -35,9 +23,7 @@ Make these once:
   3. Its S3 keys, with "Generate S3 credentials" in the menu of the token
 END
     ask "Access key ID" hidden
-    id=$answer
     ask "Secret access key" hidden
-    values=$(printf '%s\n' "$owner" "$id" "$answer")
 fi
 owner=$(line 1) id=$(line 2) secret=$(line 3)
 service="https://$owner.s3.hf.co"
@@ -45,7 +31,9 @@ accepted "$(send --write-out '%{http_code}' "$service/shunt-check?list-type=2&ma
 keep
 
 bucket="$service/shunt-check"
-empty
+# What the last run left.
+odd='a%20b%2Bc%26%23%2541%C3%A9%3B%3Cy%3E.txt'
+for name in numbers.txt gone.txt "$odd" "new/$odd"; do send --request DELETE "$bucket/in/$name"; done
 seq 1 50000 >"$work/numbers.txt"
 send --upload-file "$work/numbers.txt" "$bucket/in/numbers.txt"
 

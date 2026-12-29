@@ -4,8 +4,7 @@
 # Otherwise `sh -x` would show them.
 set +x
 
-trap 'stty echo 2>/dev/null || true' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'stty echo 2>/dev/null || true; exit 1' HUP INT TERM
 
 # load ENTRY reads the saved values into $values, one per line, or fails if there are none.
 load() {
@@ -15,7 +14,7 @@ load() {
 }
 line() { printf '%s\n' "$values" | sed -n "${1}p"; }
 
-# ask QUESTION [hidden|optional] puts the answer into $answer.
+# ask QUESTION [hidden|optional] adds the answer as a line to $values.
 ask() {
     printf '%s: ' "$1" >&2
     [ "${2-}" != hidden ] || stty -echo 2>/dev/null || true
@@ -23,17 +22,20 @@ ask() {
     stty echo 2>/dev/null || true
     [ "${2-}" != hidden ] || echo >&2
     [ -n "$answer" ] || [ "${2-}" = optional ] || { echo "Nothing was given" >&2; exit 1; }
+    values="$values$answer
+"
 }
 
-# accepted STATUS WHAT stops unless the service answered with success.
+# accepted STATUS WHAT stops unless the service answered with success. A key may be good if the service has trouble.
 accepted() {
     case $1 in
         2??) return ;;
         401 | 403) echo "$2 was refused, with status $1" >&2 ;;
-        000) echo "No answer, so $2 could not be checked" >&2 ;;
+        000) echo "No answer, so $2 could not be checked" >&2; exit 1 ;;
+        5??) echo "The service has trouble (status $1), so $2 could not be checked" >&2; exit 1 ;;
         *) echo "$2 could not be checked, the answer was status $1" >&2 ;;
     esac
-    [ -z "$saved" ] || [ "$1" = 000 ] || echo "To be asked again: secret-tool clear application shunt-tests service $entry" >&2
+    [ -z "$saved" ] || echo "To be asked again: secret-tool clear application shunt-tests service $entry" >&2
     exit 1
 }
 

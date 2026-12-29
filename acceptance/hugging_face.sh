@@ -19,7 +19,7 @@ form() { echo "https://huggingface.co/settings/tokens/new?tokenType=fineGrained&
 
 if ! load hugging-face; then
     ask "Your user name at Hugging Face"
-    owner=$answer
+    owner=$(line 1)
     cat >&2 <<END
 Make these once:
   1. A private dataset named shunt-check: https://huggingface.co/new-dataset
@@ -27,9 +27,7 @@ Make these once:
   3. A token of the type "Fine-grained" without any permission: https://huggingface.co/settings/tokens
 END
     ask "The token for the dataset" hidden
-    writer=$answer
     ask "The token without permissions" hidden
-    values=$(printf '%s\n' "$owner" "$writer" "$answer")
 fi
 owner=$(line 1) writer=$(line 2) other=$(line 3)
 
@@ -47,5 +45,5 @@ get "$other" whoami-v2
 accepted "$status" "The token without permissions"
 keep
 
-SHUNT_HF_REPO="$owner/shunt-check" SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" "$(dirname "$0")/hub.sh"
+SHUNT_HF_SERVER= SHUNT_HF_REPO="$owner/shunt-check" SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" "$(dirname "$0")/hub.sh"
 echo "Everything passed"

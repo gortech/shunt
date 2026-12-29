@@ -28,7 +28,6 @@ uploads() {
 }
 clean() {
     trap - EXIT
-    stty echo 2>/dev/null || true
     if [ -n "$folder" ]; then
         echo "Removing the folder $folder again"
         { names | while read -r name; do send --request DELETE "$place/$name"; done
@@ -41,17 +40,13 @@ trap clean EXIT
 
 if ! load "s3${1:+-$1}"; then
     ask "Address of the service, such as https://s3.fr-par.scw.cloud (empty for Amazon)" optional
-    service=${answer%/}
     ask "Region, such as eu-west-3 or fr-par"
-    region=$answer
     ask "Bucket"
-    bucket=$answer
     ask "Access key ID"
-    id=$answer
     ask "Secret access key" hidden
-    values=$(printf '%s\n' "$service" "$region" "$bucket" "$id" "$answer")
 fi
 service=$(line 1) region=$(line 2) bucket=$(line 3) id=$(line 4) secret=$(line 5)
+service=${service%/}
 place="${service:-https://s3.$region.amazonaws.com}/$bucket"
 accepted "$(send --output /dev/null --write-out '%{http_code}' "$place?list-type=2&max-keys=1" 2>/dev/null || true)" "The key for the bucket $bucket"
 keep
