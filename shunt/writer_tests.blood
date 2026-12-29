@@ -6,6 +6,8 @@ pub struct Writing {
     done: Vec<str> = []
     likes: Vec<str> = []
     answers_to_lose: u64 = 0
+    /// With such an answer, the connection is gone for good.
+    is_cut_then: bool = false
     requests_to_refuse: u64 = 0
     broken: Map<str, Source.Error> = Map.new()
     ends_after: Option<u64> = .None
@@ -210,6 +212,7 @@ priv fn set_text(mut s: Server, name: str, text: Option<str>) {
 
 priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
     let name = change.file.name.clone()
+    if s.writer.is_cut_then && s.broken is .Some(failure) { fail failure.clone() }
     if std.mem.take(mut s.writer.before_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
     if s.writer.requests_to_refuse > 0 {
         s.writer.requests_to_refuse -= 1
@@ -231,6 +234,7 @@ priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Descr
     if std.mem.take(mut s.writer.after_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
     if s.writer.answers_to_lose > 0 {
         s.writer.answers_to_lose -= 1
+        if s.writer.is_cut_then { s.broken = .Some(.Unreachable("no route")) }
         fail .Unreachable("no answer")
     }
     let .Some(now) = change.bytes else { return .None }
@@ -240,6 +244,7 @@ priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Descr
 /// All or none, as a commit does it.
 priv fn make_changes(mut s: Server, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } {
     s.writer.asked_together += 1
+    if s.writer.is_cut_then && s.broken is .Some(failure) { fail Writer.Failure { why: if base is .None { .Source(failure.clone()) } else { .MayHaveArrived(failure.clone()) }, base: base.clone() } }
     if std.mem.take(mut s.writer.before_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
     if s.writer.requests_to_refuse > 0 {
         s.writer.requests_to_refuse -= 1
@@ -274,6 +279,7 @@ priv fn make_changes(mut s: Server, parts: Vec<Writer.Part>, base: Option<str>) 
     if std.mem.take(mut s.writer.after_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
     if s.writer.answers_to_lose > 0 {
         s.writer.answers_to_lose -= 1
+        if s.writer.is_cut_then { s.broken = .Some(.Unreachable("no route")) }
         fail Writer.Failure { why: .MayHaveArrived(.Unreachable("no answer")), base: .Some(state) }
     }
     let all = parts.map { part => if s.files.lookup(part.file.name) is .Some(now) { .Some(Source.Described { size: now.len(), version: version_at(s, part.file.name) }) } else { Option<Source.Described>.None } }

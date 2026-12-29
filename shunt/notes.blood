@@ -34,6 +34,7 @@ priv fn find_note(folder: Folder, state: Shared<Mutex<State>>, file: Source.Plac
     let .Folder(dir) = folder.keep else { return .None }
     let .Some(note) = read_note(dir, file)? else { return .None }
     Shared.with_mutex(state) { mut s =>
+        if s.doubts.contains(key) { return Option<Note>.None }
         // A refresh meanwhile knows better.
         let newer = note_with(s.notes, key)
         if newer is .None { s.notes.insert(key.clone(), (file.clone(), note.clone())) }
@@ -49,39 +50,48 @@ priv fn load_once(folder: Folder, state: Shared<Mutex<State>>, path: str) needs 
     let notes = load_lockfile(path, folder.data is .Recording(_))?
     Shared.with_mutex(state) { mut s =>
         if s.loaded_lockfiles.contains(path) { return }
-        for (file, note) in notes.values_view() { s.notes.insert(note_key(folder, file), (file.clone(), note.clone())) }
+        for (file, note) in notes.values_view() {
+            let key = note_key(folder, file)
+            if !s.doubts.contains(key) { s.notes.insert(key, (file.clone(), note.clone())) }
+        }
         let _ = s.loaded_lockfiles.insert(path.clone())
     }
 }
 
-/// The first note stays, so that a path keeps giving the same answers.
-priv fn remember(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, note: Note) needs { std.sys.Fs } fails { std.sys.IoError, LockfileError } {
+/// The first note stays, so that a path keeps giving the same answers. An answer from before the name became
+/// doubtful counts like one that differs.
+priv fn remember(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, note: Note, since: u64) needs { std.sys.Fs } fails { std.sys.IoError, LockfileError } {
     if folder.data is .Newest | .Locked(_) { return }
-    let saved = match find_note(folder, state, file)? {
-        .Some(first) if !completes(first, note) => first,
-        _ => save_note(folder, file, note)?,
-    }
-    let key = note_key(folder, file)
-    let first = Shared.with_mutex(state) { mut s =>
-        match s.notes.lookup(key) {
-            .Some((_, first)) if !completes(first, saved) => first,
-            _ => {
-                s.notes.insert(key.clone(), (file.clone(), saved.clone()))
-                saved.clone()
-            },
-        }
+    let first = match find_note(folder, state, file)? {
+        .Some(first) if !completes(first, note) => Option<Note>.Some(first),
+        _ => save_note(folder, state, file, note, since)?,
     }
     // A file open in pieces goes on reading its own version.
     let in_pieces = folder.data is .Kept && note is .File { sha256: .None, .. }
-    if !in_pieces && !covers(first, note) { fail LockfileError.Differs }
+    if !in_pieces && !(first is .Some(known) && covers(known, note)) { fail LockfileError.Differs }
 }
 
-/// Returns the note that is saved: another program may have been first.
-priv fn save_note(folder: Folder, file: Source.Place, note: Note) -> Note needs { std.sys.Fs } fails { std.sys.IoError, LockfileError } {
-    if folder.data is .Recording(path) { return add_to_lockfile(path, file, note)? }
-    if folder.keep is .Folder(dir) { return store_note(dir, file, note)? }
-    note.clone()
+/// Returns the note that counts now: another task or program may have been first. `.None` when this one comes
+/// too late.
+priv fn save_note(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, note: Note, since: u64) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError, LockfileError } {
+    let key = note_key(folder, file)
+    let stored: Option<Note> = if folder.data is .Recording(path) { add_to_lockfile(path, state, key, file, note, since)? } else if folder.keep is .Folder(dir) { store_note(dir, state, key, file, note, since)? } else { .Some(note.clone()) }
+    let .Some(saved) = stored else { return .None }
+    Shared.with_mutex(state) { mut s =>
+        if is_late(s, key, since) { return Option<Note>.None }
+        if s.notes.lookup(key) is .Some((_, first)) && !completes(first, saved) { return Option<Note>.Some(first) }
+        put_note(mut s, key, file, .Some(saved.clone()))
+        Option<Note>.Some(saved.clone())
+    }
 }
+
+priv fn is_doubtful(state: Shared<Mutex<State>>, key: str) -> bool { Shared.with_mutex(state) { mut s => s.doubts.contains(key) } }
+
+priv fn is_late(s: State, key: str, since: u64) -> bool { s.doubts.lookup(key) is .Some(at) && since < at }
+
+/// Whether an answer from this moment comes too late, and whether what is stored counts. Only whoever holds the
+/// lock of the local folder or the lockfile may rely on this.
+priv fn trust(state: Shared<Mutex<State>>, key: str, since: u64) -> (bool, bool) { Shared.with_mutex(state) { mut s => (is_late(s, key, since), !s.doubts.contains(key)) } }
 
 priv fn covers(first: Note, note: Note) -> bool {
     agree(first, note) || completes(note, first)
@@ -190,12 +200,14 @@ priv fn note_entry(file: Source.Place) -> Entry {
     Entry { file_name: "${short_hash(place_key(file))}.note", key: "note ${place_key(file)}" }
 }
 
-priv fn store_note(dir: str, file: Source.Place, note: Note) -> Note needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn store_note(dir: str, state: Shared<Mutex<State>>, key: str, file: Source.Place, note: Note, since: u64) -> Option<Note> needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = own_notes(dir)?
     defer std.sys.Fs.close_quiet(move fd)
-    if read_note(dir, file)? is .Some(first) && !completes(first, note) { return first }
+    let (is_late, counts) = trust(state, key, since)
+    if is_late { return .None }
+    if counts && read_note(dir, file)? is .Some(first) && !completes(first, note) { return .Some(first) }
     store(dir, note_entry(file), std.bytes.of_str(to_line(file, note)))?
-    note.clone()
+    .Some(note.clone())
 }
 
 /// While the caller has this open, no other program changes a note in the local folder.

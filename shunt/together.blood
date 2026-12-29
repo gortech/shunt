@@ -178,7 +178,7 @@ priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut ship
             try { shipment.parts[i].content = .Bytes(bytes_of(folders, state, op, shipment.list[i])?) } catch { why => shipment.failed.insert(i, why) }
         }
     }
-    if !shipment.failed.is_empty() { return held_back(shipment) }
+    if !shipment.failed.is_empty() { return held_back(folders, state, shipment) }
     let base: Option<str> = .None
     let result = try (ask_writer(most_patient(folders, shipment)) { =>
         let answer = try Writer.change_together(shipment.list[0].file.source, shipment.parts, base)
@@ -190,7 +190,7 @@ priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut ship
             // Sources come from anyone. A file without an answer must not count as arrived.
             if now.len() != shipment.parts.len() || !answers_each(shipment, now) {
                 fail_all(mut shipment, .MayHaveArrived(.BadReply("the source did not say for each file what is there now")))
-                return held_back(shipment)
+                return held_back(folders, state, shipment)
             }
             now
         },
@@ -199,7 +199,7 @@ priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut ship
                 // Whatever a later try said, the earlier one can still have arrived.
                 fail_all(mut shipment, .MayHaveArrived(if failure.why is .Source(why) | .MayHaveArrived(why) { why.clone() } else { Source.Error.Changed }))
             } else if failure.at is .Some(i) && i < shipment.list.len() { shipment.failed.insert(i, failure.why.clone()) } else { fail_all(mut shipment, failure.why) }
-            return held_back(shipment)
+            return held_back(folders, state, shipment)
         },
     }
     let out: Vec<Option<Cause.Why>> = []
@@ -222,11 +222,19 @@ priv fn arrived(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, p
         if bytes is .Some(sent) && now is .Some(known) && (try Writer.same(parcel.file, known, sent)) is .Ok(.Some(false)) { bytes = .None }
         let sent = sent_as(move bytes)
         quietly { log => try after_change(folder, log, state, op, parcel.path, parcel.file, now, sent) }?
-    } catch { why => return .Some(why) }
+    } catch {
+        why => {
+            forget(folder, state, parcel.file)
+            return .Some(why)
+        }
+    }
     .None
 }
 
-priv fn held_back(shipment: Shipment) -> Vec<Option<Cause.Why>> {
+priv fn held_back(folders: CheckedFolders, state: Shared<Mutex<State>>, shipment: Shipment) -> Vec<Option<Cause.Why>> needs { std.sys.Fs } {
+    if (shipment.failed.values_view().any { why => why is .MayHaveArrived(_) }) {
+        for i in 0..shipment.list.len() { if !(shipment.parts[i].content is .Same) { forget(folders.list[shipment.list[i].folder], state, shipment.list[i].file) } }
+    }
     let first = shipment.failed.keys().get_cloned(0) ?? 0
     [.Some(shipment.failed.lookup(i) ?? .Held("${shipment.list[first].path} did not arrive")) for i in 0..shipment.list.len()]
 }

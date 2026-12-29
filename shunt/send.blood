@@ -101,7 +101,7 @@ priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
         return .Some(Sending { op: op.clone(), path, folder: out.folder, load: std.mem.replace(mut out.load, .Gone), upload, base })
     }
     let change = Writer.Change { file: file.clone(), bytes, was, like }
-    let now = transmit(folder, log, op, path, folders.checks[out.folder].deleting, change)?
+    let now = transmit(folder, log, state, op, path, folders.checks[out.folder].deleting, change)?
     after_change(folder, log, state, op, path, file, now, sent_as(change.bytes))?
     .None
 }
@@ -128,12 +128,14 @@ priv fn has_same(folder: Folder, file: Source.Place, known: Source.Described, by
 }
 
 /// Sends one change and returns what is there now. An answer that gets lost says nothing, so shunt then looks.
-priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, checks_deleting: bool, change: Writer.Change) -> Option<Source.Described> needs { std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, checks_deleting: bool, change: Writer.Change) -> Option<Source.Described> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     // One of several tries can have arrived, even if the last one was refused.
     let is_unsure = false
+    let lost: Option<Source.Error> = .None
     let failure = match try (ask_again(folder) { =>
         let answer = try send_once(folder, checks_deleting, change)
         if answer is .Err(.Changed | .Missing | .Unreachable(_) | .Busy(_) | .BadReply(_)) { is_unsure = true }
+        if answer is .Err(why) && why is .Unreachable(_) | .Busy(_) | .BadReply(_) { lost = .Some(why.clone()) }
         answer
     }) {
         .Ok(now) => return now,
@@ -141,14 +143,20 @@ priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, ch
     }
     if !is_unsure { fail not_sent(log, op, path, folder, failure) }
     let now = there_now(folder, change.file) catch {
-        _ => fail if failure is .Changed | .Missing { not_sent(log, op, path, folder, failure) } else { refuse(log, op, path, folder.source, .MayHaveArrived(failure), std.os.EIO) }
+        _ => {
+            let .Some(why) = lost else { fail not_sent(log, op, path, folder, failure) }
+            forget(folder, state, change.file)
+            fail refuse(log, op, path, folder.source, .MayHaveArrived(why), std.os.EIO)
+        }
     }
     match (now, change.bytes) {
         (.None, .None) => return .None,
         (.Some(known), .Some(bytes)) => if known.size == bytes.len() && (try has_same(folder, change.file, known, bytes)) == .Ok(true) { return now },
         _ => (),
     }
-    fail not_sent(log, op, path, folder, if is_as_before(now, change.was) { failure } else { .Changed })
+    if is_as_before(now, change.was) { fail not_sent(log, op, path, folder, failure) }
+    if lost is .Some(_) { forget(folder, state, change.file) }
+    fail not_sent(log, op, path, folder, .Changed)
 }
 
 priv fn is_as_before(now: Option<Source.Described>, was: Option<Source.Described>) -> bool {
@@ -231,6 +239,15 @@ priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
         event
     }
     if !remembers(folder) { return }
+    note_change(folder, log, state, op, path, file, now, sent, event) catch {
+        e => {
+            forget(folder, state, file)
+            fail e
+        }
+    }
+}
+
+priv fn note_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, now: Option<Source.Described>, sent: Sent, event: u64) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let what: Change = match (now, sent) {
         // Some services change a file of their own that is sent to them.
         (.Some(known), .Bytes(bytes)) if known.size == bytes.len() => .Set(kept_note(folder, log, state, op, path, file, with_date(folder, file, known), bytes)?),
@@ -240,6 +257,31 @@ priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
     }
     change_at(folder, log, state, op, path, file, what)?
     if folder.listing { change_listings(folder, log, state, op, path, file, now is .Some(_), event)? }
+}
+
+/// For a change that may have arrived: what is remembered about the file and the folders above it counts for
+/// nothing any more, even where an old note cannot be removed. What the program has seen stays, so that it does
+/// not replace somebody else's change afterwards.
+priv fn forget(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place) needs { std.sys.Fs } {
+    let places = folders_above(file)
+    places.push(file.clone())
+    places.push(top_of(folder))
+    let names: Vec<Source.Place> = []
+    for place in places {
+        names.push(place.clone())
+        names.push(inside(place))
+    }
+    Shared.with_mutex(state) { mut s =>
+        let event = next_number(mut s)
+        for place in places { s.sent.insert(object_key(place), event) }
+        let _ = s.not_files.remove(place_key(file))
+        if !remembers(folder) { return }
+        for name in names {
+            let _ = s.notes.remove(note_key(folder, name))
+            s.doubts.insert(note_key(folder, name), event)
+        }
+    }
+    if remembers(folder) { for name in names { let _: Option<()> = try change_note(folder, state, name, .Drop) } }
 }
 
 priv fn remembers(folder: Folder) -> bool { !(folder.data is .Newest | .Locked(_)) }

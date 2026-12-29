@@ -21,7 +21,7 @@ priv fn view(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
             if set != 0 { see_draft(state, set, file, id) }
             return .Draft(id)
         },
-        .Known(known) if folder.data is .Newest => return .File(Found { folder: i, file, known: known.clone() }),
+        .Known(known) if folder.data is .Newest => return .File(Found { folder: i, file, known: known.clone(), since: 0 }),
         _ => (),
     }
     let since = number_now(state)

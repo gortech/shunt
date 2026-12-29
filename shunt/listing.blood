@@ -16,12 +16,12 @@ priv fn list_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     let since = number_now(state)
     let entries = whole_listing(folder, place) catch {
         failure => {
-            if failure is .Missing { fail no_listing(folders, folder, log, state, op, path, place)? }
-            if failure is .Forbidden && folder.data is .Recording(_) { note_down(folder, log, state, op, path, inside(place), .Forbidden)? }
+            if failure is .Missing { fail no_listing(folders, folder, log, state, op, path, place, since)? }
+            if failure is .Forbidden && folder.data is .Recording(_) { note_down(folder, log, state, op, path, inside(place), .Forbidden, since)? }
             fail failure_as_told(log, op, path, folder, failure)
         }
     }
-    note_down(folder, log, state, op, path, inside(place), .Listing(entries.clone()))?
+    note_down(folder, log, state, op, path, inside(place), .Listing(entries.clone()), since)?
     drop_if_sent(folder, log, state, op, path, place, since)?
     entries
 }
@@ -43,7 +43,7 @@ priv fn whole_listing(folder: Folder, place: Source.Place) -> Vec<Source.Entry> 
 }
 
 /// The error when the source has no folder with this name: what else it has decides.
-priv fn no_listing(folders: CheckedFolders, folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, place: Source.Place) -> std.sys.IoError needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn no_listing(folders: CheckedFolders, folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, place: Source.Place, since: u64) -> std.sys.IoError needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     if !place.name.is_empty() {
         // Only what the source has counts here.
         let there = try {
@@ -60,7 +60,7 @@ priv fn no_listing(folders: CheckedFolders, folder: Folder, log: Shared<Mutex<Lo
                 // Some sources answer "forbidden" for a name that is missing.
                 .Denied => {
                     if still_listed(folder, log, state, op, path, place)? { return failure_as_told(log, op, path, folder, .Changed) }
-                    if folder.data is .Recording(_) { note_down(folder, log, state, op, path, inside(place), .Forbidden)? }
+                    if folder.data is .Recording(_) { note_down(folder, log, state, op, path, inside(place), .Forbidden, since)? }
                     return e
                 },
                 // A file, asked for with a `/` at the end.
@@ -71,7 +71,7 @@ priv fn no_listing(folders: CheckedFolders, folder: Folder, log: Shared<Mutex<Lo
         // It was missing a moment ago.
         if there { return failure_as_told(log, op, path, folder, .Changed) }
     }
-    note_down(folder, log, state, op, path, inside(place), .Missing)?
+    note_down(folder, log, state, op, path, inside(place), .Missing, since)?
     nothing_inside(folder, log, op, path, place)
 }
 

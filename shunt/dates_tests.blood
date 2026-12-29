@@ -76,9 +76,9 @@ test "a lockfile holds dates, and two lines that differ only there are one entry
         assert load_lockfile("/data.lock", false)?.len() == 1
         // Another recording that sees only a new date changes nothing.
         for (path, note) in [("/one.lock", dated(5)), ("/two.lock", Note.File { known: Source.Described { size: 3, version: .Some("v1"), modified: .Some(seconds(5)) }, sha256: .Some(sha256_of([])) })] {
-            assert add_to_lockfile(path, at_far("a"), dated(1))? == dated(1)
-            let _ = add_to_lockfile(path, at_far("a"), note)?
-            assert add_to_lockfile(path, at_far("a"), dated(9))? is .File { known, .. } && known.modified != .Some(seconds(9))
+            assert added(path, at_far("a"), dated(1))? == dated(1)
+            let _ = added(path, at_far("a"), note)?
+            assert added(path, at_far("a"), dated(9))? is .File { known, .. } && known.modified != .Some(seconds(9))
         }
         for bad in [std.text.replace(line, "2023-02-03", "yesterday"), std.text.replace(line, "\"size\":3,\"version\":\"v1\"", "\"missing\":true")] {
             assert bad != line && from_line(bad) is .None

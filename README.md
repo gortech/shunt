@@ -381,7 +381,7 @@ Besides [the reasons from the source](#when-something-fails), these can come up:
 | `LevelTooLow` | The folder's `writes` does not allow this change. | Allow more, if that is what you want. |
 | `NeedsChanges` | This cannot be sent as one finished file. | Use a set of changes. |
 | `Changed` | Somebody else changed the file after the program saw it. | Read it again and repeat the work. With `.Kept` or `.Recording`, [refresh it](#getting-new-data) first. |
-| `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Look at the file later, or save it again. |
+| `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Read the file again, and save it only if your change is missing. |
 | `TooLarge` | The service takes a file of this size only in parts, and shunt cannot use parts there. | Use smaller files, or another service. |
 | `BothNames` | A renamed file is there under its new name, and the old one can still be there, too. | Look at the old one. If it is there and nobody has saved it again, delete it. |
 | `OtherSource` | A file cannot be renamed between two sources. | Copy it, and delete the old one only if these are two files. |

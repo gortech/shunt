@@ -160,7 +160,12 @@ priv fn end_upload(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
             },
         }
     }
-    let now = finished(folder, all.upload, names) catch { why => fail refuse_as(log, all.op, all.path, folder.source, why) }
+    let now = finished(folder, all.upload, names) catch {
+        why => {
+            if why is .MayHaveArrived(_) { forget(folder, state, all.upload.file) }
+            fail refuse_as(log, all.op, all.path, folder.source, why)
+        }
+    }
     after_change(folder, log, state, all.op, all.path, all.upload.file, .Some(now), .Sum { size: all.upload.size, sha256: sum_of(folders, state, folder, all.op, all.path, all.load, all.upload.size) })?
 }
 

@@ -343,12 +343,17 @@ test "a rename that ends badly does not claim that the old file is still there" 
     for is_cut in [true, false] {
         let server = serving("f", "1")
         defer Shared.release_mutex<Server>(move server)
-        let folder = Folder { data: if is_cut { .Newest } else { .Recording("/lock") }, ..open_to(.Delete) }
+        let folder = Folder { data: if is_cut { .Kept } else { .Recording("/lock") }, ..open_to(.Delete) }
         provide { std.sys.MemFs, Folders([folder]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
             provide { Writer.Spoiled(server, is_cut) } {
                 provide { Remote } {
+                    assert text_at("/data/f") == "1"
                     assert kind_of(try std.sys.Fs.rename("/data/f", "/data/g")) is .Some(.Other { .. })
-                    if is_cut { assert why_not("/data/f") == .Some(.BothNames(.Unreachable("no answer"))) } else { assert why_not("/data/f") is .Some(.Lockfile(_)) }
+                    if is_cut {
+                        assert why_not("/data/f") == .Some(.BothNames(.Unreachable("no answer")))
+                        break_with(server, .None)
+                        assert text_at("/data/f") == "No such file or directory" && text_at("/data/g") == "1"
+                    } else { assert why_not("/data/f") is .Some(.Lockfile(_)) }
                 }
             }
             assert at_source(server, "f") is .None && at_source(server, "g") == .Some("1")
