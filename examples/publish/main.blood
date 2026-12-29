@@ -1,0 +1,49 @@
+namespace publish
+
+/// Knows nothing about remote files. Writes one file for each kind of flower.
+fn split_by_kind(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let lines = std.sys.Fs.read_text(from)?.lines()
+    let files: Map<str, str> = Map.new()
+    for line in lines.slice(1, lines.len()) {
+        let cells = line.split(",")
+        let kind = cells[cells.len() - 1]
+        files.insert(kind.clone(), "${files.lookup(kind) ?? lines[0].clone()}\n$line")
+    }
+    for kind in files.keys() { std.sys.write_text("$to/$kind.csv", files.lookup(kind) ?? "")? }
+}
+
+fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        let args = std.os.args()
+        let .Some(token) = std.sys.Env.var("HF_TOKEN") else { std.sys.Stdio.eprintln("Set HF_TOKEN to a token that may write"); return 2 }
+        if args.len() != 1 { std.sys.Stdio.eprintln("Name a dataset of yours, such as my-name/flowers"); return 2 }
+        provide {
+            shunt.Folders([
+                shunt.Folder { path: "/iris", source: "public", address: "hf://datasets/scikit-learn/iris" },
+                shunt.Folder { path: "/mine", source: "mine", address: "hf://datasets/${args[0]}", writes: .Replace },
+            ])
+            shunt.hf.Source("public", shunt.hf.Config {})
+            shunt.hf.Source("mine", shunt.hf.Config { token: .Some(std.Redacted.new(token)) })
+            shunt.Remote
+        } {
+            let changes = shunt.start()
+            let split: Option<()> = provide { shunt.Unsent(changes.inside()) } { try split_by_kind("/iris/Iris.csv", "/mine") }
+            if split is .None {
+                shunt.discard(move changes)
+                std.sys.Stdio.eprintln("Nothing was sent: ${shunt.Control.last_causes(1)}")
+                return 1
+            }
+            shunt.publish(move changes) catch {
+                shunt.Changes.Error { failed } => {
+                    for cause in failed { std.sys.Stdio.eprintln("${cause.path}: ${cause.why}") }
+                    return 1
+                }
+            }
+            std.sys.Stdio.write_out("The files are in ${args[0]}\n")?
+            0
+        } catch {
+            shunt.Folder.Error { why, .. } => { std.sys.Stdio.eprintln("Cannot start: $why"); 1 }
+            _ => ?
+        }
+    }
+}

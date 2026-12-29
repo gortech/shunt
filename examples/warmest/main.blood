@@ -1,0 +1,38 @@
+namespace warmest
+
+const CITIES: [(str, str); 6] = [
+    ("Berlin", "GME00127850"), ("Bordeaux", "FR000007510"), ("Madrid", "SP000003195"),
+    ("Marseille", "FR000007650"), ("Oxford", "UK000056225"), ("Tokyo", "JA000047662"),
+]
+
+/// Knows nothing about remote files. A line is `station,date,element,tenths of a degree,,doubt,,`.
+fn warmest_day(path: str) -> (i64, str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let best = (std.i64.MIN, "")
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        let cells = line.split(",")
+        if cells.len() < 6 || cells[2] != "TMAX" || !cells[5].is_empty() { continue }
+        let tenths = std.num.parse_i64(cells[3])?
+        if tenths > best.0 { best = (tenths, cells[1].clone()) }
+    }
+    best
+}
+
+fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, shunt.Folder.Error } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        provide {
+            // `.Kept` opens a file that was fetched without asking the bucket again.
+            shunt.Folders([shunt.Folder { path: "/stations", source: "noaa", address: "s3://noaa-ghcn-pds/csv/by_station", data: .Kept }])
+            shunt.s3.Source("noaa", shunt.s3.Config {})
+            shunt.Remote
+        } {
+            let paths: Vec<str> = []
+            for (_, station) in CITIES { paths.push("/stations/$station.csv") }
+            for cause in shunt.fetch_all(paths) { std.sys.Stdio.eprintln("${cause.path}: ${cause.why}") }
+
+            for (city, station) in CITIES {
+                let (tenths, date) = warmest_day("/stations/$station.csv")?
+                std.sys.Stdio.write_out("$city: ${tenths / 10}.${tenths % 10} °C on $date\n")?
+            }
+        }
+    }
+}
