@@ -30,8 +30,8 @@ priv fn copy_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
         let there = view(folders, log, state, set, op, from)?
         if opts.overwrite is .FailIfExists && viewed_or_missing(folders, log, state, set, op, to)? is .Some(_) { fail refuse(log, op, to, new.source, .Exists, std.os.EEXIST) }
         // A locked run must be able to read what was copied, so a recording reads it, too.
-        let is_new = there is .File(found) && folders.list[found.folder].data is .Recording(_) && found.sha256 is .None
-        if !is_new && copy_of(folders, log, state, set, op, from, there, folders.list[j])? is .Some(id) {
+        let must_read = there is .File(found) && folders.list[found.folder].data is .Recording(_) && found.sha256 is .None
+        if !must_read && copy_of(folders, log, state, set, op, from, there, folders.list[j])? is .Some(id) {
             let size = Shared.with_mutex(state) { mut s => draft_size(s, id) }
             if set == 0 { send_copy(folders, log, state, op, to, j, new, id)? } else { name_draft(folders, log, state, set, op, to, j, new, id)? }
             return size
@@ -203,8 +203,8 @@ priv fn copied_node(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
 /// What a draft of a large file is made from. Other files are downloaded at once. A program that `opens` the file
 /// gets all of it with `fetch: .Whole`, but renaming and copying need none of it.
 priv fn base_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, found: Found, opens: bool) -> Option<Base> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    let .Some(large) = folders.checks[found.folder].large else { return .None }
-    if found.known.size <= large || found.known.version is .None { return .None }
+    let .Some(part) = folders.checks[found.folder].smallest_part else { return .None }
+    if found.known.size <= part || found.known.version is .None { return .None }
     let is_here = opens && folders.list[found.folder].fetch is .Whole
     if !is_here {
         let file = Opened { folder: found.folder, path: path.clone(), file: found.file.clone(), known: found.known.clone(), key: "" }

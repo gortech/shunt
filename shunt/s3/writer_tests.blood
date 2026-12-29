@@ -158,10 +158,10 @@ test "a service is asked to change a file that is not there, and to delete one o
     provide { std.sys.Clock.Fixed } {
         let (put_url, delete_url) = ("PUT https://s3.test/b/dir/.shunt-check-0", "DELETE https://s3.test/b/dir/.shunt-check-0")
         for gone in [refusal(404, "NoSuchKey"), refusal(412, "PreconditionFailed")] {
-            assert checked(at_service(), .Delete, [gone.clone(), gone.clone()])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: true, large: .Some(SMALLEST_PART) }), [put_url.clone(), delete_url.clone()])
-            assert checked(at_service(), .Delete, [gone.clone(), reply(204, [], "")])?.0 == .Ok(shunt.Writer.Checks { replacing: true, deleting: false, large: .Some(SMALLEST_PART) })
+            assert checked(at_service(), .Delete, [gone.clone(), gone.clone()])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: true, smallest_part: .Some(SMALLEST_PART) }), [put_url.clone(), delete_url.clone()])
+            assert checked(at_service(), .Delete, [gone.clone(), reply(204, [], "")])?.0 == .Ok(shunt.Writer.Checks { replacing: true, deleting: false, smallest_part: .Some(SMALLEST_PART) })
             for level in [shunt.Folder.Level.Add, .Replace] {
-                assert checked(at_service(), level, [gone.clone()])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: false, large: .Some(SMALLEST_PART) }), [put_url.clone()])
+                assert checked(at_service(), level, [gone.clone()])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: false, smallest_part: .Some(SMALLEST_PART) }), [put_url.clone()])
             }
         }
         let (got, sent) = checked(at_service(), .Delete, [written("\"e\"")])?
@@ -188,7 +188,7 @@ test "a service that gives no clear answer about its checks is an error" {
 test "Amazon is not asked about its checks" {
     provide { std.sys.Clock.Fixed } {
         let amazon = Config { endpoint: .None, ..at_service() }
-        assert checked(amazon, .Delete, [])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: true, large: .Some(SMALLEST_PART) }), [])
+        assert checked(amazon, .Delete, [])? == (.Ok(shunt.Writer.Checks { replacing: true, deleting: true, smallest_part: .Some(SMALLEST_PART) }), [])
     }
 }
 

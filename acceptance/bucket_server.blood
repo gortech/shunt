@@ -21,8 +21,9 @@ pub struct Bucket {
 pub enum Odd {
     Nothing
     NoParts
-    /// It puts a file together whatever the condition says, or only ignores that nothing may be there.
+    /// It puts a file together whatever the condition says.
     FinishesAnyway
+    /// It only ignores the condition that nothing may be there.
     ReplacesNewFiles
     NoCopies
     CopiesAnyVersion
@@ -46,13 +47,18 @@ pub fn save(mut b: Bucket, name: str, bytes: Vec<u8>) {
     let _ = b.tags.remove(name)
 }
 
+/// 0 when there is no such file.
+priv fn version_now(b: Bucket, name: str) -> u64 { if b.files.lookup(name) is .Some((_, version)) { version } else { 0 } }
+
 priv fn etag_of(b: Bucket, name: str) -> str {
-    let number = if b.files.lookup(name) is .Some((_, version)) { version } else { 0 }
-    b.tags.lookup(name) ?? "\"$number\""
+    b.tags.lookup(name) ?? "\"${version_now(b, name)}\""
 }
 
-/// The version with this ETag, or one that no file has.
-priv fn number_of(b: Bucket, name: str, etag: str) -> u64 { if b.files.lookup(name) is .Some((_, version)) && etag_of(b, name) == etag { version } else { 999_999 } }
+/// A version that no file has.
+const NO_VERSION: u64 = 999_999
+
+/// The version with this ETag.
+priv fn number_of(b: Bucket, name: str, etag: str) -> u64 { if b.files.lookup(name) is .Some((_, version)) && etag_of(b, name) == etag { version } else { NO_VERSION } }
 
 priv fn in_the_way(b: Bucket, forbidden: http.StubReply, refused: http.StubReply) -> Option<http.StubReply> {
     match b.trouble {
@@ -65,7 +71,7 @@ priv fn in_the_way(b: Bucket, forbidden: http.StubReply, refused: http.StubReply
 
 /// Makes a change if its condition holds: 0 stands for "nothing may be there".
 priv fn changed_to(mut b: Bucket, name: str, bytes: Option<Vec<u8>>, expected: u64, fine: http.StubReply) -> http.StubReply {
-    let now = if b.files.lookup(name) is .Some((_, version)) { version } else { 0 }
+    let now = version_now(b, name)
     if now != expected { return said(412, [], "") }
     match bytes {
         .Some(new) => save(mut b, name, new),
@@ -182,13 +188,13 @@ priv fn put_together(mut b: Bucket, req: http.ClientRequest, name: str, key: str
         sums.append_cloned(sum.to_vec())
     }
     if req.headers.get("x-amz-mp-object-size") != .Some("${bytes.len()}") { return s3_error(400, "InvalidRequest") }
-    let now = if b.files.lookup(name) is .Some((_, version)) { version } else { 0 }
+    let now = version_now(b, name)
     let expected = match (req.headers.get("If-None-Match"), req.headers.get("If-Match")) {
         (.Some("*"), .None) => if b.odd is .FinishesAnyway | .ReplacesNewFiles { now } else { 0 },
         (.None, .Some(etag)) => if b.odd is .FinishesAnyway { now } else { number_of(b, name, etag) },
         _ => return s3_error(400, "NoCondition"),
     }
-    if expected == 999_999 && now == 0 { return s3_error(404, "NoSuchKey") }
+    if expected == NO_VERSION && now == 0 { return s3_error(404, "NoSuchKey") }
     let tag = "\"${std.enc.hex_str(std.crypto.md5(sums))}-${parts.len()}\""
     let before = b.last_version
     let reply = changed_to(mut b, name, .Some(bytes), expected, said(200, [], "<CompleteMultipartUploadResult><ETag>&quot;${std.text.trim_matches(tag, "\"")}&quot;</ETag></CompleteMultipartUploadResult>"))

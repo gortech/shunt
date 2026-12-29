@@ -163,7 +163,7 @@ priv fn ask_to_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<st
 }
 
 priv fn s3_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
-    let condition: (str, str) = if upload.was is .Some(known) { ("If-Match", known.version.clone() ?? return fail .BadReply("no version to make the change conditional")) } else { ("If-None-Match", "*") }
+    let condition = condition_for(upload.was)?
     if config.endpoint is .Some(_) {
         let sizes = part_sizes(config, upload) catch { why => if why is .Missing { return ours(config, upload, names)? } else { fail why } }
         for i in 0..names.len() { if i >= sizes.len() || sizes[i] != upload.range(i).len { fail .BadReply("the service did not keep part ${i + 1} as it was asked to") } }

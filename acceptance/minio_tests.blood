@@ -267,7 +267,7 @@ test "a large file changes in parts in a real bucket" {
         request.headers.set("content-type", "image/png")?
         request.headers.set("x-amz-meta-note", "a")?
         assert http.Client.execute(request)?.status == 200
-        // What a set does at the start, in the middle, across an edge, at the end and after it.
+        // Where something is written, how much of it, and how long the file is afterwards.
         for (at, len, size) in [(0u64, 1u64, 3 * PART + 9), (PART + 7, 5, 3 * PART + 9), (2 * PART - 3, 100, 3 * PART + 9), (3 * PART + 8, 1, 3 * PART + 9), (3 * PART + 9, 3 * PART, 6 * PART + 9), (0, 0, 2 * PART + 1), (0, 0, 4 * PART)] {
             provide { shunt.Folders([shunt.Folder { address: "s3://written/large", strict: false, ..large_folder() }]), shunt.s3.Source("s3", writer()), shunt.Remote } {
                 let changes = shunt.start()
@@ -305,8 +305,7 @@ priv fn overwrite(path: str, at: u64, len: u64, size: u64) needs { std.sys.Fs } 
     let fd = std.sys.Fs.open(path, .ReadWrite)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.truncate(fd, size)?
-    let done: u64 = 0
-    while done < len { done += std.sys.Fs.write_at(fd, at + done, Vec.filled<u8>(len - done, 33))? }
+    let _ = std.sys.Fs.write_at(fd, at, Vec.filled<u8>(len, 33))?
 }
 
 /// Whether an unfinished upload of this file was left. MinIO only tells for a whole name.

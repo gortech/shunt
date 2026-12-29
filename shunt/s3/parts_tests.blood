@@ -110,8 +110,8 @@ test "a file is put together only where nothing is, or at its version" {
 
 test "after a refusal, a file that these parts give is the program's own" {
     let names: Vec<str> = ["\"$HELLO_MD5\"", "\"$HELLO_MD5\""]
-    let hello = std.crypto.md5(std.bytes.of_str("hello")).to_vec()
-    let version = s3_version([hello.clone(), hello])
+    // The MD5 sum of both MD5 sums of "hello".
+    let version = "\"616b22817b80eed9f65c3aa38cd29054-2\""
     for next in [refusal(412, "PreconditionFailed"), refusal(404, "NoSuchKey"), refusal(404, "NoSuchUpload"), refusal(200, "PreconditionFailed")] {
         for (now, is_ours) in [(there(version, 8), true), (there(version, 9), false), (there("\"theirs\"", 8), false), (refusal(404, "NoSuchKey"), false)] {
             provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn([next.clone(), now.clone()]), shunt.Folders([]), Source("s3", on_amazon()) } {

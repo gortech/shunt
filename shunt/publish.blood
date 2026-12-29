@@ -4,8 +4,8 @@ namespace shunt
 priv struct Departure {
     node: Node
     like: Option<(Source.Place, Source.Described)>
-    /// See [[is_large]].
-    is_large: bool
+    /// See [[goes_alone]].
+    alone: bool
 }
 
 /// What is sent in one go: all files of a place that changes in one step, or a single file of another one.
@@ -163,10 +163,14 @@ priv fn hand_over(mut s: State, parent: u64, changed: Vec<Node>, made: Vec<(Sour
 
 priv fn departures_of(folders: CheckedFolders, s: State, changed: Vec<Node>) -> Vec<Departure> {
     changed.map { node =>
-        let origin: Option<(Source.Place, Source.Described)> = if node.draft is .Some(id) && s.drafts.get_view(id) is .Some(draft) { draft.origin.clone() } else { .None }
+        let origin: Option<(Source.Place, Source.Described)> = .None
+        let alone = false
+        if node.draft is .Some(id) && s.drafts.get_view(id) is .Some(draft) {
+            origin = draft.origin.clone()
+            alone = goes_alone(folders.checks[node.folder], draft)
+        }
         let like = if origin is .Some((from, _)) && object_key(from) != object_key(node.file) { origin } else { Option<(Source.Place, Source.Described)>.None }
-        let is_large = node.draft is .Some(id) && s.drafts.get_view(id) is .Some(draft) && is_large(folders.checks[node.folder], draft)
-        Departure { node: node.clone(), like, is_large }
+        Departure { node: node.clone(), like, alone }
     }
 }
 

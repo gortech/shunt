@@ -145,18 +145,18 @@ test "what a set cuts off does not come back when the file gets longer again" {
 }
 
 test "a file that others save meanwhile stays theirs, whenever they do" {
-    let is_new = [false, true]
-    for new in is_new {
+    for new in [false, true] {
+        let name = if new { "new" } else { "f" }
         // limits, start, ten parts, finish
         for n in 1..=12 {
             let server = with_large("f", numbered(10 * TWO))
             defer Shared.release_mutex<Server>(move server)
-            writing(server) { mut w => w.mishaps.insert(n, .Others(if new { "new" } else { "f" })) }
+            writing(server) { mut w => w.mishaps.insert(n, .Others(name.clone())) }
             provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
                 let edit: Edit = if new { .New { path: "/data/new", bytes: numbered(10 * TWO) } } else { .Write { path: "/data/f", at: 5, len: 1, byte: 250 } }
                 let failed = unsent_after([edit])?
-                assert failed == ["/data/${if new { "new" } else { "f" }}: changed"]
-                assert at_source(server, if new { "new" } else { "f" }) == .Some("theirs")
+                assert failed == ["/data/$name: changed"]
+                assert at_source(server, name) == .Some("theirs")
                 assert parts_left(server) == 0
             }
         }
@@ -197,6 +197,16 @@ test "without any answer to the end of an upload, nobody knows whether the file 
             if arrives && tells { assert failed.is_empty() } else { assert failed.len() == 1 && failed[0].contains("MayHaveArrived") == arrives && !failed[0].contains("hanged") }
             assert parts_left(server) == 0
         }
+    }
+}
+
+test "parts that are sent at the same time do not each download the whole file" {
+    let server = with_large("f", numbered(20 * TWO))
+    defer Shared.release_mutex<Server>(move server)
+    writing(server) { mut w => w.limits = .Ok(Writer.Limits { at_once: 6_553_600, parts: .Some(Writer.PartRules { most: 100, copies: .Some(false) }) }) }
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { fetch: .Whole, ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+        assert unsent_after([.Rename { from: "/data/f", to: "/data/g" }, .Write { path: "/data/g", at: 0, len: TWO, byte: 1 }])? == Vec<str>.new()
+        assert fetches(server) == ["f"] && bytes_at_source(server, "g")[TWO..] == numbered(20 * TWO)[TWO..]
     }
 }
 
@@ -341,7 +351,7 @@ test "a file that arrived in parts is remembered, and a locked run finds it" {
                 provide { Folders([Folder { fetch: fetch.clone(), data: how.clone(), keep: .Folder("/kept"), listing: true, ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
                     assert std.sys.Fs.list("/data")?.len() == 1
                     assert unsent_after([.Write { path: "/data/f", at: 5, len: 1, byte: 250 }, .New { path: "/data/new", bytes: old.clone() }])? == Vec<str>.new()
-                    if fetch is .Whole { assert downloaded(server).0 == 999_999_999 }
+                    if fetch is .Whole { assert fetches(server) == ["f"] }
                     assert std.sys.Fs.list("/data")?.len() == 2
                     assert std.sys.Fs.read("/data/new")? == old
                 }

@@ -74,18 +74,18 @@ pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.
     let failed: Map<u64, Cause> = Map.new()
     for step in all.steps {
         let ready: Vec<u64> = []
-        let large: Vec<u64> = []
+        let alone: Vec<u64> = []
         let together: Vec<Unit> = []
         for at in step {
             let unit: view Unit = all.units[at]
             let missing = if unit.deletes { failed.keys().get_cloned(0) } else { first_failed(all, unit, failed) }
             if missing is .Some(other) {
                 for i in unit.files { failed.insert(i, SetFiles.hold(all.list[i], "${all.list[other].node.path} did not arrive")) }
-            } else if unit.together { together.push(unit.to_owned()) } else if all.list[unit.files[0]].is_large { large.push(unit.files[0]) } else { ready.push(unit.files[0]) }
+            } else if unit.together { together.push(unit.to_owned()) } else if all.list[unit.files[0]].alone { alone.push(unit.files[0]) } else { ready.push(unit.files[0]) }
         }
         let answers = std.tasks.for_n_bounded(ready.len(), 32) { n => SetFiles.send_change(all.list[ready[n]], all.leaving) }
         for n in 0..ready.len() { if answers[n] is .Some(cause) { failed.insert(ready[n], cause.clone()) } }
-        for i in large { try { send_large(all.list[i], all.leaving)? } catch { cause => failed.insert(i, cause) } }
+        for i in alone { try { send_large(all.list[i], all.leaving)? } catch { cause => failed.insert(i, cause) } }
         for unit in together {
             let said = send_unit(unit.files.map { i => all.list[i].clone() })
             for n in 0..said.len() { if said[n] is .Some(cause) { failed.insert(unit.files[n], cause.clone()) } }

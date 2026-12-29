@@ -33,8 +33,9 @@ pub struct Writing {
     tells_version: bool = true
     /// The parts of unfinished files.
     uploads: Map<str, Map<u64, Vec<u8>>> = Map.new()
-    /// What was asked about uploads, and what goes wrong with which of these requests, counted from 0.
+    /// What was asked about uploads.
     steps: Vec<str> = []
+    /// What goes wrong with which of these requests, counted from 0.
     mishaps: Map<u64, Mishap> = Map.new()
 }
 

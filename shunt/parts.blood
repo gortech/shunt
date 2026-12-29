@@ -3,7 +3,7 @@ namespace shunt
 // Large files at sources that put a file together from parts. Parts that are the same as in the old version, or
 // in the file that this one is a copy of, are copied at the source and not sent.
 
-/// So many parts are sent at the same time. A new file that has no more than that goes in one request.
+/// So many parts are sent at the same time. A file with nothing to copy from and no more parts goes in one request.
 const PARTS_AT_ONCE: u64 = 8
 
 /// Parts that are only copied can be large. S3 copies up to 5 GiB in one request.
@@ -22,12 +22,12 @@ priv struct Sending {
 
 /// Whether a file goes in parts if the source can do that.
 priv fn goes_in_parts(checks: Writer.Checks, size: u64, has_base: bool) -> bool {
-    checks.large is .Some(large) && size > (if has_base { large } else { large * PARTS_AT_ONCE })
+    checks.smallest_part is .Some(part) && size > (if has_base { part } else { part * PARTS_AT_ONCE })
 }
 
 /// Whether a file is sent with several parts at a time, and not at the same time as other files. One with only a
 /// few parts, or nothing to send, goes with the others.
-priv fn is_large(checks: Writer.Checks, draft: Draft) -> bool {
+priv fn goes_alone(checks: Writer.Checks, draft: Draft) -> bool {
     let only_copies = draft.base is .Some(_) && draft.own.is_empty() && draft.size <= COPIED_PART
     !only_copies && goes_in_parts(checks, draft.size, false)
 }
@@ -44,8 +44,8 @@ priv fn base_of_load(state: Shared<Mutex<State>>, load: Load) -> Option<Base> {
     Shared.with_mutex(state) { mut s => s.drafts.get_view(id).and_then { move draft => draft.base.clone() } }
 }
 
-/// The answer of [[Writer.limits]], which is asked once for each folder, and once more when there is a file to
-/// test copying with.
+/// The answer of [[Writer.limits]], which is asked once for each folder. As long as it does not say whether parts can
+/// be copied, it is asked again when there is a file to test that with.
 priv fn limits_of(folder: Folder, state: Shared<Mutex<State>>, sample: Option<(Source.Place, Source.Described)>) -> Writer.Limits needs { std.sys.Clock, Writer } fails { Source.Error } {
     let place = top_of(folder)
     // Files that are sent at the same time ask only once.
@@ -166,7 +166,7 @@ priv fn end_upload(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
 
 priv fn drop_upload(folder: Folder, upload: Writer.Upload) needs { std.sys.Clock, Writer } { let _ = try (ask_again(folder) { => try Writer.drop_parts(upload) }) }
 
-/// Finishes an upload. If that fails, no parts are left, unless nobody can reach the source any more.
+/// Finishes an upload. If that fails, it tries to remove the parts.
 priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Source.Described needs { std.sys.Clock, Source, Writer } fails { Cause.Why } {
     // One of several tries can have arrived, even if the last one was refused.
     let lost: Option<Source.Error> = .None
@@ -186,7 +186,7 @@ priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Sour
     Writer.finish_parts(upload, names) catch { _ => fail .MayHaveArrived(unsure) }
 }
 
-/// The fingerprint of a file that arrived in parts, if everything is here and a later read asks for it.
+/// The fingerprint of the content, if a later read asks for it and nothing has to be downloaded for it.
 priv fn sum_of(folders: CheckedFolders, state: Shared<Mutex<State>>, folder: Folder, op: str, path: str, load: Load, size: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock, Source } {
     if !remembers(folder) || folder.fetch is .Pieces { return .None }
     if base_of_load(state, load) is .Some(base) && !base.is_here { return if is_whole_copy(state, load, base) { base.file.sha256.clone() } else { .None } }

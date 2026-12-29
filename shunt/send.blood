@@ -60,7 +60,7 @@ priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
         if !(rules is .Some(can) && can.copies == .Some(true)) { base = .None }
     }
     let upload = Writer.Upload { file: file.clone(), key: "", size, part: size, was: was.clone() }
-    if rules is .Some(can) { upload.part = part_size(folders.checks[out.folder].large ?? size, can.most, size) }
+    if rules is .Some(can) && folders.checks[out.folder].smallest_part is .Some(smallest) { upload.part = part_size(smallest, can.most, size) }
     let bytes: Option<Vec<u8>> = .None
     if rules is .None && !deletes {
         bytes = .Some(match std.mem.replace(mut out.load, .Gone) {
@@ -70,20 +70,18 @@ priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
         })
     }
     if was is .Some(known) {
-        if !deletes {
-            if known.size == size {
-                let is_same = if bytes is .Some(all) { has_same(folder, file, known, all) catch { failure => fail not_sent(log, op, path, folder, failure) } } else { has_same_content(folders, state, folder, op, path, out.load, upload, known) catch { why => fail refuse_as(log, op, path, folder.source, why) } }
-                if is_same {
-                    let sent = match move bytes {
-                        .Some(all) => Sent.Bytes(all),
-                        .None => Sent.Sum { size, sha256: sum_of(folders, state, folder, op, path, out.load, size) },
-                    }
-                    after_change(folder, log, state, op, path, file, was, sent)?
-                    return .None
+        if !deletes && known.size == size {
+            let is_same = if bytes is .Some(all) { has_same(folder, file, known, all) catch { failure => fail not_sent(log, op, path, folder, failure) } } else { has_same_content(folders, state, folder, op, path, out.load, upload, known) catch { why => fail refuse_as(log, op, path, folder.source, why) } }
+            if is_same {
+                let sent = match move bytes {
+                    .Some(all) => Sent.Bytes(all),
+                    .None => Sent.Sum { size, sha256: sum_of(folders, state, folder, op, path, out.load, size) },
                 }
+                after_change(folder, log, state, op, path, file, was, sent)?
+                return .None
             }
-            if folder.writes is .Add { fail level_too_low(log, op, path, folder) }
         }
+        if !deletes && folder.writes is .Add { fail level_too_low(log, op, path, folder) }
         if known.version is .None { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
     } else if !deletes {
         check_name(folder, log, state, op, path, file, leaving)?
@@ -93,7 +91,12 @@ priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
         fail if now_there is .Some(_) { not_sent(log, op, path, folder, .Changed) } else { source_failed(log, op, path, folder, .Missing) }
     }
     if rules is .Some(can) {
-        if base is .Some(old) && is_whole_copy(state, out.load, old) { upload.part = part_size(COPIED_PART, can.most, size) }
+        if base is .Some(old) && is_whole_copy(state, out.load, old) {
+            upload.part = part_size(COPIED_PART, can.most, size)
+        } else if base_of_load(state, out.load) is .Some(old) && !old.is_here && folders.list[old.file.folder].fetch is .Whole {
+            // Otherwise all parts that are sent at the same time would download the whole file.
+            quietly { log => try fetch_whole(folders, log, state, op, old.file) } catch { why => fail refuse_as(log, op, path, folder.source, why) }
+        }
         upload.key = ask_again(folder) { => try Writer.start_parts(file, like) } catch { failure => fail not_sent(log, op, path, folder, failure) }
         return .Some(Sending { op: op.clone(), path, folder: out.folder, load: std.mem.replace(mut out.load, .Gone), upload, base })
     }
@@ -199,7 +202,7 @@ priv enum Sent {
     /// Nothing, or the file was deleted.
     Nothing
     Bytes(Vec<u8>)
-    /// It went in parts, so only its size and maybe its fingerprint are known.
+    /// The content was never in memory as a whole, so only its size is known, and maybe its fingerprint.
     Sum { size: u64, sha256: Option<str> }
 }
 

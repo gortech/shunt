@@ -6,7 +6,7 @@ priv fn random_changes(path: str, seed: u64, mut plain: Vec<u8>, steps: u64) -> 
     let fd = std.sys.Fs.open(path, .ReadWrite)?
     defer std.sys.Fs.close_quiet(move fd)
     for step in 0..steps {
-        // Many places and lengths are at the edge of a piece.
+        // Many places are at the edge of a piece.
         let near = random.below(5) * PIECE + random.below(3)
         let at = std.num.min(if random.below(2) == 0 { std.u64.saturating_sub(near, 1) } else { random.below(4 * PIECE) }, plain.len() + 2 * PIECE)
         let len = if random.below(3) == 0 { PIECE + random.below(PIECE) } else { 1 + random.below(300) }
@@ -17,8 +17,7 @@ priv fn random_changes(path: str, seed: u64, mut plain: Vec<u8>, steps: u64) -> 
             },
             1 | 2 | 3 => {
                 let bytes = Vec.filled<u8>(len, (1 + step % 250).to_u8())
-                let done: u64 = 0
-                while done < len { done += std.sys.Fs.write_at(fd, at + done, bytes[done..])? }
+                assert std.sys.Fs.write_at(fd, at, bytes)? == len
                 if plain.len() < at + len { plain.resize_u8(at + len, 0) }
                 plain.copy_from_slice(at, bytes, 0, len)
             },
@@ -55,7 +54,7 @@ priv fn with_large(name: str, bytes: Vec<u8>) -> Shared<Mutex<Server>> {
     let server = serving(name, "")
     Shared.with_mutex(server) { mut s =>
         s.files.insert(name.clone(), bytes.clone())
-        s.writer.checks = .Ok(Writer.Checks { replacing: true, deleting: true, large: .Some(2 * PIECE) })
+        s.writer.checks = .Ok(Writer.Checks { replacing: true, deleting: true, smallest_part: .Some(2 * PIECE) })
     }
     server
 }
