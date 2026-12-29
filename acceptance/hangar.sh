@@ -46,6 +46,9 @@ printf '%s\n' '{"key":"header","value":{"summary":"left over"}}' \
     curl --silent --show-error --fail-with-body --output /dev/null --header "Authorization: Bearer $writer" \
         --header 'Content-Type: application/x-ndjson' --data-binary @- "$server/api/datasets/owner/shunt-check/commit/main"
 
-SHUNT_HF_SERVER="$server" SHUNT_HF_REPO=owner/shunt-check SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" SHUNT_HF_READER="$reader" \
-    "$(dirname "$0")/hub.sh"
+export SHUNT_HF_SERVER="$server" SHUNT_HF_REPO=owner/shunt-check SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" SHUNT_HF_READER="$reader"
+"$(dirname "$0")/hub.sh"
+# Hundreds of commits, so this is not for the real service.
+cd "$(dirname "$0")/.."
+BLOOD_NO_VERDICT_CACHE=1 blood test "acceptance.a server for Hugging Face follows both sets of rules" --show-output
 echo "Everything passed on Hangar"

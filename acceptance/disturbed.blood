@@ -269,8 +269,9 @@ priv fn spoiled(kind: str, now: Situation, req: http.ClientRequest, reply: http.
         .WrongByte if is_content(kind, req) => bytes[body.len() - 1] = 33,
         .WebPage if is_listing(kind, req) => bytes = std.bytes.of_str("<html>hello</html>"),
         .OddName if is_listing(kind, req) => {
-            let end = match kind { "s3" => "/</Prefix>", "google" => "/\"", _ => "\"" }
-            bytes = std.bytes.of_str(std.text.replace(std.text.from_utf8_lossy(body), "sub$end", "f$end"))
+            let text = std.text.from_utf8_lossy(body)
+            for end in match kind { "s3" => ["/<", "%2F<"], "google" => ["/\"", "/\""], _ => ["\"", "\""] } { text = std.text.replace(text, "sub$end", "f$end") }
+            bytes = std.bytes.of_str(text)
         },
         _ => return reply.clone(),
     }

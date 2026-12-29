@@ -277,6 +277,22 @@ test "a private Hugging Face repository answers as we know it" {
     } } }
 }
 
+@tag("huggingface")
+@timeout(ms: 600_000)
+test "a server for Hugging Face follows both sets of rules" {
+    let server = provide { std.sys.SystemEnv } { hugging_face("SERVER") }
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { OnlyServer(server), http.Client.Reactor(hub_client(server)) } { provide { Rerouted(server) } {
+        let (repo, token) = (hugging_face("REPO"), hugging_face("TOKEN"))
+        let address = "hf://datasets/$repo/rules"
+        provide { RealServer } { provide { http.Client.Stub(http.ClientStubConfig {}) } {
+            provide { Around(World.Place { kind: "hub", at: "datasets/$repo", folder: "rules/", token: token.clone() }) } { provide { NoWait, Disturbed, ToUpstream, shunt.Folders([]), Lister, shunt.hf.Source("hub", hub_token(token)) } {
+                assert broken_rules("hub", address, "s3://b") { now, later => World.bring(now, later) } == NOT_AT_HUB
+                assert broken_writing_rules("hub", address, true) == ""
+            } }
+        } }
+    } } }
+}
+
 /// Calls itself `curl`, because Hugging Face's S3 service redirects only some programs.
 priv layer AsCurl: http.Client needs { http.Client } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
