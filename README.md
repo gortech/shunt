@@ -28,8 +28,12 @@ provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } 
 }
 ```
 
-[examples/read](examples/read/main.blood) is the complete program. For another kind of storage, only the source and the
-address change. When something fails, [ask shunt why](#when-something-fails).
+For another kind of storage, only the source and the address change. When something fails,
+[ask shunt why](#when-something-fails).
+
+[examples/query](examples/query/main.blood) is a complete program. It asks a 481 MB SQLite database on Hugging Face one
+question and downloads 0.4 MB of it. The SQLite library does not know that the file is remote. To try it, download this
+repository and run `blood run examples/query`.
 
 Remote files are only read, unless you [allow more](#writing) for a folder. That works for S3, Google and Hugging Face.
 

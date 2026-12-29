@@ -1,0 +1,12 @@
+/// Asks a database of 481 MB on Hugging Face one question, and downloads less than 1 MB of it.
+Package {
+    name: "query"
+    entry: "query.main"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "shunt", caps: [.Clock, .Fs, .Scheduler] }
+        Dep { name: "shunt.hf", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}
