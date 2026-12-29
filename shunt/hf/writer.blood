@@ -132,16 +132,16 @@ priv struct Made {
 priv fn hf_checks(token: str, place: Place) -> shunt.Writer.Checks needs { http.Client } fails { shunt.Source.Error } {
     if token.is_empty() { fail .Refused("there is no token, and changes need one that may write") }
     let branch = place.branch.clone()
-    if is_fixed(place) { fail .BadAddress("`$branch` is a commit, which never changes. Name a branch") }
+    if is_fixed(place) { fail .BadAddress("the address names a commit, which never changes. Name a branch") }
     for start in ["refs/pr/", "refs/convert/"] {
-        if branch.starts_with(start) { fail .BadAddress("shunt cannot change `$branch`. Name a branch") }
+        if branch.starts_with(start) { fail .BadAddress("the address names something under `$start`, which shunt cannot change. Name a branch") }
     }
     // It follows no redirect: after a repository was renamed, changes at the old name would fail later.
     let reply = shunt.https.send(http.ClientRequest.get(shunt.https.file_url(SITE, "api/${place.kind}/${place.repo}/refs")?), false)?
     refusal_of_change(reply, token)?
     let refs = decoded_reply<Refs>(reply, "the reply does not list the branches")?
     if !(refs.branches.any { one => one.name == branch }) {
-        fail .BadAddress(if (refs.tags.any { one => one.name == branch }) { "`$branch` is a tag, which cannot be changed. Name a branch" } else { "the repository has no branch `$branch`" })
+        fail .BadAddress(if (refs.tags.any { one => one.name == branch }) { "the address names a tag, which cannot be changed. Name a branch" } else { "the repository does not have the branch in the address" })
     }
     shunt.Writer.Checks { replacing: true, deleting: true, together: .Some(branch_key(place)) }
 }

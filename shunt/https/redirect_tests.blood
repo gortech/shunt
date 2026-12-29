@@ -32,11 +32,11 @@ test "a redirect is followed when the source allows it" {
 }
 
 test "without that setting, a redirect is an error that says where it leads" {
-    for (location, shown) in [(OTHER, "https://elsewhere.test/f?..."), ("f?sig=s3cret", "to f?..."), ("?sig=s3cret", "to ?..."), ("/g", "to /g")] {
+    for (location, shown) in [(OTHER, "https://elsewhere.test/f?..."), ("f?sig=s3cret", "to f?..."), ("?sig=s3cret", "to ?..."), ("/g", "to /g"), ("https://bob:s3cret@elsewhere.test/@x#s3cret", "to https://elsewhere.test/@x"), ("//bob:s3cret@elsewhere.test?s3cret", "to //elsewhere.test?..."), ("ftp://bob:a@s3cret@h.test", "to ftp://h.test"), ("f#s3cret?", "to f")] {
         provide { http.Client.Stub(site(location, sized([])?, part([])?)?), shunt.Folders([]), Source("https", Config {}) } {
             let known = shunt.Source.Described { size: 9, version: .None }
             for why in [(try shunt.Source.describe(place("f"))).err(), (try shunt.Source.fetch(place("f"), known, middle())).err()] {
-                assert why is .Some(.BadReply(text)) && text.contains(shown) && !text.contains("s3cret")
+                assert why is .Some(.BadReply(text)) && text.contains(shown) && !text.contains("s3cret") && !text.contains("bob")
             }
             assert asked() == ["HEAD $OWN", "GET $OWN"]
         }

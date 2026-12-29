@@ -132,9 +132,12 @@ test "an address without an owner and a name is refused" {
             ("hf://o/n@refs/pr/", "no branch"),
             ("hf://o/n@%zz", "cannot be read"),
             ("hf://buckets/o/n", "not supported"),
-            ("s3://o/n", "not an hf:// address"),
+            ("https://huggingface.co/o/n?token=s3cret", "not an hf:// address"),
+            ("hf://bob:s3cret@o/n", "tokens belong in the settings"),
+            ("hf://bob:s3cret@", "no owner"),
+            ("hf://datasets/bob:s3cret@o/n", "tokens belong in the settings"),
         ] {
-            assert (try shunt.Source.describe(place(address, "f"))) is .Err(.BadAddress(told)) && told.contains(why)
+            assert (try shunt.Source.describe(place(address, "f"))) is .Err(.BadAddress(told)) && told.contains(why) && !told.contains("s3cret") && !told.contains("bob")
         }
         assert asked().is_empty()
     }

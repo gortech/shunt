@@ -101,7 +101,7 @@ priv fn s3_send_part(config: Config, upload: shunt.Writer.Upload, i: u64, conten
 
 /// The bucket and the encoded name, as the service wants to have them.
 priv fn copy_source(config: Config, from: shunt.Source.Place) -> str fails { shunt.Source.Error } {
-    std.text.strip_prefix(s3_url(config, from)?, service(config)) catch { _ => fail .BadAddress("not in this service: ${from.address}") }
+    std.text.strip_prefix(s3_url(config, from)?, service(config)) catch { _ => fail .BadAddress("the file to copy from is not in this service") }
 }
 
 /// A service that works long on a request answers 200 first, and can still report an error in the text.

@@ -206,17 +206,23 @@ test "a file name stays a literal name below the folder address" {
     }
 }
 
-test "an address this source cannot use sends nothing" {
+/// The parts of an address that nobody else may see.
+priv fn shows_nothing(text: str) -> bool { !["bob", "s3cret", "abc"].any { part => text.contains(part) } }
+
+test "an address this source cannot use sends nothing, and is not shown" {
     let config = http.ClientStubConfig { default_reply: .Some(sized([])?) }
     provide { http.Client.Stub(move config), shunt.Folders([]), Source("https", Config {}) } {
-        for address in ["sftp://h.test/data", "h.test/data", "https://", "https://h.test/data?x=1", "https://h.test/data#x"] {
+        for address in ["sftp://bob:s3cret@h.test/data", "h.test/data?sig=abc", "https://", "https://h.test/data?sig=abc", "https://h.test/data#abc", "https://bob:s3cret@h.test/data", "http://bob:my s3cret@h.test"] {
             let described = try shunt.Source.describe(at(address))
-            assert described.err() is .Some(.BadAddress(_))
+            assert described.err() is .Some(.BadAddress(text)) && text.contains("address of a folder") && shows_nothing(text)
             let fetched = try shunt.Source.fetch(at(address), shunt.Source.Described { size: 9, version: .None }, .None)
             assert fetched.err() is .Some(.BadAddress(_))
         }
         assert http.ClientStubCtrl.request_count() == 0
     }
+    // The client's own text has all of it.
+    let refused = try describe(.Err { kind: .InvalidUrl { detail: "bad url: https://h.test:0/bob s3cret/f?sig=abc" } }, place("f"))
+    assert refused.err() is .Some(.BadAddress(text)) && text.contains("wrong port") && shows_nothing(text)
 }
 
 test "a place that names another source goes to the source below" {
@@ -300,7 +306,7 @@ test "a client error says whether the server was reached and keeps the client's 
     assert huge.err() is .Some(.BadReply(text)) && text.contains("over 1048576")
 
     let invalid = try describe(.Err { kind: .InvalidUrl { detail: "no host" } }, place("f"))
-    assert invalid.err() is .Some(.BadAddress(_))
+    assert invalid.err() is .Some(.BadAddress(text)) && text.contains("no host")
     let insecure = try describe(.Err { kind: .Insecure }, at("http://h.test/data"))
     assert insecure.err() is .Some(.BadAddress(_))
 }

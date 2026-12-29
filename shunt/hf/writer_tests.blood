@@ -51,7 +51,7 @@ test "only a branch that is there can be written to" {
             assert asked() == ["GET ${HUB}api/${text.split("@")[0]}/refs"]
             assert http.ClientStubCtrl.requests()[0].headers.get("Authorization") == .Some("Bearer t1")
         }
-        for (name, want, requests) in [("v1", "is a tag", 1u64), ("nothing", "no branch", 1), (OLD, "is a commit", 0), ("refs/pr/1", "cannot change", 0), ("refs/convert/parquet", "cannot change", 0)] {
+        for (name, want, requests) in [("v1", "names a tag", 1u64), ("nothing", "does not have the branch", 1), (OLD, "names a commit", 0), ("refs/pr/1", "cannot change", 0), ("refs/convert/parquet", "cannot change", 0)] {
             answer(reply(200, [], refs))
             let got = try shunt.Writer.checks(place("hf://datasets/o/n@$name", ""), .Add)
             assert got is .Err(.BadAddress(text)) && text.contains(want)

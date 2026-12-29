@@ -92,14 +92,15 @@ priv struct Place {
 
 priv fn gcs_place(place: shunt.Source.Place) -> Place fails { shunt.Source.Error } {
     let address: view str = place.address
-    let path = std.text.strip_prefix(address, "gs://") catch { _ => fail .BadAddress("not a gs:// address: $address") }
+    let path = std.text.strip_prefix(address, "gs://") catch { _ => fail .BadAddress("not a gs:// address") }
     let folder = std.text.strip_suffix(path, "/") ?? path.clone()
     let whole = if place.name.is_empty() { folder } else { "$folder/${place.name}" }
     let (bucket, name) = match try whole.split_once("/") {
         .Ok(cut) => (cut.before.clone(), cut.after.clone()),
         .Err(_) => (whole.clone(), ""),
     }
-    if bucket.is_empty() { fail .BadAddress("no bucket in $address") }
+    if bucket.is_empty() { fail .BadAddress("no bucket in the address") }
+    if bucket.contains("@") { fail .BadAddress("the address has an `@` before the first `/`, but a bucket has none in its name, and keys belong in the settings") }
     Place { bucket, name }
 }
 

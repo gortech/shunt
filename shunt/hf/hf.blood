@@ -104,8 +104,8 @@ priv struct Place {
 
 priv fn hf_place(place: shunt.Source.Place) -> Place fails { shunt.Source.Error } {
     let address: view str = place.address
-    let rest = std.text.strip_prefix(address, "hf://") catch { _ => fail .BadAddress("not an hf:// address: $address") }
-    if rest == "buckets" || rest.starts_with("buckets/") { fail .BadAddress("storage buckets are not supported: $address") }
+    let rest = std.text.strip_prefix(address, "hf://") catch { _ => fail .BadAddress("not an hf:// address") }
+    if rest == "buckets" || rest.starts_with("buckets/") { fail .BadAddress("storage buckets are not supported") }
     let kind = "models"
     for other in ["datasets", "spaces"] {
         if (try std.text.strip_prefix(rest, "$other/")) is .Ok(inner) {
@@ -115,23 +115,24 @@ priv fn hf_place(place: shunt.Source.Place) -> Place fails { shunt.Source.Error 
         }
     }
     let (owner, tail) = cut_at(rest, "/")
-    if !rest.contains("/") || owner.is_empty() { fail .BadAddress("no owner before the repository's name in $address") }
+    if !rest.contains("/") || owner.is_empty() { fail .BadAddress("no owner before the repository's name in the address") }
+    if owner.contains("@") { fail .BadAddress("the address has an `@` before the first `/`, but an owner has none in its name, and tokens belong in the settings") }
     let (named, folder) = cut_at(tail, "/")
     let (repo, branch) = cut_at(named, "@")
-    if repo.is_empty() { fail .BadAddress("no repository name after the owner in $address") }
+    if repo.is_empty() { fail .BadAddress("no repository name after the owner in the address") }
     if named.contains("@") {
         // These two kinds of branch have a `/` in their names, and are written as they are.
         for start in ["refs/convert/", "refs/pr/"] {
             if (try std.text.strip_prefix("$branch/$folder", start)) is .Ok(inner) {
                 let (last, after) = cut_at(inner, "/")
-                if last.is_empty() { fail .BadAddress("no branch after the @ in $address") }
+                if last.is_empty() { fail .BadAddress("no branch after the @ in the address") }
                 branch = "$start$last"
                 folder = after
                 break
             }
         }
-        branch = decoded(branch) catch { _ => fail .BadAddress("the branch cannot be read in $address") }
-        if branch.is_empty() { fail .BadAddress("no branch after the @ in $address") }
+        branch = decoded(branch) catch { _ => fail .BadAddress("the branch in the address cannot be read") }
+        if branch.is_empty() { fail .BadAddress("no branch after the @ in the address") }
     } else {
         branch = "main"
     }

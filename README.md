@@ -136,7 +136,7 @@ These reasons come from the source:
 | `Unreachable` | There was no complete answer, although shunt [tried again](#access-tokens-retries-and-redirects). | Check the connection, or try later. |
 | `Busy` | The server has too much to do, or a problem of its own, although shunt [tried again](#access-tokens-retries-and-redirects). | Try later, or set more tries. |
 | `BadReply` | The answer is damaged or something else than a file, such as [a redirect](#access-tokens-retries-and-redirects). | Look at the text beside it. |
-| `BadAddress` | The folder's address has the wrong form, or the source's `endpoint` or `region_name` is empty. | Correct the address or the setting. |
+| `BadAddress` | The folder's address has the wrong form, or the source's `endpoint` or `region_name` is empty or wrong. | Correct the address or the setting. Keys and passwords do not belong in an address. |
 | `CannotList` | A local folder could not hold a name in the listing. | Rename the file. |
 | `NoSource` | No installed source has the name that the folder gives. | Install the source, or correct the name. |
 

@@ -8,17 +8,20 @@ const REPLY_ROOM: u64 = 1_048_576
 /// The web address of the file `name` in the folder at `address`. Each part of the name is encoded, so
 /// that none of it reads as URL syntax.
 pub fn file_url(address: str, name: str) -> str fails { shunt.Source.Error } {
-    let web = address.starts_with("http://") || address.starts_with("https://")
-    // With nothing after "://", the file's name would become the host.
-    if !web || address.ends_with("://") || address.contains("?") || address.contains("#") {
-        fail .BadAddress("not an http:// or https:// folder address: $address")
-    }
+    if !is_plain_address(address) { fail .BadAddress("this is no http:// or https:// address of a folder. It cannot have a user name, a password, `?` or `#`") }
     let url = std.text.strip_suffix(address, "/") ?? address.clone()
     for part in name.split("/") {
         url.push("/")
         std.url.encode_component(mut url, part)
     }
     url
+}
+
+/// Whether this can be the start of a web address, with nothing in it that could be a secret.
+pub fn is_plain_address(address: str) -> bool {
+    let rest = std.text.strip_prefix(address, "https://") ?? std.text.strip_prefix(address, "http://") ?? return false
+    // With nothing there, the file's name would become the host.
+    !rest.is_empty() && !address.contains("?") && !address.contains("#") && !rest.split("/")[0].contains("@")
 }
 
 /// Sends a request and gives the reply, whatever its status is. With `redirects`, it is the reply of the
@@ -150,16 +153,23 @@ pub fn check(reply: http.ClientResponse, status: u16) fails { shunt.Source.Error
     if reply.status == 403 { fail .Forbidden }
     if reply.status == 412 { fail .Changed }
     if reply.status >= 300 && reply.status < 400 {
-        let target = reply.headers.get("Location") ?? "an unnamed address"
-        // It can be relative, such as `file.txt?signature=...`.
-        let shown = match try std.text.split_once(target, "?") { .Ok(cut) => "${cut.before}?...", .Err(_) => target.clone() }
-        fail .BadReply("status ${reply.status}, a redirect to $shown")
+        fail .BadReply("status ${reply.status}, a redirect to ${shown_target(reply.headers.get("Location") ?? "an unnamed address")}")
     }
     if reply.status != status { fail .BadReply("status ${reply.status}, not $status") }
     // Encoded bytes are not the file's bytes, and their count is not the file's size.
     for coding in reply.headers.get_all("Content-Encoding") {
         if !std.text.eq_ignore_ascii_case(coding, "identity") { fail .BadReply("the reply is encoded as $coding") }
     }
+}
+
+/// Where a redirect leads, without what could be a secret. It can be relative, such as `file.txt?signature=...`.
+priv fn shown_target(target: str) -> str {
+    let shown = target.split("#")[0].clone()
+    if (try std.text.split_once(shown, "?")) is .Ok(cut) { shown = "${cut.before}?..." }
+    let .Ok(web) = try std.text.split_once(shown, "//") else { return shown }
+    let host = web.after.split("/")[0].clone()
+    let .Ok(login) = try std.text.rsplit_once(host, "@") else { return shown }
+    "${web.before}//${login.after}${web.after[host.len()..]}"
 }
 
 /// The reply's ETag. Only a strong one promises the same bytes; a weak one is no version.
@@ -189,6 +199,8 @@ priv fn failure(error: http.ClientError) -> shunt.Source.Error {
     let text = without_url_queries(error.describe())
     match error {
         .Request { kind, .. } => match kind {
+            // This text repeats the whole address.
+            .InvalidUrl { detail } if detail.starts_with("bad url: ") => .BadAddress("this web address cannot be used. It may have a space or a wrong port"),
             .InvalidUrl(_) | .Insecure => .BadAddress(text),
             .Connect(_) | .Dns { .. } | .Tls { .. } | .Timeout(_) | .Transport(_) | .BodyRead(_) | .PrivateAddress { .. } | .Cancelled => .Unreachable(text),
             _ => .BadReply(text),
