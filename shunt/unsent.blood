@@ -56,19 +56,25 @@ pub fn start() -> Changes needs { Control } { Changes { set: Control.start_set()
 
 pub fn Changes.inside(changes: Changes) -> Inside { Inside { set: changes.set } }
 
+/// Changes that did not arrive, each with its reason.
+@derive(Eq, Show)
+pub struct Changes.Error {
+    pub failed: Vec<Cause>
+}
+
 /// Throws the changes away. The remote files stay as they were.
 pub fn discard(move changes: Changes) needs { SetFiles } {
     let Changes { set } = move changes
     SetFiles.discard_set(set)
 }
 
-/// Sends the changes, and returns what did not arrive: none means that everything did. Some sources, such as
+/// Sends the changes, and fails with those that did not arrive. Some sources, such as
 /// Hugging Face, get all their files in one step, or none. The others get 32 files at a time, and a failure
 /// does not stop the rest. Files are deleted only if everything else has arrived. Files that arrived stay. Run
 /// the work again to send the rest, but work that renames or deletes must first look what is already done.
 ///
 /// Nothing is sent while a changed file is still open for writing. Afterwards the set is over in any case.
-pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.Tasks } {
+pub fn publish(move changes: Changes) needs { SetFiles, std.tasks.Tasks } fails { Changes.Error } {
     let Changes { set } = move changes
     let all = SetFiles.close_set(set)
     let failed: Map<u64, Cause> = Map.new()
@@ -94,7 +100,7 @@ pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.
     SetFiles.end_changes(all)
     let out = all.failed.clone()
     for i in 0..all.list.len() { if failed.lookup(i) is .Some(cause) { out.push(cause) } }
-    out
+    if !out.is_empty() { fail Changes.Error { failed: out } }
 }
 
 /// Sends one large file, with some of its parts at a time, so that it can be larger than the memory.

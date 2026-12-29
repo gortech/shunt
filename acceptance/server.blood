@@ -20,6 +20,7 @@ pub struct Site {
     pub replace_by: Option<Vec<u8>> = .None
     /// Answer "forbidden" for a file that is not there, as some buckets do.
     pub hides_missing: bool = false
+    /// GET requests, except those about an empty file.
     pub downloads: u64 = 0
     pub requests: u64 = 0
     pub lists: u64 = 0
@@ -70,7 +71,7 @@ priv fn answer(mut site: Site, head: str) -> Vec<u8> {
     let path = match in_bucket { .Ok(name) => "/$name", .Err(_) => words[1].clone() }
     let is_head = head.starts_with("HEAD ")
     site.requests += 1
-    if !is_head { site.downloads += 1 }
+    if !is_head && !(site.files.lookup(path) is .Some(bytes) && bytes.is_empty()) { site.downloads += 1 }
     if path.starts_with("/?list-type=2&") {
         site.lists += 1
         return listing(site, path[2..])

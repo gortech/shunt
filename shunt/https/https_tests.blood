@@ -321,3 +321,18 @@ test "a content encoded reply is refused" {
     let stacked = try describe(.Ok { status: 200, headers: twice }, place("f"))
     assert stacked.err() is .Some(.BadReply(_))
 }
+
+test "a size of 0 is only believed when reading says the same" {
+    let empty = reply(200, [("Content-Length", "0"), ("ETag", "\"h\"")], "")?
+    let first_byte = reply(206, [("Content-Range", "bytes 0-0/9"), ("ETag", "\"v\"")], "a")?
+    // Some servers ignore the range.
+    for (get, size) in [(first_byte, 9u64), (reply(200, [("ETag", "\"v\"")], "abc")?, 3), (reply(200, [("ETag", "\"v\"")], "")?, 0)] {
+        let routes: Vec<http.StubRoute> = [
+            http.StubRoute { method: .Some(.Head), matcher: .Any, reply: empty.clone() },
+            http.StubRoute { method: .Some(.Get), matcher: .Any, reply: get.clone() },
+        ]
+        provide { http.Client.Stub(http.ClientStubConfig { routes }), shunt.Folders([]), Source("https", Config {}) } {
+            assert shunt.Source.describe(place("f"))? == shunt.Source.Described { size, version: .Some("\"v\"") }
+        }
+    }
+}

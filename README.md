@@ -232,6 +232,8 @@ the version that the program saw last. If it never looked at the file, that is t
 - If the answer to an upload gets lost, shunt looks whether the file has arrived.
 - Renaming and copying download the file and send it again, except for [large files on S3](#large-files-on-s3). The old
   name is deleted last.
+- A file can only be renamed within one source, because two sources can lead to the same file. Copy it instead, and delete
+  the old one only if these are really two files.
 - A file cannot have the name of a folder, or be inside another file.
 - A folder disappears with its last file. Some buckets also have empty folders of their own. shunt cannot delete these.
 - Tasks of one program that save the same file take turns, and the last one wins.
@@ -245,16 +247,17 @@ the version that the program saw last. If it never looked at the file, that is t
 A program that writes several files can fail in the middle. With a set of changes, nothing is sent until you publish it:
 
 ```blood
-fn add_month(rows: str) -> Vec<shunt.Cause> needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.tasks.Tasks } fails { std.sys.IoError } {
+fn add_month(rows: str) needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.tasks.Tasks } fails { std.sys.IoError, shunt.Changes.Error } {
     let changes = shunt.start()
-    errdefer shunt.discard(move changes)
-    provide { shunt.Unsent(changes.inside()) } {
-        // Any code that works with files, also in several tasks.
-        std.sys.write_text("/data/2026-12.csv", rows)?
-        std.sys.write_text("/data/index.txt", "2026-12")?
-        std.sys.Fs.remove("/data/draft.csv")?
-    }
-    shunt.publish(move changes)
+    try {
+        provide { shunt.Unsent(changes.inside()) } {
+            // Any code that works with files, also in several tasks.
+            std.sys.write_text("/data/2026-12.csv", rows)?
+            std.sys.write_text("/data/index.txt", "2026-12")?
+            std.sys.Fs.remove("/data/draft.csv")?
+        }
+    } catch { e => { shunt.discard(move changes); fail e } }
+    shunt.publish(move changes)?
 }
 ```
 
@@ -263,7 +266,7 @@ fn add_month(rows: str) -> Vec<shunt.Cause> needs { std.sys.Fs, shunt.Control, s
   files.
 - If the code inside fails, `discard` throws its changes away. A program that forgets both `publish` and `discard` does
   not compile.
-- `publish` returns what did not arrive. An empty list means that everything did.
+- If something did not arrive, `publish` fails, and `failed` in its error lists every such file with the reason.
 - On Hugging Face, all files arrive in one commit, or none of them does. If one file cannot be sent, the others are
   `Held`.
 - S3 and Google cannot change several files in one step. shunt sends 32 at a time, so others can see some of the new files
@@ -381,6 +384,7 @@ Besides [the reasons from the source](#when-something-fails), these can come up:
 | `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Look at the file later, or save it again. |
 | `TooLarge` | The service takes a file of this size only in parts, and shunt cannot use parts there. | Use smaller files, or another service. |
 | `BothNames` | A renamed file is there under its new name, and the old one can still be there, too. | Look at the old one. If it is there and nobody has saved it again, delete it. |
+| `OtherSource` | A file cannot be renamed between two sources. | Copy it, and delete the old one only if these are two files. |
 | `StillOpen` | A changed file was still open for writing, so nothing was sent. | Close it before publishing. |
 | `Held` | The file was not sent, because another one that belongs to it or must come first did not arrive. Or files swapped their names, which only Hugging Face can do safely, within one repository. | Look at the reason of the other file. Swap names in two sets. |
 | `SetIsOver` | The set was already published or discarded. | Start a new one. |
@@ -572,14 +576,13 @@ Set `writes` for the folder, and use a token that may write to this repository. 
 ```blood
 // shunt.Folder { path: "/data", source: "private", address: "hf://datasets/my-name/reports", writes: .Delete }
 let changes = shunt.start()
-let saved = provide { shunt.Unsent(changes.inside()) } {
-    try {
+try {
+    provide { shunt.Unsent(changes.inside()) } {
         std.sys.write_text("/data/2026-12.csv", rows)?
         std.sys.Fs.rename("/data/draft.md", "/data/README.md")?
     }
-}
-let failed = shunt.publish(move changes)
-saved?
+} catch { e => { shunt.discard(move changes); fail e } }
+shunt.publish(move changes)?
 ```
 
 - Without a set, each saved file is a commit of its own. The history then gets long, a Space starts again after each one,

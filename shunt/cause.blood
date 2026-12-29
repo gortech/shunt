@@ -24,6 +24,9 @@ pub enum Cause.Why {
     BothNames(Source.Error)
     /// Remote folders cannot do this. Listing needs `listing: true`.
     NotSupported
+    /// A file cannot be renamed between two sources, because both can lead to the same file. Copy it, and
+    /// delete the old one only if these are two files.
+    OtherSource
     /// The descriptor is not a file that is open here.
     NotOpen
     /// The source can only take a file of this size in one request, and a request cannot bring so much.

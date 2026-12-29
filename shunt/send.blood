@@ -97,13 +97,18 @@ priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
             // Otherwise all parts that are sent at the same time would download the whole file.
             quietly { log => try fetch_whole(folders, log, state, op, old.file) } catch { why => fail refuse_as(log, op, path, folder.source, why) }
         }
-        upload.key = ask_again(folder) { => try Writer.start_parts(file, like) } catch { failure => fail not_sent(log, op, path, folder, failure) }
+        upload.key = start_upload(folder, file, like) catch { failure => fail not_sent(log, op, path, folder, failure) }
         return .Some(Sending { op: op.clone(), path, folder: out.folder, load: std.mem.replace(mut out.load, .Gone), upload, base })
     }
     let change = Writer.Change { file: file.clone(), bytes, was, like }
     let now = transmit(folder, log, op, path, folders.checks[out.folder].deleting, change)?
     after_change(folder, log, state, op, path, file, now, sent_as(change.bytes))?
     .None
+}
+
+/// A function of its own, because Blood 0.0.26 otherwise does not build programs with several such sources.
+priv fn start_upload(folder: Folder, file: Source.Place, like: Option<(Source.Place, Source.Described)>) -> str needs { std.sys.Clock, Source, Writer } fails { Source.Error } {
+    ask_again(folder) { => try Writer.start_parts(file, like) }?
 }
 
 priv fn level_too_low(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder) -> std.sys.IoError {

@@ -105,7 +105,7 @@ priv fn save_together(files: Vec<(str, Option<Vec<u8>>)>) -> str needs { shunt.C
             }
         }
     }
-    let failed = shunt.publish(move changes)
+    let failed = not_arrived(try shunt.publish(move changes))
     if saved is .Err(why) { return "$why ${shunt.Control.last_causes(1)}" }
     if failed.is_empty() { "arrived" } else { std.text.join(failed.map { cause => "${cause.path}: ${cause.why}" }, "; ") }
 }
@@ -167,7 +167,7 @@ test "a private Hugging Face repository is written to, one commit for each set" 
             let changes = shunt.start()
             let saved = provide { shunt.Unsent(changes.inside()) } { try { std.sys.write_text("/data/out/b.txt", MINE)? } }
             let uploaded: Option<()> = try upload_to_hub(theirs, "out/other.txt")
-            compare(mut wrong, "publish after a commit of another file", .Ok("${shunt.publish(move changes)}"), "[]")
+            compare(mut wrong, "publish after a commit of another file", .Ok("${not_arrived(try shunt.publish(move changes))}"), "[]")
             assert uploaded is .Some(_)
             compare(mut wrong, "read both", try { saved?; "${std.sys.Fs.read("/data/out/b.txt")? == std.bytes.of_str(MINE)} ${std.sys.Fs.read("/data/out/other.txt")? == std.bytes.of_str(THEIRS)}" }, "true true")
             upload_to_hub(theirs, "out/b.txt")?

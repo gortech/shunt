@@ -35,7 +35,7 @@ priv fn in_set(bucket: Shared<Mutex<Bucket>>, config: shunt.s3.Config, folder: s
             shunt.discard(move changes)
             return "$e: ${shunt.Control.last_causes(1)}"
         }
-        std.text.join(shunt.publish(move changes).map { cause => "${cause.why}" }, "; ")
+        std.text.join(not_arrived(try shunt.publish(move changes)).map { cause => "${cause.why}" }, "; ")
     } catch { shunt.Folder.Error { why, .. } => "not started: $why" }
 }
 

@@ -309,6 +309,8 @@ priv fn forget_temporary(state: Shared<Mutex<State>>, file: Source.Place) needs 
 priv fn rename_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, from: str, to: str) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     let (i, old) = target_or_folder(folders, log, op, from)?
     let (j, new) = target_or_folder(folders, log, op, to)?
+    // Both names can lead to one file, and nobody can tell. Not EXDEV: programs then copy and delete by themselves.
+    if old.source != new.source { fail refuse(log, op, from, old.source, .OtherSource, std.os.ENOTSUP) }
     let folder: view Folder = folders.list[i]
     let there = viewed_or_missing(folders, log, state, set, op, "${folder.path}/${old.name}")?
     if there is .Some(.Folder(_)) || (there is .None && set != 0 && is_folder_without_listing(folder, log, state, set, op, from, old)?) {
