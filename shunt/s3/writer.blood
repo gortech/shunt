@@ -5,14 +5,14 @@ const NEVER: str = "\"shunt-check\""
 
 /// Amazon's manual promises both checks. Other services are asked to change a file that is not there.
 priv fn s3_checks(config: Config, folder: shunt.Source.Place, level: shunt.Folder.Level) -> shunt.Writer.Checks needs { http.Client, std.sys.Clock } fails { shunt.Source.Error } {
-    if config.endpoint is .None { return shunt.Writer.Checks { replacing: true, deleting: true } }
+    if config.endpoint is .None { return shunt.Writer.Checks { replacing: true, deleting: true, smallest_part: .Some(SMALLEST_PART) } }
     let name = ".shunt-check-${std.sys.Clock.wall().ns}"
     let url = s3_url(config, shunt.Source.Place { name: name.clone(), ..folder.clone() })?
     if !refuses(http.ClientRequest.put(url.clone()).with_bytes_body([]))? {
         fail .BadReply("the service replaced a file without checking the condition, and the test left the empty file `$name` in the folder")
     }
     let deleting = level is .Delete && refuses(http.ClientRequest.delete(url))?
-    shunt.Writer.Checks { replacing: true, deleting }
+    shunt.Writer.Checks { replacing: true, deleting, smallest_part: .Some(SMALLEST_PART) }
 }
 
 priv fn refuses(move request: http.ClientRequest) -> bool needs { http.Client } fails { shunt.Source.Error } {
@@ -24,18 +24,17 @@ priv fn refuses(move request: http.ClientRequest) -> bool needs { http.Client } 
     true
 }
 
+/// Without a condition, anything could be overwritten.
+priv fn condition_for(was: Option<shunt.Source.Described>) -> (str, str) fails { shunt.Source.Error } {
+    let .Some(known) = was else { return ("If-None-Match", "*") }
+    ("If-Match", known.version.clone() ?? return fail .BadReply("no version to make the change conditional"))
+}
+
 priv fn s3_change(config: Config, change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { http.Client } fails { shunt.Source.Error } {
     let url = s3_url(config, change.file)?
-    // Without a condition, anything could be overwritten.
-    let (condition, value): (str, str) = if change.was is .Some(known) {
-        ("If-Match", known.version.clone() ?? return fail .BadReply("no version to make the change conditional"))
-    } else {
-        if change.bytes is .None { fail .BadReply("no version to make the change conditional") }
-        ("If-None-Match", "*")
-    }
+    if change.was is .None && change.bytes is .None { fail .BadReply("no version to make the change conditional") }
+    let (condition, value) = condition_for(change.was)?
     let request = if change.bytes is .Some(bytes) {
-        // shortcut: one PUT takes at most 5 GB, and Amazon refuses more. Add multipart uploads when
-        // programs write files of that size.
         let upload = http.ClientRequest.put(url).with_bytes_body(bytes.clone())
         let digest = std.crypto.sha256(bytes)
         shunt.https.set_header(mut upload, "x-amz-content-sha256", std.enc.hex_32(digest))?

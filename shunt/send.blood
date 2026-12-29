@@ -5,8 +5,7 @@ priv struct Outgoing {
     folder: u64
     path: str
     file: Source.Place
-    /// Without it, the file is deleted.
-    bytes: Option<Vec<u8>>
+    load: Load
     /// The file whose details go along, unless it is the one that is replaced.
     like: Option<(Source.Place, Source.Described)> = .None
     /// What must be there now. Without it, what the program has seen last.
@@ -16,44 +15,95 @@ priv struct Outgoing {
 /// Changes one file at the source, only if it is still what the program has seen. Tasks that change the same
 /// file take turns. Files in `leaving` are about to be deleted, so they do not stand in the way.
 priv fn send(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move out: Outgoing, leaving: Set<str> = Set.new()) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
-    let folder: view Folder = folders.list[out.folder]
-    let path = out.path.clone()
     if folders.checks[out.folder].together is .Some(_) {
-        let load = if std.mem.take(mut out.bytes) is .Some(bytes) { Load.Bytes(bytes) } else { Load.Gone }
         let origin = out.like.clone().map { move found => found.0 }
-        return send_together(folders, log, state, op, [Parcel { folder: out.folder, path, file: out.file.clone(), load, origin, was: out.was.clone() }])?
+        return send_together(folders, log, state, op, [Parcel { folder: out.folder, path: out.path.clone(), file: out.file.clone(), load: std.mem.replace(mut out.load, .Gone), origin, was: out.was.clone() }])?
     }
-    if folder.writes is .Nothing || (out.bytes is .None && folder.writes != .Delete) { fail level_too_low(log, op, path, folder) }
     let turn = object_key(out.file)
     take_turn(state, turn)
     defer end_turn(state, turn)
-    let was: Option<Source.Described> = match out.was ?? basis(folder, log, state, 0, op, path, out.file)? {
+    let .Some(sending) = send_or_start(folders, log, state, op, move out, leaving)? else { return }
+    let sent: Vec<Result<str, Cause.Why>> = []
+    for i in 0..sending.upload.count() {
+        sent.push(try bring_part(folders, state, sending, i))
+        if sent[i].is_err() { break }
+    }
+    end_upload(folders, log, state, sending, sent)?
+}
+
+/// Sends a file in one request, or starts the upload of one that goes in parts. The parts are up to the caller,
+/// who then calls [[end_upload]].
+priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move out: Outgoing, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+    let folder: view Folder = folders.list[out.folder]
+    let path = out.path.clone()
+    let file = out.file.clone()
+    let deletes = out.load is .Gone
+    if folder.writes is .Nothing || (deletes && folder.writes != .Delete) { fail level_too_low(log, op, path, folder) }
+    let was: Option<Source.Described> = match out.was.clone() ?? basis(folder, log, state, 0, op, path, file)? {
         .There(known) => .Some(known),
         _ => .None,
     }
     let like = match (out.like, was) {
-        (.Some((origin, known)), _) if origin.source == out.file.source => Option<(Source.Place, Source.Described)>.Some((origin.clone(), known.clone())),
-        (_, .Some(known)) if out.bytes is .Some(_) => Option<(Source.Place, Source.Described)>.Some((out.file.clone(), known.clone())),
+        (.Some((origin, known)), _) if origin.source == file.source => Option<(Source.Place, Source.Described)>.Some((origin.clone(), known.clone())),
+        (_, .Some(known)) if !deletes => Option<(Source.Place, Source.Described)>.Some((file.clone(), known.clone())),
         _ => Option<(Source.Place, Source.Described)>.None,
     }
-    let change = Writer.Change { file: out.file.clone(), bytes: std.mem.take(mut out.bytes), was: was.clone(), like }
+    let size = size_of_load(state, out.load)
+    let base = base_of_load(state, out.load)
+    let rules: Option<Writer.PartRules> = .None
+    if goes_in_parts(folders.checks[out.folder], size, base is .Some(_)) {
+        // Parts can only be copied inside one source.
+        if base is .Some(old) && old.file.file.source != file.source { base = .None }
+        let limits = limits_of(folder, state, base.clone().map { move old => (old.file.file, old.file.known) }) catch { failure => fail not_sent(log, op, path, folder, failure) }
+        rules = limits.parts
+        if rules is .None && size > limits.at_once { fail refuse_as(log, op, path, folder.source, .TooLarge { size, most: limits.at_once }) }
+        if !(rules is .Some(can) && can.copies == .Some(true)) { base = .None }
+    }
+    let upload = Writer.Upload { file: file.clone(), key: "", size, part: size, was: was.clone() }
+    if rules is .Some(can) && folders.checks[out.folder].smallest_part is .Some(smallest) { upload.part = part_size(smallest, can.most, size) }
+    let bytes: Option<Vec<u8>> = .None
+    if rules is .None && !deletes {
+        bytes = .Some(match std.mem.replace(mut out.load, .Gone) {
+            .Bytes(all) => all,
+            .Draft(id) => draft_bytes(folders, log, state, op, path, id)?,
+            .Gone => [],
+        })
+    }
     if was is .Some(known) {
-        if change.bytes is .Some(bytes) {
-            if known.size == bytes.len() && (has_same(folder, out.file, known, bytes) catch { failure => fail not_sent(log, op, path, folder, failure) }) {
-                return after_change(folder, log, state, op, path, change.file, was, change.bytes)?
+        if !deletes && known.size == size {
+            let is_same = if bytes is .Some(all) { has_same(folder, file, known, all) catch { failure => fail not_sent(log, op, path, folder, failure) } } else { has_same_content(folders, state, folder, op, path, out.load, upload, known) catch { why => fail refuse_as(log, op, path, folder.source, why) } }
+            if is_same {
+                let sent = match move bytes {
+                    .Some(all) => Sent.Bytes(all),
+                    .None => Sent.Sum { size, sha256: sum_of(folders, state, folder, op, path, out.load, size) },
+                }
+                after_change(folder, log, state, op, path, file, was, sent)?
+                return .None
             }
-            if folder.writes is .Add { fail level_too_low(log, op, path, folder) }
         }
+        if !deletes && folder.writes is .Add { fail level_too_low(log, op, path, folder) }
         if known.version is .None { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
-    } else if change.bytes is .Some(_) {
-        check_name(folder, log, state, op, path, out.file, leaving)?
+    } else if !deletes {
+        check_name(folder, log, state, op, path, file, leaving)?
     } else {
         // It was missing when the program looked, but another program can have added it.
-        let now_there = there_now(folder, out.file) catch { failure => fail not_sent(log, op, path, folder, failure) }
+        let now_there = there_now(folder, file) catch { failure => fail not_sent(log, op, path, folder, failure) }
         fail if now_there is .Some(_) { not_sent(log, op, path, folder, .Changed) } else { source_failed(log, op, path, folder, .Missing) }
     }
+    if rules is .Some(can) {
+        if base is .Some(old) && is_whole_copy(state, out.load, old) {
+            upload.part = part_size(COPIED_PART, can.most, size)
+        } else if base_of_load(state, out.load) is .Some(old) && !old.is_here && folders.list[old.file.folder].fetch is .Whole {
+            // Otherwise all parts that are sent at the same time would download the whole file.
+            quietly { log => try fetch_whole(folders, log, state, op, old.file) } catch { why => fail refuse_as(log, op, path, folder.source, why) }
+        }
+        upload.key = ask_again(folder) { => try Writer.start_parts(file, like) } catch { failure => fail not_sent(log, op, path, folder, failure) }
+        return .Some(Sending { op: op.clone(), path, folder: out.folder, load: std.mem.replace(mut out.load, .Gone), upload, base })
+    }
+    let change = Writer.Change { file: file.clone(), bytes, was, like }
     let now = transmit(folder, log, op, path, folders.checks[out.folder].deleting, change)?
-    after_change(folder, log, state, op, path, change.file, now, change.bytes)?
+    after_change(folder, log, state, op, path, file, now, sent_as(change.bytes))?
+    .None
 }
 
 priv fn level_too_low(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder) -> std.sys.IoError {
@@ -93,12 +143,15 @@ priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, op: str, path: str, ch
         (.Some(known), .Some(bytes)) => if known.size == bytes.len() && (try has_same(folder, change.file, known, bytes)) == .Ok(true) { return now },
         _ => (),
     }
-    let is_as_before = match (now, change.was) {
+    fail not_sent(log, op, path, folder, if is_as_before(now, change.was) { failure } else { .Changed })
+}
+
+priv fn is_as_before(now: Option<Source.Described>, was: Option<Source.Described>) -> bool {
+    match (now, was) {
         (.Some(a), .Some(b)) => same_bytes(a, b),
         (.None, .None) => true,
         _ => false,
     }
-    fail not_sent(log, op, path, folder, if is_as_before { failure } else { .Changed })
 }
 
 priv fn send_once(folder: Folder, checks_deleting: bool, change: Writer.Change) -> Option<Source.Described> needs { Source, Writer } fails { Source.Error } {
@@ -144,8 +197,19 @@ priv fn has_files(folder: Folder, place: Source.Place, leaving: Set<str>) -> boo
     false
 }
 
-/// Everything that shunt remembers gets in line with a change that has been made. `bytes` are what was sent.
-priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, now: Option<Source.Described>, bytes: Option<Vec<u8>>) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+/// What shunt knows about the content that a file has after a change.
+priv enum Sent {
+    /// Nothing, or the file was deleted.
+    Nothing
+    Bytes(Vec<u8>)
+    /// The content was never in memory as a whole, so only its size is known, and maybe its fingerprint.
+    Sum { size: u64, sha256: Option<str> }
+}
+
+priv fn sent_as(move bytes: Option<Vec<u8>>) -> Sent { match move bytes { .Some(all) => .Bytes(all), .None => .Nothing } }
+
+/// Everything that shunt remembers gets in line with a change that has been made.
+priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, now: Option<Source.Described>, sent: Sent) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let event = Shared.with_mutex(state) { mut s =>
         let event = next_number(mut s)
         s.sent.insert(object_key(file), event)
@@ -162,9 +226,10 @@ priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
         event
     }
     if !remembers(folder) { return }
-    let what: Change = match (now, bytes) {
+    let what: Change = match (now, sent) {
         // Some services change a file of their own that is sent to them.
-        (.Some(known), .Some(sent)) if known.size == sent.len() => .Set(kept_note(folder, log, state, op, path, file, with_date(folder, file, known), sent)?),
+        (.Some(known), .Bytes(bytes)) if known.size == bytes.len() => .Set(kept_note(folder, log, state, op, path, file, with_date(folder, file, known), bytes)?),
+        (.Some(known), .Sum { size, sha256 }) if known.size == size => .Set(.File { known: with_date(folder, file, known), sha256: sha256.clone() }),
         // There can be a folder with this name now.
         _ => .Drop,
     }

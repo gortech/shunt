@@ -47,6 +47,36 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
         if file.source != name { return shunt.Writer.same(file, known, bytes)? }
         provide { Signed(config) } { s3_same(config, file, known, bytes)? }
     }
+
+    fn limits(folder: shunt.Source.Place, sample: Option<(shunt.Source.Place, shunt.Source.Described)>) -> shunt.Writer.Limits fails { shunt.Source.Error } {
+        if folder.source != name { return shunt.Writer.limits(folder, sample)? }
+        provide { Signed(config) } { s3_limits(config, folder, sample)? }
+    }
+
+    fn start_parts(file: shunt.Source.Place, like: Option<(shunt.Source.Place, shunt.Source.Described)>) -> str fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Writer.start_parts(file, like)? }
+        provide { Signed(config) } { s3_start(config, file, like)? }
+    }
+
+    fn send_part(upload: shunt.Writer.Upload, i: u64, content: shunt.Writer.PartContent) -> str fails { shunt.Source.Error } {
+        if upload.file.source != name { return shunt.Writer.send_part(upload, i, content)? }
+        provide { Signed(config) } { s3_send_part(config, upload, i, content)? }
+    }
+
+    fn finish_parts(upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described fails { shunt.Source.Error } {
+        if upload.file.source != name { return shunt.Writer.finish_parts(upload, names)? }
+        provide { Signed(config) } { s3_finish(config, upload, names)? }
+    }
+
+    fn drop_parts(upload: shunt.Writer.Upload) fails { shunt.Source.Error } {
+        if upload.file.source != name { return shunt.Writer.drop_parts(upload)? }
+        provide { Signed(config) } { s3_drop(config, upload)? }
+    }
+
+    fn version_of_parts(source: str, sums: Vec<Vec<u8>>) -> Option<str> fails { shunt.Source.Error } {
+        if source != name { return shunt.Writer.version_of_parts(source, sums)? }
+        .Some(s3_version(sums))
+    }
 }
 
 priv fn s3_url(config: Config, file: shunt.Source.Place) -> str fails { shunt.Source.Error } {

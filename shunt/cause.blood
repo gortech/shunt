@@ -26,6 +26,8 @@ pub enum Cause.Why {
     NotSupported
     /// The descriptor is not a file that is open here.
     NotOpen
+    /// The source can only take a file of this size in one request, and a request cannot bring so much.
+    TooLarge { size: u64, most: u64 }
     /// The source gives no version for this file. Reading in pieces needs one, and so does fetching
     /// the newest file ahead of opening it, and replacing or deleting it.
     NoVersion
@@ -118,9 +120,13 @@ priv fn source_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folde
 /// A folder walk skips what is "not found" or "permission denied". Every other failure must stop it,
 /// and a forbidden listing never says that the folder is missing.
 priv fn failure_as_told(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, move failure: Source.Error) -> std.sys.IoError {
-    let why = Cause.Why.Source(failure)
+    refuse_as(log, op, path, folder.source, .Source(failure))
+}
+
+/// Records the cause, with the error that fits it.
+priv fn refuse_as(log: Shared<Mutex<Log>>, op: str, path: str, source: str, move why: Cause.Why) -> std.sys.IoError {
     let code = code_of(why)
-    refuse(log, op, path, folder.source, why, code)
+    refuse(log, op, path, source, why, code)
 }
 
 priv fn code_of(why: Cause.Why) -> i32 {
@@ -128,6 +134,7 @@ priv fn code_of(why: Cause.Why) -> i32 {
         .Source(.Missing) => std.os.ENOENT,
         .Source(.Forbidden) | .LevelTooLow => std.os.EACCES,
         .Exists => std.os.EEXIST,
+        .TooLarge { .. } => std.os.EFBIG,
         _ => std.os.EIO,
     }
 }

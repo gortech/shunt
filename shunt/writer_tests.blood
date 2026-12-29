@@ -26,7 +26,30 @@ pub struct Writing {
     /// It adds something of its own to this file, which stays as long as it was.
     edits: Option<str> = .None
     moves: u64 = 0
+    limits: Result<Writer.Limits, Source.Error> = .Ok(Writer.Limits { at_once: 6_553_600, parts: .Some(Writer.PartRules { most: 100, copies: .Some(true) }) })
+    /// It cannot tell whether parts can be copied without a file to try it with.
+    needs_sample: bool = false
+    /// It says which version parts give.
+    tells_version: bool = true
+    /// The parts of unfinished files.
+    uploads: Map<str, Map<u64, Vec<u8>>> = Map.new()
+    /// What was asked about uploads.
+    steps: Vec<str> = []
+    /// What goes wrong with which of these requests, counted from 0.
+    mishaps: Map<u64, Mishap> = Map.new()
 }
+
+priv enum Mishap {
+    Refused(Source.Error)
+    /// It is done, but the answer gets lost.
+    Lost
+    /// The same, and from then on there is no connection at all.
+    Cut
+    /// Somebody else has just saved this file.
+    Others(str)
+}
+
+priv fn no_parts() -> Writer.Limits { Writer.Limits { at_once: 100 * PIECE } }
 
 pub layer Writer.Scripted(server: Shared<Mutex<Server>>): Writer needs { Writer } {
     fn checks(folder: Source.Place, level: Folder.Level) -> Writer.Checks fails { Source.Error } {
@@ -65,6 +88,101 @@ pub layer Writer.Scripted(server: Shared<Mutex<Server>>): Writer needs { Writer 
             .Some(s.files.lookup(file.name) == .Some(bytes.to_vec()))
         }
     }
+    fn limits(_folder: Source.Place, sample: Option<(Source.Place, Source.Described)>) -> Writer.Limits fails { Source.Error } {
+        Shared.with_mutex(server) { mut s =>
+            let limits = s.writer.limits.clone()?
+            s.writer.steps.push("limits${if sample is .Some((file, _)) { " with ${file.name}" } else { "" }}")
+            if limits.parts is .Some(rules) && s.writer.needs_sample && sample is .None { limits.parts = .Some(Writer.PartRules { copies: .None, ..rules.clone() }) }
+            limits
+        }
+    }
+    fn start_parts(file: Source.Place, like: Option<(Source.Place, Source.Described)>) -> str fails { Source.Error } {
+        Shared.with_mutex(server) { mut s =>
+            let is_lost = step(mut s, "start ${file.name}")?
+            let key = "u${s.writer.steps.len()}"
+            s.writer.uploads.insert(key.clone(), Map.new())
+            if like is .Some((origin, _)) { s.writer.likes.push("${file.name}<${origin.name}") }
+            answer_to(is_lost)?
+            key
+        }
+    }
+    fn send_part(upload: Writer.Upload, i: u64, content: Writer.PartContent) -> str fails { Source.Error } {
+        Shared.with_mutex(server) { mut s =>
+            let is_lost = step(mut s, if content is .Copy { from, .. } { "copy ${upload.file.name} $i<${from.name}" } else { "send ${upload.file.name} $i" })?
+            let bytes = match content {
+                .Bytes(all) => all.clone(),
+                .Copy { from, known, range } => {
+                    let .Some(there) = s.files.lookup(from.name) else { fail .Missing }
+                    if version_at(s, from.name) != known.version { fail .Changed }
+                    there[range.from..range.from + range.len].to_vec()
+                },
+            }
+            let .Some(parts) = s.writer.uploads.remove(upload.key) else { fail .BadReply("no such upload") }
+            parts.insert(i, bytes.clone())
+            s.writer.uploads.insert(upload.key.clone(), move parts)
+            answer_to(is_lost)?
+            std.enc.hex_str(std.crypto.md5(bytes))
+        }
+    }
+    fn finish_parts(upload: Writer.Upload, names: Vec<str>) -> Source.Described fails { Source.Error } {
+        Shared.with_mutex(server) { mut s =>
+            let is_lost = step(mut s, "finish ${upload.file.name}")?
+            let now = finish_upload(mut s, upload, names)?
+            answer_to(is_lost)?
+            now
+        }
+    }
+    fn drop_parts(upload: Writer.Upload) fails { Source.Error } {
+        Shared.with_mutex(server) { mut s =>
+            let is_lost = step(mut s, "drop ${upload.file.name}")?
+            let _ = s.writer.uploads.remove(upload.key)
+            answer_to(is_lost)?
+        }
+    }
+    fn version_of_parts(_source: str, sums: Vec<Vec<u8>>) -> Option<str> fails { Source.Error } {
+        if (Shared.with_mutex(server) { mut s => s.writer.tells_version }) { .Some(parts_version(sums)) } else { .None }
+    }
+}
+
+/// Notes one request about an upload, with the mishap that is planned for it. Returns whether its answer gets lost.
+priv fn step(mut s: Server, what: str) -> bool fails { Source.Error } {
+    if s.broken is .Some(failure) { fail failure.clone() }
+    let mishap = s.writer.mishaps.lookup(s.writer.steps.len())
+    s.writer.steps.push(what.clone())
+    match mishap {
+        .Some(.Refused(why)) => fail why.clone(),
+        .Some(.Others(name)) => set_text(mut s, name, .Some("theirs")),
+        .Some(.Cut) => s.broken = .Some(.Unreachable("no route")),
+        _ => (),
+    }
+    mishap is .Some(.Lost | .Cut)
+}
+
+priv fn answer_to(is_lost: bool) fails { Source.Error } { if is_lost { fail .Unreachable("no answer") } }
+
+priv fn parts_version(sums: Vec<Vec<u8>>) -> str {
+    let all: Vec<u8> = []
+    for sum in sums { all.append_cloned(sum) }
+    "${std.enc.hex_str(std.crypto.md5(all))}-${sums.len()}"
+}
+
+priv fn finish_upload(mut s: Server, upload: Writer.Upload, names: Vec<str>) -> Source.Described fails { Source.Error } {
+    let name = upload.file.name.clone()
+    let sums = names.map { name => std.enc.hex_decode_vec(name) ?? [] }
+    let version = parts_version(sums)
+    if s.writer.tells_version && version_at(s, name) == .Some(version.clone()) { return Source.Described { size: upload.size, version: .Some(version) } }
+    let expected: Option<str> = if upload.was is .Some(known) { known.version.clone() } else { .None }
+    if s.files.contains(name) != (upload.was is .Some(_)) || version_at(s, name) != expected { fail .Changed }
+    let .Some(parts) = s.writer.uploads.remove(upload.key) else { fail .Changed }
+    let bytes: Vec<u8> = []
+    for i in 0..upload.count() {
+        let part = parts.lookup(i) ?? []
+        assert part.len() == upload.range(i).len && std.enc.hex_str(std.crypto.md5(part)) == names[i]
+        bytes.append_move(move part)
+    }
+    set_file(mut s, name, .Some(bytes))
+    s.versions.insert(name.clone(), version.clone())
+    Source.Described { size: upload.size, version: .Some(version) }
 }
 
 priv fn version_at(s: Server, name: str) -> Option<str> {

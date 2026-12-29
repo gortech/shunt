@@ -50,7 +50,7 @@ priv fn send_together(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
     for i in 0..answers.len() {
         if answers[i] is .Some(why) && !(why is .Held(_)) {
             let parcel: view Parcel = shipment.list[i]
-            fail refuse(log, op, parcel.path, parcel.file.source, why.clone(), code_of(why))
+            fail refuse_as(log, op, parcel.path, parcel.file.source, why.clone())
         }
     }
 }
@@ -95,23 +95,23 @@ priv fn checked_parcel(folders: CheckedFolders, state: Shared<Mutex<State>>, op:
     if folder.writes is .Nothing || (deletes && folder.writes != .Delete) { fail .LevelTooLow }
     let seen = parcel.was.clone() ?? (quietly { log => try basis(folder, log, state, 0, op, parcel.path, parcel.file) }?)
     let .There(known) = seen else {
-        if !deletes { return (.Bytes(first_bytes(state, op, parcel)?), .None) }
+        if !deletes { return (.Bytes(first_bytes(folders, state, op, parcel)?), .None) }
         // It was missing when the program looked, but another program can have added it.
         let now_there = there_now(folder, parcel.file) catch { failure => fail unsent(failure) }
         fail .Source(if now_there is .Some(_) { .Changed } else { .Missing })
     }
     if !deletes {
         // The source compares it again with what is there when it makes the change.
-        if known.size == size_of_load(state, parcel.load) && is_same(folder, state, op, parcel, known)? { return (.Same, .Some(known)) }
+        if known.size == size_of_load(state, parcel.load) && is_same(folders, state, op, parcel, known)? { return (.Same, .Some(known)) }
         if folder.writes is .Add { fail .LevelTooLow }
     }
     if known.version is .None { fail .NoVersion }
-    (if deletes { .Gone } else { .Bytes(first_bytes(state, op, parcel)?) }, .Some(known))
+    (if deletes { .Gone } else { .Bytes(first_bytes(folders, state, op, parcel)?) }, .Some(known))
 }
 
-priv fn is_same(folder: Folder, state: Shared<Mutex<State>>, op: str, parcel: Parcel, known: Source.Described) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
-    let bytes = bytes_of(state, op, parcel)?
-    has_same(folder, parcel.file, known, bytes) catch { failure => fail unsent(failure) }
+priv fn is_same(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel, known: Source.Described) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
+    let bytes = bytes_of(folders, state, op, parcel)?
+    has_same(folders.list[parcel.folder], parcel.file, known, bytes) catch { failure => fail unsent(failure) }
 }
 
 /// "Not found" would read as if nothing was wrong with the change.
@@ -125,12 +125,12 @@ priv fn size_of_load(state: Shared<Mutex<State>>, load: Load) -> u64 {
     }
 }
 
-priv fn first_bytes(state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec<u8> needs { std.sys.Fs } fails { Cause.Why } {
+priv fn first_bytes(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { Cause.Why } {
     match parcel.load {
         .Bytes(bytes) => bytes[..std.num.min(bytes.len(), Writer.SAMPLE)].to_vec(),
         .Draft(id) => {
             let into = std.bytes.Bytes.new()
-            let got = quietly { log => try read_draft(log, state, op, parcel.path, id, 0, Writer.SAMPLE, mut into) }?
+            let got = quietly { log => try read_draft(folders, log, state, op, parcel.path, id, 0, Writer.SAMPLE, 0, mut into) }?
             if got is .None { fail .SetIsOver }
             std.bytes.Bytes.into_vec(move into)
         },
@@ -138,10 +138,10 @@ priv fn first_bytes(state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec
     }
 }
 
-priv fn bytes_of(state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec<u8> needs { std.sys.Fs } fails { Cause.Why } {
+priv fn bytes_of(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { Cause.Why } {
     match parcel.load {
         .Bytes(bytes) => bytes.clone(),
-        .Draft(id) => quietly { log => try draft_bytes(log, state, op, parcel.path, id) }?,
+        .Draft(id) => quietly { log => try draft_bytes(folders, log, state, op, parcel.path, id) }?,
         .Gone => [],
     }
 }
@@ -156,9 +156,9 @@ priv fn quietly<T>(work: (Shared<Mutex<Log>>) -> Result<T, std.sys.IoError>) -> 
     }
 }
 
-priv fn store_large(folders: CheckedFolders, state: Shared<Mutex<State>>, shipment: Shipment, i: u64) -> Writer.Content needs { std.sys.Fs, std.sys.Clock, Writer } fails { Cause.Why } {
+priv fn store_large(folders: CheckedFolders, state: Shared<Mutex<State>>, shipment: Shipment, i: u64) -> Writer.Content needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
     let parcel: view Parcel = shipment.list[i]
-    let bytes = bytes_of(state, shipment.op, parcel)?
+    let bytes = bytes_of(folders, state, shipment.op, parcel)?
     let key = ask_again(folders.list[parcel.folder]) { => try Writer.store(parcel.file, bytes) } catch { failure => fail unsent(failure) }
     .Stored { key, size: bytes.len() }
 }
@@ -175,7 +175,7 @@ priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut ship
     let op = shipment.op.clone()
     for i in 0..shipment.parts.len() {
         if shipment.failed.is_empty() && shipment.parts[i].content is .Bytes(_) {
-            try { shipment.parts[i].content = .Bytes(bytes_of(state, op, shipment.list[i])?) } catch { why => shipment.failed.insert(i, why) }
+            try { shipment.parts[i].content = .Bytes(bytes_of(folders, state, op, shipment.list[i])?) } catch { why => shipment.failed.insert(i, why) }
         }
     }
     if !shipment.failed.is_empty() { return held_back(shipment) }
@@ -217,10 +217,11 @@ priv fn answers_each(shipment: Shipment, now: Vec<Option<Source.Described>>) -> 
 priv fn arrived(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel, content: Writer.Content, now: Option<Source.Described>) -> Option<Cause.Why> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     let folder: view Folder = folders.list[parcel.folder]
     try {
-        let bytes: Option<Vec<u8>> = if content is .Gone || !remembers(folder) { .None } else { .Some(bytes_of(state, op, parcel)?) }
+        let bytes: Option<Vec<u8>> = if content is .Gone || !remembers(folder) { .None } else { .Some(bytes_of(folders, state, op, parcel)?) }
         // Some services change a file of their own that is sent to them, so these are not its bytes.
         if bytes is .Some(sent) && now is .Some(known) && (try Writer.same(parcel.file, known, sent)) is .Ok(.Some(false)) { bytes = .None }
-        quietly { log => try after_change(folder, log, state, op, parcel.path, parcel.file, now, bytes) }?
+        let sent = sent_as(move bytes)
+        quietly { log => try after_change(folder, log, state, op, parcel.path, parcel.file, now, sent) }?
     } catch { why => return .Some(why) }
     .None
 }

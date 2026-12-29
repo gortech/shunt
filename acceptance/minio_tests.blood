@@ -251,3 +251,153 @@ test "a key that may not read cannot write either, and the program learns why" {
         }
     }
 }
+
+priv fn bytes_in_bucket(name: str) -> Vec<u8> needs { std.sys.Env, http.Client } fails { http.ClientError } {
+    let request = http.ClientRequest.get(written_url(name))
+    request.max_response_bytes = 100_000_000
+    http.Client.execute(request)?.body
+}
+
+@tag("minio")
+@timeout(ms: 300_000)
+test "a large file changes in parts in a real bucket" {
+    provide { Here, http.ClientFetch(local()) } {
+        let old = pattern(3 * PART + 9)
+        let request = http.ClientRequest.put(written_url("large/f")).with_bytes_body(old.clone())
+        request.headers.set("content-type", "image/png")?
+        request.headers.set("x-amz-meta-note", "a")?
+        assert http.Client.execute(request)?.status == 200
+        // Where something is written, how much of it, and how long the file is afterwards.
+        for (at, len, size) in [(0u64, 1u64, 3 * PART + 9), (PART + 7, 5, 3 * PART + 9), (2 * PART - 3, 100, 3 * PART + 9), (3 * PART + 8, 1, 3 * PART + 9), (3 * PART + 9, 3 * PART, 6 * PART + 9), (0, 0, 2 * PART + 1), (0, 0, 4 * PART)] {
+            provide { shunt.Folders([shunt.Folder { address: "s3://written/large", strict: false, ..large_folder() }]), shunt.s3.Source("s3", writer()), shunt.Remote } {
+                let changes = shunt.start()
+                let result = provide { shunt.Unsent(changes.inside()) } { try overwrite("/data/f", at, len, size) }
+                assert result.is_ok()
+                assert shunt.publish(move changes) == []
+            }
+            if old.len() < size { old.resize_u8(size, 0) }
+            old.truncate(size)
+            for i in at..at + len { old[i] = 33 }
+            assert bytes_in_bucket("large/f")? == old
+            let about = http.Client.head(written_url("large/f"))?
+            assert (about.headers.get("content-type") ?? "") == "image/png" && (about.headers.get("x-amz-meta-note") ?? "") == "a"
+            assert (about.headers.get("etag") ?? "").contains("-")
+        }
+        provide { shunt.Folders([shunt.Folder { address: "s3://written/large", strict: false, listing: true, ..large_folder() }]), shunt.s3.Source("s3", writer()), shunt.Remote } {
+            for _ in 0..2 { std.sys.Fs.write("/data/new #+é", pattern(8 * PART + 9))? }
+            assert std.sys.Fs.read("/data/new #+é")? == pattern(8 * PART + 9)
+            // In a set and outside of one, without the content going back and forth.
+            std.sys.Fs.rename("/data/f", "/data/renamed é+")?
+            let changes = shunt.start()
+            let result = provide { shunt.Unsent(changes.inside()) } { try std.sys.Fs.copy_file("/data/renamed é+", "/data/copy") }
+            assert result.is_ok()
+            assert shunt.publish(move changes) == []
+            assert bytes_in_bucket("large/copy")? == old && std.sys.Fs.read("/data/renamed é+")? == old
+            assert (http.Client.head(written_url("large/copy"))?.headers.get("content-type") ?? "") == "image/png"
+            // Nothing is left of the tests.
+            assert std.sys.Fs.list("/data")?.len() == 3
+            for name in ["f", "new #+é", "renamed é+", "copy"] { assert !has_parts("large/$name")? }
+        }
+    }
+}
+
+priv fn overwrite(path: str, at: u64, len: u64, size: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, size)?
+    let _ = std.sys.Fs.write_at(fd, at, Vec.filled<u8>(len, 33))?
+}
+
+/// Whether an unfinished upload of this file was left. MinIO only tells for a whole name.
+priv fn has_parts(name: str) -> bool needs { std.sys.Env, http.Client } fails { http.ClientError } {
+    let url = "${written_url("")}?uploads=&prefix="
+    std.url.encode_component(mut url, name)
+    let text = std.text.from_utf8_lossy(http.Client.get(url)?.body)
+    assert text.contains("ListMultipartUploadsResult")
+    text.contains("<UploadId>")
+}
+
+/// Counts the bytes of files that go to the server and come from it.
+priv layer Counting(total: Shared<Mutex<u64>>): http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let reply = http.Client.open(req)?
+        let got = std.num.parse_u64(reply.header("Content-Length") ?? "") ?? 0
+        Shared.with_mutex(total) { mut n => n += req.body.len() + got }
+        reply
+    }
+    ..
+}
+
+priv fn add_row(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    // The other way to open it checks all of it first.
+    let db = bsqlite.Database.open_rw_trusted(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("INSERT INTO items VALUES (10000, 'new')")?
+}
+
+@tag("minio")
+@timeout(ms: 300_000)
+test "a large database gets a new row, and only a part of it goes over the network" {
+    provide { Here, http.ClientFetch(local()) } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("items.db")?
+        make_database(path, std.text.repeat("long ", 600), 10_000)?
+        let size = std.sys.Fs.stat(path)?.len
+        assert size > 11 * PART
+        let request = http.ClientRequest.put(written_url("database/items.db")).with_bytes_body(std.sys.Fs.read(path)?)
+        assert http.Client.execute(request)?.status == 200
+        let total: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+        defer Shared.release_mutex<u64>(move total)
+        provide { Counting(total), shunt.Folders([shunt.Folder { address: "s3://written/database", strict: false, ..large_folder() }]), shunt.s3.Source("s3", writer()), shunt.Remote } {
+            let changes = shunt.start()
+            let result = provide { shunt.Unsent(changes.inside()) } { try add_row("/data/items.db") }
+            assert shunt.publish(move changes) == [] && result.is_ok()
+            let moved = Shared.with_mutex(total) { mut n => n }
+            assert moved > PART && moved < size / 3
+            assert row_count("/data/items.db") == "10001 10000 \n"
+        }
+        assert !has_parts("database/items.db")?
+    }
+}
+
+@tag("minio")
+@timeout(ms: 300_000)
+test "of many programs that change one large file at once, one wins" {
+    provide { Here, http.ClientFetch(local()) } {
+        let old = pattern(2 * PART + 9)
+        assert http.Client.execute(http.ClientRequest.put(written_url("race/large")).with_bytes_body(old.clone()))?.status == 200
+        let ready: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+        defer Shared.release_mutex<u64>(move ready)
+        let config = writer()
+        let won = std.tasks.for_n_bounded(16, 16) { i =>
+            provide { shunt.Folders([shunt.Folder { address: "s3://written/race", strict: false, ..large_folder() }]), shunt.s3.Source("s3", config), shunt.Remote } {
+                let changes = shunt.start()
+                let result = provide { shunt.Unsent(changes.inside()) } { try overwrite("/data/large", 10 + i, 1, 2 * PART + 9) }
+                Shared.with_mutex(ready) { mut n => n += 1 }
+                while Shared.with_mutex(ready, { mut n => n }) < 16 { std.sys.Clock.sleep(std.time.millis(1)) }
+                shunt.publish(move changes).is_empty() && result.is_ok()
+            } catch { _ => false }
+        }
+        assert won.filter { it => it }.len() == 1
+        for i in 0..16u64 { if won[i] { old[10 + i] = 33 } }
+        assert bytes_in_bucket("race/large")? == old && !has_parts("race/large")?
+    }
+}
+
+@tag("minio")
+@timeout(ms: 120_000)
+test "a key that may not look at parts sends large files whole" {
+    provide { Here, http.ClientFetch(local()) } {
+        let old = pattern(2 * PART + 9)
+        assert http.Client.execute(http.ClientRequest.put(written_url("plain/f")).with_bytes_body(old.clone()))?.status == 200
+        provide { shunt.Folders([shunt.Folder { address: "s3://written/plain", strict: false, ..large_folder() }]), shunt.s3.Source("s3", as_user("plain", "plain-secret")), shunt.Remote } {
+            let changes = shunt.start()
+            let result = provide { shunt.Unsent(changes.inside()) } { try overwrite("/data/f", 10, 1, 2 * PART + 9) }
+            assert shunt.publish(move changes) == [] && result.is_ok()
+        }
+        old[10] = 33
+        assert bytes_in_bucket("plain/f")? == old
+        assert !(http.Client.head(written_url("plain/f"))?.headers.get("etag") ?? "-").contains("-")
+    }
+}

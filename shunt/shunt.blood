@@ -26,6 +26,9 @@ pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Cloc
     fn discard_set(set: u64) { forget_set(state, set) }
     fn close_set(set: u64) -> Departures { close_changes(folders, log, state, set) }
     fn send_change(change: Departure, leaving: Set<str>) -> Option<Cause> { send_departure(folders, log, state, change, leaving) }
+    fn start_large(change: Departure, leaving: Set<str>) -> Option<Sending> fails { Cause } { start_departure(folders, log, state, change, leaving)? }
+    fn send_large_part(sending: Sending, i: u64) -> Result<str, Cause.Why> { try bring_part(folders, state, sending, i) }
+    fn end_large(sending: Sending, sent: Vec<Result<str, Cause.Why>>) fails { Cause } { end_departure(folders, log, state, sending, sent)? }
     fn pack(list: Vec<Departure>) -> Shipment { pack_departures(folders, state, list) }
     fn store_file(shipment: Shipment, i: u64) -> Result<Writer.Content, Cause.Why> { try store_large(folders, state, shipment, i) }
     fn deliver(shipment: Shipment) -> Vec<Option<Cause>> { deliver_departures(folders, log, state, shipment.clone()) }
@@ -85,8 +88,8 @@ pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Cloc
     fn allow_native_child_mutations(_dir: std.os.Fd) -> bool { false }
     fn temp_seed(_leaf: str) -> (i32, u64) { (0, Shared.with_mutex(state) { mut s => next_number(mut s) }) }
 
-    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { write_next(log, state, raw(fd), bytes)? }
-    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { write_fd(log, state, raw(fd), at, bytes)? }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { write_next(folders, log, state, raw(fd), bytes)? }
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { write_fd(folders, log, state, raw(fd), at, bytes)? }
     fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } { cut_fd(log, state, raw(fd), len)? }
     fn set_times_fd(fd: std.os.Fd, _atime: std.sys.FileTime, _mtime: std.sys.FileTime) fails { std.sys.IoError } {
         let (opened, _) = draft_of(log, state, "set_times_fd", raw(fd), std.os.EROFS)?
@@ -179,7 +182,7 @@ priv fn read_file_into(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: 
         match view(folders, log, state, set, op, path)? {
             .File(found) => return read_found(folders, log, state, op, path, move found, mut into)?,
             // Otherwise another task has just saved the file, so it is looked up again.
-            .Draft(id) => if read_draft(log, state, op, path, id, 0, std.u64.MAX, mut into)? is .Some(_) { return },
+            .Draft(id) => if read_draft(folders, log, state, op, path, id, 0, std.u64.MAX, 0, mut into)? is .Some(_) { return },
             .Folder(_) => fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR),
         }
     }
@@ -210,7 +213,7 @@ priv fn open_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
 
 priv fn read_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let opened = opened_as(log, state, op, fd)?
-    if opened.draft is .Some(id) { return draft_bytes(log, state, op, opened.path, id)? }
+    if opened.draft is .Some(id) { return draft_bytes(folders, log, state, op, opened.path, id)? }
     let into = std.bytes.Bytes.new()
     let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, 0, mut into)?
     std.bytes.Bytes.into_vec(move into)

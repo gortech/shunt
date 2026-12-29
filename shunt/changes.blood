@@ -17,24 +17,58 @@ priv fn target_or_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, op: s
 
 priv fn write_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, move bytes: Vec<u8>, move like: Option<(Source.Place, Source.Described)>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     let (i, file) = target(folders, log, op, path)?
-    if set == 0 { return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, bytes: .Some(bytes), like })? }
-    let folder: view Folder = folders.list[i]
-    check_name_in_set(folders, log, state, set, op, path, file)?
-    let was = basis(folder, log, state, set, op, path, file)?
-    let id = new_draft(folder, log, state, op, path, move bytes, .None, like)?
-    let _ = put_names(log, state, op, path, set, [Node { folder: i, path: path.clone(), file, draft: .Some(id), was }], [], .None)?
+    if set == 0 { return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, load: .Bytes(bytes), like })? }
+    name_draft(folders, log, state, set, op, path, i, file, new_draft(folders.list[i], log, state, op, path, move bytes, .None, like)?)?
 }
 
 priv fn copy_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, from: str, to: str, opts: std.sys.CopyOptions) -> u64 needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     let op = "copy_file_with"
-    let (_, new) = target(folders, log, op, to)?
+    let (j, new) = target(folders, log, op, to)?
     // As on a disk.
     if place_of(folders, from) is .Some((_, old)) && object_key(old) == object_key(new) { fail refuse(log, op, from, new.source, .NotSupported, std.os.EINVAL) }
-    let (bytes, origin) = whole_file(folders, log, state, set, op, from)?
-    let size = bytes.len()
-    if opts.overwrite is .FailIfExists && viewed_or_missing(folders, log, state, set, op, to)? is .Some(_) { fail refuse(log, op, to, new.source, .Exists, std.os.EEXIST) }
-    write_path(folders, log, state, set, op, to, move bytes, origin)?
-    size
+    loop {
+        let there = view(folders, log, state, set, op, from)?
+        if opts.overwrite is .FailIfExists && viewed_or_missing(folders, log, state, set, op, to)? is .Some(_) { fail refuse(log, op, to, new.source, .Exists, std.os.EEXIST) }
+        // A locked run must be able to read what was copied, so a recording reads it, too.
+        let must_read = there is .File(found) && folders.list[found.folder].data is .Recording(_) && found.sha256 is .None
+        if !must_read && copy_of(folders, log, state, set, op, from, there, folders.list[j])? is .Some(id) {
+            let size = Shared.with_mutex(state) { mut s => draft_size(s, id) }
+            if set == 0 { send_copy(folders, log, state, op, to, j, new, id)? } else { name_draft(folders, log, state, set, op, to, j, new, id)? }
+            return size
+        }
+        // Otherwise another task has just saved the file, so it is looked up again.
+        if content_of(folders, log, state, op, from, there)? is .Some((bytes, origin)) {
+            let size = bytes.len()
+            write_path(folders, log, state, set, op, to, bytes, origin)?
+            return size
+        }
+    }
+}
+
+/// A draft with the same content as the file, if that needs no download.
+priv fn copy_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, there: Viewed, target: Folder) -> Option<u64> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    match there {
+        .File(found) => {
+            let .Some(base) = base_of(folders, log, state, op, path, found, false)? else { return .None }
+            .Some(new_draft(target, log, state, op, path, [], .None, .Some((found.file.clone(), found.known.clone())), .Some(base))?)
+        },
+        .Draft(id) if set != 0 => copied_draft(target, log, state, op, path, id, true)?,
+        _ => .None,
+    }
+}
+
+/// Sends a draft that has no name, outside of a set.
+priv fn send_copy(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, i: u64, file: Source.Place, id: u64) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+    defer remove_local(Shared.with_mutex(state) { mut s => drop_unused(mut s, id) })
+    let like = origin_of(state, id)
+    send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file: file.clone(), load: .Draft(id), like })?
+}
+
+priv fn name_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, i: u64, file: Source.Place, id: u64) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    errdefer remove_local(Shared.with_mutex(state) { mut s => drop_unused(mut s, id) })
+    check_name_in_set(folders, log, state, set, op, path, file)?
+    let was = basis(folders.list[i], log, state, set, op, path, file)?
+    let _ = put_names(log, state, op, path, set, [Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(id), was }], [], .None)?
 }
 
 /// The same questions as [[check_name]] asks, as far as the set can answer them. The others come when it is
@@ -106,7 +140,7 @@ priv fn open_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
             }
             return fd
         }
-        let node = if there is .Some(_) { copied_node(folders, log, state, set, op, path, i, file)? } else {
+        let node = if there is .Some(_) { copied_node(folders, log, state, set, op, path, i, file, true)? } else {
             let was = if set == 0 { Seen.Missing } else { basis(folder, log, state, set, op, path, file)? }
             // An emptied file is still the same one for those who have it open.
             let same = if was is .There(known) { Option<std.sys.Stat>.Some(stat_of(file, known)) } else { Option<std.sys.Stat>.None }
@@ -149,13 +183,37 @@ priv fn viewed_or_missing(folders: CheckedFolders, log: Shared<Mutex<Log>>, stat
 }
 
 /// A copy of a file for this set, which can be changed there. It has no name yet.
-priv fn copied_node(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, i: u64, file: Source.Place) -> Node needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn copied_node(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, i: u64, file: Source.Place, opens: bool) -> Node needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let stat = stat_path(folders, log, state, set, op, path)?
     // Before the bytes are read: a change of the set around it meanwhile must not go unnoticed.
     let was = basis(folders.list[i], log, state, set, op, path, file)?
-    let (bytes, origin) = whole_file(folders, log, state, set, op, path)?
-    let id = new_draft(folders.list[i], log, state, op, path, move bytes, .Some(stat), origin)?
+    let there = view(folders, log, state, set, op, path)?
+    let id = if there is .Draft(old) && copied_draft(folders.list[i], log, state, op, path, old, false)? is .Some(copy) {
+        copy
+    } else if there is .File(found) && base_of(folders, log, state, op, path, found, opens)? is .Some(base) {
+        let known = base.file.known.clone()
+        new_draft(folders.list[i], log, state, op, path, [], .Some(stat_of(file, known)), .Some((file.clone(), known)), .Some(base))?
+    } else {
+        let (bytes, origin) = content_of(folders, log, state, op, path, there)? ?? whole_file(folders, log, state, set, op, path)?
+        new_draft(folders.list[i], log, state, op, path, move bytes, .Some(stat), origin)?
+    }
     Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(id), was }
+}
+
+/// What a draft of a large file is made from. Other files are downloaded at once. A program that `opens` the file
+/// gets all of it with `fetch: .Whole`, but renaming and copying need none of it.
+priv fn base_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, found: Found, opens: bool) -> Option<Base> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let .Some(part) = folders.checks[found.folder].smallest_part else { return .None }
+    if found.known.size <= part || found.known.version is .None { return .None }
+    let is_here = opens && folders.list[found.folder].fetch is .Whole
+    if !is_here {
+        let file = Opened { folder: found.folder, path: path.clone(), file: found.file.clone(), known: found.known.clone(), key: "" }
+        if folders.list[found.folder].fetch is .Whole && found.sha256 is .Some(sha256) { fix_bytes(mut file, sha256) } else { set_key(mut file, file_key(found.file, found.known)) }
+        return .Some(Base { len: found.known.size, file })
+    }
+    let file = begin(folders, log, state, op, path, found.clone())?
+    fetch_whole(folders, log, state, op, file)?
+    .Some(Base { len: file.known.size, file, is_here })
 }
 
 /// The set's own draft of a file, which is copied if there is none yet.
@@ -164,7 +222,7 @@ priv fn own_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
         let before = Shared.with_mutex(state) { mut s => slot(s, set, file) }
         if before is .Own(id) { return id }
         if before is .Gone { fail source_failed(log, op, path, folders.list[i], .Missing) }
-        let node = copied_node(folders, log, state, set, op, path, i, file)?
+        let node = copied_node(folders, log, state, set, op, path, i, file, false)?
         if put_names(log, state, op, path, set, [node.clone()], [(file.clone(), before)], .None)? is .Some(_) {
             connect_readers(state, set, node)
             return node.draft ?? 0
@@ -179,18 +237,18 @@ priv fn draft_of(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, 
 }
 
 /// Writes on from where the last read or write ended, or at the end of the file.
-priv fn write_next(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn write_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let (opened, id) = draft_of(log, state, "write_all", fd, std.os.EBADF)?
     let at: Option<u64> = if opened.appends { .None } else { .Some(move_position(state, fd, bytes.len, std.u64.MAX)) }
-    write_draft(log, state, "write_all", opened.path, id, at, bytes)?
+    write_draft(folders, log, state, "write_all", opened.path, id, at, bytes)?
 }
 
-priv fn write_fd(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, at: u64, bytes: [u8]) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn write_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, at: u64, bytes: [u8]) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let (opened, id) = draft_of(log, state, "write_at", fd, std.os.EBADF)?
     // Blood's disk refuses this, too.
     if opened.appends { fail refuse(log, "write_at", opened.path, opened.file.source, .NotSupported, std.os.EINVAL) }
     if at > std.i64.MAX.to_u64() - bytes.len { fail refuse(log, "write_at", opened.path, opened.file.source, .NotSupported, std.os.EFBIG) }
-    write_draft(log, state, "write_at", opened.path, id, .Some(at), bytes)?
+    write_draft(folders, log, state, "write_at", opened.path, id, .Some(at), bytes)?
     bytes.len
 }
 
@@ -214,7 +272,7 @@ priv fn remove_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     }
     // Only looking for a folder: what the program has seen of the file stays as it is.
     if folder.listing && over is .Nothing && (try look(folders, log, state, op, path)) is .Ok(.Folder(_)) { return remove_empty(folder, log, state, set, op, path, file)? }
-    if set == 0 { return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, bytes: .None })? }
+    if set == 0 { return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, load: .Gone })? }
     let node = gone_node(folders, log, state, set, op, path, i, file)?
     if node.was is .Missing && !(over is .Draft(_)) { fail source_failed(log, op, path, folder, .Missing) }
     let _ = put_names(log, state, op, path, set, [node], [], .None)?
@@ -269,10 +327,14 @@ priv fn rename_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
         }
     }
     if there is .Some(.Draft(id)) {
-        send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, bytes: .Some(draft_bytes(log, state, op, from, id)?) })?
+        send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, load: .Draft(id) })?
         return forget_temporary(state, old)
     }
     if folder.writes != .Delete { fail level_too_low(log, op, from, folder) }
+    if there is .Some(.File(found)) && copy_of(folders, log, state, 0, op, from, .File(found.clone()), folders.list[j])? is .Some(id) {
+        send_copy(folders, log, state, op, to, j, new, id)?
+        return delete_renamed(folders, log, state, op, from, i, old, .Some(.There(found.known.clone())))?
+    }
     let (bytes, origin) = whole_file(folders, log, state, 0, op, from)?
     // Without a version, the old file cannot be deleted afterwards.
     if origin is .Some((_, known)) && known.version is .None { fail refuse(log, op, from, folder.source, .NoVersion, std.os.EIO) }
@@ -283,9 +345,14 @@ priv fn rename_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
             Parcel { folder: i, path: from.clone(), file: old.clone(), load: .Gone, was },
         ])?
     }
-    send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, bytes: .Some(bytes), like: origin })?
-    // Only what was sent under the new name may go: another task can have saved the old one again.
-    quietly { log => try send(folders, log, state, op, Outgoing { folder: i, path: from.clone(), file: old.clone(), bytes: .None, was: was.clone() }) } catch {
+    send(folders, log, state, op, Outgoing { folder: j, path: to.clone(), file: new, load: .Bytes(bytes), like: origin })?
+    delete_renamed(folders, log, state, op, from, i, old, was)?
+}
+
+/// Only what was sent under the new name may go: another task can have saved the old one again.
+priv fn delete_renamed(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, from: str, i: u64, old: Source.Place, was: Option<Seen>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+    let folder: view Folder = folders.list[i]
+    quietly { log => try send(folders, log, state, op, Outgoing { folder: i, path: from.clone(), file: old.clone(), load: .Gone, was: was.clone() }) } catch {
         why => fail refuse(log, op, from, folder.source, match why { .Source(failure) | .MayHaveArrived(failure) => .BothNames(failure.clone()), _ => why.clone() }, std.os.EIO)
     }
 }

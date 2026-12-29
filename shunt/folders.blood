@@ -112,6 +112,18 @@ pub layer Folders(list: Vec<Folder>): FolderList, Source, Writer fails { Folder.
     fn change_together(_source: str, _parts: Vec<Writer.Part>, _base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } { fail Writer.Failure { why: .Source(.NoSource) } }
 
     fn same(_file: Source.Place, _known: Source.Described, _bytes: [u8]) -> Option<bool> fails { Source.Error } { fail .NoSource }
+
+    fn limits(_folder: Source.Place, _sample: Option<(Source.Place, Source.Described)>) -> Writer.Limits fails { Source.Error } { fail .NoSource }
+
+    fn start_parts(_file: Source.Place, _like: Option<(Source.Place, Source.Described)>) -> str fails { Source.Error } { fail .NoSource }
+
+    fn send_part(_upload: Writer.Upload, _i: u64, _content: Writer.PartContent) -> str fails { Source.Error } { fail .NoSource }
+
+    fn finish_parts(_upload: Writer.Upload, _names: Vec<str>) -> Source.Described fails { Source.Error } { fail .NoSource }
+
+    fn drop_parts(_upload: Writer.Upload) fails { Source.Error } { fail .NoSource }
+
+    fn version_of_parts(_source: str, _sums: Vec<Vec<u8>>) -> Option<str> fails { Source.Error } { fail .NoSource }
 }
 
 /// Whether a folder of the source with this name is writable. A source that signs in asks for more then.

@@ -1,0 +1,212 @@
+namespace shunt.s3
+
+/// The MD5 of `hello`, as `md5sum` gives it in hexadecimal and in base64.
+const HELLO_MD5: str = "5d41402abc4b2a76b9719d911017c592"
+const HELLO_MD5_SUM: str = "XUFAKrxLKna5cZ2REBfFkg=="
+
+priv fn upload(name: str, was: Option<shunt.Source.Described>) -> shunt.Writer.Upload {
+    shunt.Writer.Upload { file: place("s3://b/dir", name), key: "u/1+2", size: 8, part: 5, was: was.clone() }
+}
+
+priv fn on_amazon() -> Config { Config { endpoint: .None, ..at_service() } }
+
+priv fn started() -> http.StubReply { reply(200, [], "<InitiateMultipartUploadResult><UploadId>u/1+2</UploadId></InitiateMultipartUploadResult>") }
+
+priv fn copied(tag: str) -> http.StubReply { reply(200, [], "<CopyPartResult><ETag>$tag</ETag></CopyPartResult>") }
+
+priv fn parts(sizes: Vec<u64>, goes_on: bool, first: u64) -> http.StubReply {
+    let all = [("<Part><PartNumber>${first + i}</PartNumber><Size>${sizes[i]}</Size></Part>") for i in 0..sizes.len()]
+    reply(200, [], "<ListPartsResult><IsTruncated>$goes_on</IsTruncated>${std.text.join(all, "")}</ListPartsResult>")
+}
+
+priv fn put_together(tag: str) -> http.StubReply { reply(200, [], "<CompleteMultipartUploadResult><ETag>$tag</ETag></CompleteMultipartUploadResult>") }
+
+priv fn there(tag: str, size: u64) -> http.StubReply { reply(206, [("Content-Range", "bytes 0-0/$size"), ("ETag", tag.clone())], "h") }
+
+priv fn finished(upload: shunt.Writer.Upload, names: Vec<str>) -> str needs { shunt.Writer } {
+    match try shunt.Writer.finish_parts(upload, names) { .Ok(_) => "Ok", .Err(why) => "$why" }
+}
+
+/// The replies to a test that has started its upload.
+priv fn with(more: Vec<http.StubReply>) -> Vec<http.StubReply> {
+    let all: Vec<http.StubReply> = [started(), written("\"p\""), parts([1], false, 1)]
+    all.append_cloned(more)
+    all
+}
+
+test "an upload starts with the details of the old file and without a checksum" {
+    let about: Vec<(str, str)> = [("Content-Range", "bytes 0-0/5"), ("ETag", "\"old\""), ("Content-Type", "image/png"), ("x-amz-meta-note", "a")]
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn([reply(206, about, "h"), started()]), shunt.Folders([]), Source("s3", at_service()) } {
+        assert (try shunt.Writer.start_parts(place("s3://b/dir", "a b"), .Some((place("s3://b/dir", "old"), known("\"old\""))))) == .Ok("u/1+2")
+        assert asked() == ["GET https://s3.test/b/dir/old", "POST https://s3.test/b/dir/a%20b?uploads="]
+        assert sent_header(1, "Content-Type") == .Some("image/png") && sent_header(1, "x-amz-meta-note") == .Some("a")
+        // MinIO would refuse to copy parts.
+        for entry in http.ClientStubCtrl.requests()[1].headers.entries() { assert !std.text.ascii_lower_str(entry.name).contains("checksum") }
+    }
+}
+
+test "a part is sent with its MD5, or copied from one version of another file" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
+        answer(written("\"$HELLO_MD5\""))
+        assert (try shunt.Writer.send_part(upload("a b", .None), 2, .Bytes(std.bytes.of_str("hello")))) == .Ok("\"$HELLO_MD5\"")
+        assert asked() == ["PUT https://s3.test/b/dir/a%20b?partNumber=3&uploadId=u%2F1%2B2"]
+        assert sent_header(0, "Content-MD5") == .Some(HELLO_MD5_SUM) && sent_header(0, "x-amz-content-sha256") == .Some(HELLO_HEX)
+        assert (sent_header(0, "Authorization") ?? "").contains("content-md5;host;x-amz-content-sha256;")
+
+        let from = place("s3://b/dir", "é %41+#?.db")
+        for tag in ["\"e1\"", "&quot;e1&quot;", "&#34;e1&#34;", "e1"] {
+            answer(copied(tag))
+            let copy = shunt.Writer.PartContent.Copy { from: from.clone(), known: known("\"v1\""), range: shunt.Source.Range { from: 5, len: 3 } }
+            assert (try shunt.Writer.send_part(upload("f", .None), 0, copy)) == .Ok("\"e1\"")
+        }
+        assert asked() == ["PUT https://s3.test/b/dir/f?partNumber=1&uploadId=u%2F1%2B2"]
+        assert sent_header(0, "x-amz-copy-source") == .Some("/b/dir/%C3%A9%20%2541%2B%23%3F.db")
+        assert sent_header(0, "x-amz-copy-source-if-match") == .Some("\"v1\"") && sent_header(0, "x-amz-copy-source-range") == .Some("bytes=5-7")
+        assert http.ClientStubCtrl.requests()[0].timeout.headers_ms == 300_000
+    }
+}
+
+test "what stops a part is told apart" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
+        let copy = shunt.Writer.PartContent.Copy { from: place("s3://b/dir", "old"), known: known("\"v1\""), range: shunt.Source.Range { from: 0, len: 5 } }
+        for (next, want) in [
+            (refusal(412, "PreconditionFailed"), shunt.Source.Error.Changed),
+            (refusal(404, "NoSuchKey"), .Missing),
+            (refusal(404, "NoSuchUpload"), .Refused("NoSuchUpload")),
+            (refusal(404, "NoSuchBucket"), .Refused("NoSuchBucket")),
+            (refusal(403, "AccessDenied"), .Forbidden),
+            (refusal(400, "InvalidRange"), .Refused("InvalidRange")),
+            // A service can say that all is well, and report the error afterwards.
+            (refusal(200, "PreconditionFailed"), .Changed),
+            (refusal(200, "InternalError"), .Busy("status 503, InternalError")),
+            (refusal(200, "SomethingNew"), .Refused("SomethingNew")),
+            (reply(200, [], "<CopyPartResult></CopyPartResult>"), .BadReply("the service gave the part no ETag")),
+        ] {
+            answer(next.clone())
+            assert (try shunt.Writer.send_part(upload("f", .None), 0, copy)) == .Err(want.clone())
+        }
+        answer(refusal(400, "BadDigest"))
+        let failure = try shunt.Writer.send_part(upload("f", .None), 0, .Bytes([1]))
+        assert failure == .Err(.Refused("BadDigest"))
+    }
+}
+
+test "a file is put together only where nothing is, or at its version" {
+    for (was, name, value) in [(Option<shunt.Source.Described>.None, "If-None-Match", "*"), (.Some(known("\"v1\"")), "If-Match", "\"v1\"")] {
+        for tag in ["\"e-2\"", "&#34;e-2&#34;"] {
+            provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", on_amazon()) } {
+                answer(put_together(tag))
+                let now = try shunt.Writer.finish_parts(upload("f", was), ["\"a\"", "\"b\""])
+                assert now is .Ok(there) && there.size == 8 && there.version == .Some("\"e-2\"")
+                assert asked() == ["POST https://s3.us-east-1.amazonaws.com/b/dir/f?uploadId=u%2F1%2B2"]
+                assert sent_header(0, name) == .Some(value.clone()) && sent_header(0, "x-amz-mp-object-size") == .Some("8")
+                let sent = http.ClientStubCtrl.requests()[0].clone()
+                assert sent.timeout.headers_ms > 300_000
+                assert sent.body == .Bytes { data: std.bytes.of_str("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>\"a\"</ETag></Part><Part><PartNumber>2</PartNumber><ETag>\"b\"</ETag></Part></CompleteMultipartUpload>") }
+            }
+        }
+    }
+}
+
+test "after a refusal, a file that these parts give is the program's own" {
+    let names: Vec<str> = ["\"$HELLO_MD5\"", "\"$HELLO_MD5\""]
+    // The MD5 sum of both MD5 sums of "hello".
+    let version = "\"616b22817b80eed9f65c3aa38cd29054-2\""
+    for next in [refusal(412, "PreconditionFailed"), refusal(404, "NoSuchKey"), refusal(404, "NoSuchUpload"), refusal(200, "PreconditionFailed")] {
+        for (now, is_ours) in [(there(version, 8), true), (there(version, 9), false), (there("\"theirs\"", 8), false), (refusal(404, "NoSuchKey"), false)] {
+            provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn([next.clone(), now.clone()]), shunt.Folders([]), Source("s3", on_amazon()) } {
+                let got = try shunt.Writer.finish_parts(upload("f", .None), names)
+                assert if is_ours { got is .Ok(found) && found.version == .Some(version.clone()) } else { got is .Err(.Changed) }
+                assert asked()[1] == "GET https://s3.us-east-1.amazonaws.com/b/dir/f"
+            }
+        }
+    }
+    for (next, want) in [(refusal(409, "ConditionalRequestConflict"), "Busy"), (refusal(200, "InternalError"), "Busy"), (refusal(403, "AccessDenied"), "Forbidden"), (refusal(404, "NoSuchBucket"), "NoSuchBucket"), (refusal(400, "EntityTooSmall"), "EntityTooSmall")] {
+        provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn([next.clone()]), shunt.Folders([]), Source("s3", on_amazon()) } {
+            let got = finished(upload("f", .None), names)
+            assert got.contains(want) && !got.contains("AKIA")
+        }
+    }
+}
+
+test "another service must have kept every part, and a new file is looked for once more" {
+    let gone = refusal(404, "NoSuchKey")
+    let theirs = there("\"theirs\"", 3)
+    let fine = put_together("\"e-2\"")
+    let cases: Vec<(Option<shunt.Source.Described>, Vec<http.StubReply>, str, u64)> = [
+        (.Some(known("\"v1\"")), [parts([5, 3], false, 1), fine.clone()], "Ok", 2),
+        (.Some(known("\"v1\"")), [parts([5], true, 1), parts([3], false, 2), fine.clone()], "Ok", 3),
+        (.None, [parts([5, 3], false, 1), gone.clone(), fine.clone()], "Ok", 3),
+        // Somebody has added the file meanwhile.
+        (.None, [parts([5, 3], false, 1), theirs.clone(), theirs.clone()], "Changed", 3),
+        // It has ignored the range of a copy, or lost a part.
+        (.Some(known("\"v1\"")), [parts([5, 8], false, 1)], "part 2", 1),
+        (.Some(known("\"v1\"")), [parts([5], false, 1)], "part 2", 1),
+        (.Some(known("\"v1\"")), [parts([3], false, 2)], "part 1", 1),
+        // The parts are gone, because the file was put together already.
+        (.Some(known("\"v1\"")), [refusal(404, "NoSuchUpload"), theirs.clone()], "Changed", 2),
+        (.Some(known("\"v1\"")), [reply(404, [("x-amz-bucket-region", "here")], "<Error><Code>NoSuchUpload</Code></Error>"), theirs.clone()], "Changed", 2),
+        // Nobody knows whether somebody has added it, unless the key may not see that a file is missing.
+        (.None, [parts([5, 3], false, 1), refusal(503, "SlowDown")], "SlowDown", 2),
+        (.None, [parts([5, 3], false, 1), refusal(403, "AccessDenied"), fine.clone()], "Ok", 3),
+        // This says nothing about the file, so it does not count as an answer.
+        (.Some(known("\"v1\"")), [parts([5, 3], false, 1), reply(200, [], "<html></html>")], "ETag", 2),
+    ]
+    for (was, replies, want, count) in cases {
+        provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies), shunt.Folders([]), Source("s3", at_service()) } {
+            let got = finished(upload("f", was), ["\"a\"", "\"b\""])
+            assert got.contains(want) && http.ClientStubCtrl.request_count() == count
+        }
+    }
+}
+
+test "another service is tried out with an upload that is never finished" {
+    let sample: Option<(shunt.Source.Place, shunt.Source.Described)> = .Some((place("s3://b/dir", "old"), known("\"v1\"")))
+    let (refused, dropped) = (refusal(412, "PreconditionFailed"), reply(204, [], ""))
+    let slow = refusal(503, "SlowDown")
+    let cases: Vec<(Vec<http.StubReply>, bool, str)> = [
+        (with([refused.clone(), refused.clone(), dropped.clone()]), true, "copies Option.Some { value: true }"),
+        (with([refusal(404, "NoSuchKey"), dropped.clone()]), false, "copies Option.None"),
+        (with([refused.clone(), copied("\"c\""), dropped.clone()]), true, "copies Option.Some { value: false }"),
+        // The file to copy from is gone, so nothing was tried out.
+        (with([refused.clone(), refusal(404, "NoSuchKey"), dropped.clone()]), true, "copies Option.None"),
+        (with([refused.clone(), refusal(501, "NotImplemented"), dropped.clone()]), true, "copies Option.Some { value: false }"),
+        // It has put the file together after all, so that is deleted.
+        (with([put_together("\"e-1\""), dropped.clone(), dropped.clone()]), true, "no parts"),
+        (with([put_together("\"e-1\""), refusal(403, "AccessDenied"), dropped.clone()]), true, "`.shunt-check-0`"),
+        (with([refusal(404, "NoSuchUpload"), dropped.clone()]), true, "no parts"),
+        ([started(), written("\"p\""), refusal(403, "AccessDenied"), dropped.clone()], true, "no parts"),
+        ([refusal(403, "AccessDenied")], true, "no parts"),
+        ([refusal(501, "NotImplemented")], true, "no parts"),
+        ([slow.clone()], true, "SlowDown"),
+        (with([slow.clone(), dropped.clone()]), true, "SlowDown"),
+        (with([refused.clone(), slow.clone(), dropped.clone()]), true, "SlowDown"),
+    ]
+    for (replies, asks, want) in cases {
+        provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies), shunt.Folders([]), Source("s3", at_service()) } {
+            let got = match try shunt.Writer.limits(place("s3://b/dir", ""), if asks { sample } else { Option<(shunt.Source.Place, shunt.Source.Described)>.None }) {
+                .Ok(limits) => if limits.parts is .Some(rules) { "copies ${rules.copies}" } else { "no parts" },
+                .Err(why) => "$why",
+            }
+            assert got.contains(want) && http.ClientStubCtrl.request_count() == replies.len()
+            for url in asked() { assert url.contains("/b/dir/.shunt-check-0?") || url == "DELETE https://s3.test/b/dir/.shunt-check-0" }
+        }
+    }
+}
+
+test "Amazon is not tried out" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", on_amazon()) } {
+        assert (try shunt.Writer.limits(place("s3://b/dir", ""), .None)) is .Ok(shunt.Writer.Limits { at_once: 5_000_000_000, parts: .Some(shunt.Writer.PartRules { copies: .Some(true), .. }) })
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "parts that are gone already are fine" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
+        for (next, is_fine) in [(reply(204, [], ""), true), (refusal(404, "NoSuchUpload"), true), (refusal(403, "AccessDenied"), false)] {
+            answer(next.clone())
+            assert (try shunt.Writer.drop_parts(upload("f", .None))).is_ok() == is_fine
+            assert asked() == ["DELETE https://s3.test/b/dir/f?uploadId=u%2F1%2B2"]
+        }
+    }
+}

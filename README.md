@@ -226,12 +226,14 @@ the version that the program saw last. If it never looked at the file, that is t
 - On S3, if somebody edits these details at the same moment as the program replaces the file, their edit is lost.
 - A file that already has the same content is not sent again.
 - If the answer to an upload gets lost, shunt looks whether the file has arrived.
-- Renaming and copying download the file and send it again. The old name is deleted last.
+- Renaming and copying download the file and send it again, except for [large files on S3](#large-files-on-s3). The old
+  name is deleted last.
 - A file cannot have the name of a folder, or be inside another file.
 - A folder disappears with its last file. Some buckets also have empty folders of their own. shunt cannot delete these.
 - Tasks of one program that save the same file take turns, and the last one wins.
 - The key must be able to read as well. If the bucket may not be listed, use `forbidden_is_missing`.
-- Sending a file needs several times its size in memory. A file can have up to 5 GB.
+- Sending a file needs several times its size in memory, and it can have up to 5 GB. Both do not hold for
+  [large files on S3](#large-files-on-s3).
 - `std.fs_ops.write_atomic` does not work through shunt. It writes to the real disk.
 
 ### Many changes together
@@ -274,7 +276,7 @@ fn add_month(rows: str) -> Vec<shunt.Cause> needs { std.sys.Fs, shunt.Control, s
   crash, [`shunt.clean`](#removing-old-copies) removes what is left in the folder.
 
 **SQLite** can change a database inside a set. shunt downloads it, SQLite works on the copy, and publishing sends the whole
-file:
+file. For a database of more than 5 MiB on S3, [much less is moved](#large-files-on-s3).
 
 ```blood
 provide { shunt.Unsent(changes.inside()) } {
@@ -287,6 +289,65 @@ provide { shunt.Unsent(changes.inside()) } {
 Upload a database only after closing it. If there is still a file such as `items.db-wal` or `items.db-journal` next to it
 in the bucket, do not change it in a set: if the connection ends while it is published, the new database and the old extra
 file do not fit together, and rows can be lost.
+
+### Large files on S3
+
+S3 can put a file together from parts of 5 MiB, and copy the parts that are still the same. So shunt does not send the
+whole file again:
+
+| What a program does | What is sent |
+|---|---|
+| It changes a file of more than 5 MiB in a set | only the parts with a change |
+| It renames or copies such a file to a folder of the same source, in a set or not | nothing, because S3 copies it |
+| It adds a file of more than 40 MiB, or replaces one with new content | all of it, with 8 parts at a time in a set |
+
+With `fetch: .Pieces`, a set also downloads only what the program reads, and the rest of each part that it changes. With
+`.Whole`, it downloads the file once.
+
+This adds a row to a large database:
+
+```blood
+// shunt.Folder { path: "/data", source: "private", address: "s3://my-bucket", fetch: .Pieces, writes: .Replace }
+provide { shunt.Unsent(changes.inside()) } {
+    let db = bsqlite.Database.open_rw_trusted("/data/items.db")?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("INSERT INTO items VALUES (9000, 'new')")?
+}
+```
+
+- We measured it with a database of 546 MB that has an index: 23 MB went over the network in both directions together.
+- Use `open_rw_trusted` for this. `open_rw` checks the whole database for damage first, and so downloads all of it.
+- It saves nothing when the changes are everywhere. In such a database with 100 parts, 10 new rows changed 12 parts, 100 rows
+  about 70, and 1,000 rows all of them, because their index entries are in random places.
+- If somebody else saves the file while a set works on it, reading a part that is not downloaded yet fails with `Changed`,
+  too.
+- Everybody sees the old file until the new one is complete. If a part cannot be sent, shunt removes the others.
+- A part is in memory while it is sent, not the whole file. With `keep: .Folder`, unsent changes and what was downloaded
+  are not in memory either.
+  `std.sys.Fs.write` gets the whole content at once, so write a very large file piece by piece, in a set or with `AtomicFile`.
+- After renaming a file that was never read, a lockfile of a `.Whole` folder has no checksum for it. Read it once more
+  with `.Recording`. A recording downloads a file that it copies for the first time, so that a locked run can read it.
+
+**Unfinished uploads.** If a program crashes while it sends parts, they stay in the bucket. Nobody sees them, but they cost
+storage. This rule of the bucket removes them after 7 days. Set it with
+`aws s3api put-bucket-lifecycle-configuration --bucket my-bucket --lifecycle-configuration file://rule.json`, which replaces
+the rules that are there:
+
+```json
+{ "Rules": [{ "ID": "unfinished uploads", "Status": "Enabled", "Filter": { "Prefix": "" }, "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 7 } }] }
+```
+
+**Permissions.** The key needs `s3:GetObject`, `s3:PutObject` and `s3:AbortMultipartUpload`, for listings `s3:ListBucket`, and
+to delete or rename `s3:DeleteObject`. For services other than Amazon, it also needs `s3:ListMultipartUploadParts`.
+
+**Other services.** Amazon says in its manual that it checks for changes by others here, too. Any other service is tested
+before the first large file is sent, with an upload that is never finished. We tested MinIO, and it does all of this. If a
+service cannot copy parts safely, all parts are sent. If it does not check for changes, or the key may not list parts, every
+file goes in one request, and one of more than 5 GB is refused. The test cannot show whether a service checks that a new file
+is not there yet, so shunt looks once more directly before it finishes one.
+
+In a bucket that encrypts with its own key (KMS), shunt cannot recognize its own file by the version. If the last answer gets
+lost, the result there is `MayHaveArrived`.
 
 ### Deleting on services like MinIO
 
@@ -314,6 +375,7 @@ Besides [the reasons from the source](#when-something-fails), these can come up:
 | `NeedsChanges` | This cannot be sent as one finished file. | Use a set of changes. |
 | `Changed` | Somebody else changed the file after the program saw it. | Read it again and repeat the work. With `.Kept` or `.Recording`, [refresh it](#getting-new-data) first. |
 | `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Look at the file later, or save it again. |
+| `TooLarge` | The service takes a file of this size only in parts, and shunt cannot use parts there. | Use smaller files, or another service. |
 | `BothNames` | A renamed file is there under its new name, and the old one can still be there, too. | Look at the old one. If it is there and nobody has saved it again, delete it. |
 | `StillOpen` | A changed file was still open for writing, so nothing was sent. | Close it before publishing. |
 | `Held` | The file was not sent, because another one that belongs to it or must come first did not arrive. Or files swapped their names, which only Hugging Face can do safely, within one repository. | Look at the reason of the other file. Swap names in two sets. |
@@ -703,9 +765,10 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
 
 ```
 blood pkg fetch                    # once, to download the packages
-blood test --skip-tag live --skip-tag minio --skip-tag google --skip-tag huggingface    # no internet needed
+blood test --skip-tag live --skip-tag minio --skip-tag google --skip-tag huggingface --skip-tag s3    # no internet needed
 blood test acceptance --tag live
 acceptance/minio.sh                # S3 with keys, needs Docker
+acceptance/s3.sh                   # large files in a real bucket of yours, asks for its keys
 acceptance/google.sh MY-PROJECT    # Google with every login, needs gcloud and costs a few cents
 acceptance/hugging_face.sh         # a private Hugging Face dataset, needs uv and two tokens
 acceptance/hugging_face_s3.sh      # a bucket at Hugging Face's S3 service, needs its S3 keys

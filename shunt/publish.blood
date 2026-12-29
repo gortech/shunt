@@ -4,6 +4,8 @@ namespace shunt
 priv struct Departure {
     node: Node
     like: Option<(Source.Place, Source.Described)>
+    /// See [[goes_alone]].
+    alone: bool
 }
 
 /// What is sent in one go: all files of a place that changes in one step, or a single file of another one.
@@ -93,7 +95,7 @@ priv fn close_changes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
             // A file that was only opened is still where it was.
             let made = own.folders.values().filter { mark => mark.1 || !(own.nodes.get_view(place_key(mark.0)) is .Some(node) && node.draft is .Some(_) && !is_changed(s, node)) }
             if own.parent == 0 {
-                list = departures_of(s, changed)
+                list = departures_of(folders, s, changed)
                 let _ = s.sets.modify(0) { mut outside => for (place, is_there) in made { if !is_there { mark_folder(mut outside, place, false, true) } } }
             } else { unused.append_move(hand_over(mut s, own.parent, changed, made)) }
         }
@@ -159,11 +161,16 @@ priv fn hand_over(mut s: State, parent: u64, changed: Vec<Node>, made: Vec<(Sour
     unused
 }
 
-priv fn departures_of(s: State, changed: Vec<Node>) -> Vec<Departure> {
+priv fn departures_of(folders: CheckedFolders, s: State, changed: Vec<Node>) -> Vec<Departure> {
     changed.map { node =>
-        let origin: Option<(Source.Place, Source.Described)> = if node.draft is .Some(id) && s.drafts.get_view(id) is .Some(draft) { draft.origin.clone() } else { .None }
+        let origin: Option<(Source.Place, Source.Described)> = .None
+        let alone = false
+        if node.draft is .Some(id) && s.drafts.get_view(id) is .Some(draft) {
+            origin = draft.origin.clone()
+            alone = goes_alone(folders.checks[node.folder], draft)
+        }
         let like = if origin is .Some((from, _)) && object_key(from) != object_key(node.file) { origin } else { Option<(Source.Place, Source.Described)>.None }
-        Departure { node: node.clone(), like }
+        Departure { node: node.clone(), like, alone }
     }
 }
 
@@ -221,7 +228,7 @@ priv fn pack_departures(folders: CheckedFolders, state: Shared<Mutex<State>>, li
     packed(folders, state, "publish", list.map { change =>
         let node: view Node = change.node
         let origin = change.like.clone().map { move found => found.0 }
-        Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: if node.draft is .Some(id) { .Draft(id) } else { .Gone }, origin, was: .Some(node.was.clone()) }
+        Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: load_of(node), origin, was: .Some(node.was.clone()) }
     })
 }
 
@@ -237,11 +244,35 @@ priv fn send_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: 
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     try {
-        let node: view Node = change.node
-        let bytes: Option<Vec<u8>> = if node.draft is .Some(id) { .Some(draft_bytes(log, state, "publish", node.path, id)?) } else { .None }
-        send(folders, log, state, "publish", Outgoing { folder: node.folder, path: node.path.clone(), file: node.file.clone(), bytes, like: change.like.clone(), was: .Some(node.was.clone()) }, leaving)?
+        send(folders, log, state, "publish", outgoing(change), leaving)?
         Option<Cause>.None
     } catch { _ => .Some(passed_on(all, log)) }
+}
+
+priv fn load_of(node: Node) -> Load { if node.draft is .Some(id) { .Draft(id) } else { .Gone } }
+
+priv fn outgoing(change: Departure) -> Outgoing {
+    let node: view Node = change.node
+    Outgoing { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: load_of(node), like: change.like.clone(), was: .Some(node.was.clone()) }
+}
+
+/// Does the first step for a large file, and says whether there are parts to send.
+priv fn start_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause } {
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let turn = object_key(change.node.file)
+    take_turn(state, turn)
+    defer end_turn(state, turn)
+    send_or_start(folders, log, state, "publish", outgoing(change), leaving) catch { _ => fail passed_on(all, log) }
+}
+
+priv fn end_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, sending: Sending, sent: Vec<Result<str, Cause.Why>>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause } {
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let turn = object_key(sending.upload.file)
+    take_turn(state, turn)
+    defer end_turn(state, turn)
+    end_upload(folders, log, state, sending, sent) catch { _ => fail passed_on(all, log) }
 }
 
 priv fn end_departures(state: Shared<Mutex<State>>, list: Vec<Departure>) needs { std.sys.Fs } {

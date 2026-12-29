@@ -24,6 +24,11 @@ pub shareable service SetFiles {
     fn discard_set(set: u64);
     fn close_set(set: u64) -> Departures;
     fn send_change(change: Departure, leaving: Set<str>) -> Option<Cause>;
+    /// For a large file, first [[start_large]], then [[send_large_part]] for each part, then [[end_large]]. Without
+    /// an answer from the first one, the file has arrived.
+    fn start_large(change: Departure, leaving: Set<str>) -> Option<Sending> fails { Cause };
+    fn send_large_part(sending: Sending, i: u64) -> Result<str, Cause.Why>;
+    fn end_large(sending: Sending, sent: Vec<Result<str, Cause.Why>>) fails { Cause };
     /// First [[pack]], then [[store_file]] for each large one, then [[deliver]].
     fn pack(list: Vec<Departure>) -> Shipment;
     fn store_file(shipment: Shipment, i: u64) -> Result<Writer.Content, Cause.Why>;
@@ -69,16 +74,18 @@ pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.
     let failed: Map<u64, Cause> = Map.new()
     for step in all.steps {
         let ready: Vec<u64> = []
+        let alone: Vec<u64> = []
         let together: Vec<Unit> = []
         for at in step {
             let unit: view Unit = all.units[at]
             let missing = if unit.deletes { failed.keys().get_cloned(0) } else { first_failed(all, unit, failed) }
             if missing is .Some(other) {
                 for i in unit.files { failed.insert(i, SetFiles.hold(all.list[i], "${all.list[other].node.path} did not arrive")) }
-            } else if unit.together { together.push(unit.to_owned()) } else { ready.push(unit.files[0]) }
+            } else if unit.together { together.push(unit.to_owned()) } else if all.list[unit.files[0]].alone { alone.push(unit.files[0]) } else { ready.push(unit.files[0]) }
         }
         let answers = std.tasks.for_n_bounded(ready.len(), 32) { n => SetFiles.send_change(all.list[ready[n]], all.leaving) }
         for n in 0..ready.len() { if answers[n] is .Some(cause) { failed.insert(ready[n], cause.clone()) } }
+        for i in alone { try { send_large(all.list[i], all.leaving)? } catch { cause => failed.insert(i, cause) } }
         for unit in together {
             let said = send_unit(unit.files.map { i => all.list[i].clone() })
             for n in 0..said.len() { if said[n] is .Some(cause) { failed.insert(unit.files[n], cause.clone()) } }
@@ -88,6 +95,19 @@ pub fn publish(move changes: Changes) -> Vec<Cause> needs { SetFiles, std.tasks.
     let out = all.failed.clone()
     for i in 0..all.list.len() { if failed.lookup(i) is .Some(cause) { out.push(cause) } }
     out
+}
+
+/// Sends one large file, with some of its parts at a time, so that it can be larger than the memory.
+priv fn send_large(change: Departure, leaving: Set<str>) needs { SetFiles, std.tasks.Tasks } fails { Cause } {
+    let .Some(sending) = SetFiles.start_large(change, leaving)? else { return }
+    let count = sending.upload.count()
+    let sent: Vec<Result<str, Cause.Why>> = []
+    // In groups, so that not all others are sent after one has failed.
+    while sent.len() < count && !(sent.any { answer => answer.is_err() }) {
+        let from = sent.len()
+        sent.append_move(std.tasks.for_n_bounded(std.num.min(count - from, 8 * PARTS_AT_ONCE), PARTS_AT_ONCE) { n => SetFiles.send_large_part(sending, from + n) })
+    }
+    SetFiles.end_large(sending, sent)?
 }
 
 priv fn first_failed(all: Departures, unit: Unit, failed: Map<u64, Cause>) -> Option<u64> {
