@@ -116,6 +116,8 @@ priv fn ask_about_parts(address: str) needs { Quiz, shunt.Source, shunt.Writer }
     let _ = question("copy a part of a missing file", "PUT 404 NoSuchKey") { => try shunt.Writer.send_part(copies, 0, copy_of(at_s3(address, "missing"), new, 0, 10)) }
     let _ = question("copy more than there is", "PUT 400 InvalidArgument") { => try shunt.Writer.send_part(copies, 0, copy_of(small, new, 0, 11)) }
     let copy = (try shunt.Writer.finish_parts(copies, [part_name(copied)])).ok()
+    // Some services copy no parts, and then the upload is still open.
+    let _ = try shunt.Writer.drop_parts(copies)
 
     // The same upload in place of a version that was replaced, and of a file that is gone.
     let again = upload_of(small, try shunt.Writer.start_parts(small, .None), 5, old)
@@ -192,7 +194,7 @@ priv fn told_by_s3(req: http.ClientRequest, reply: http.StubReply) -> str {
         out.push(if tag.starts_with("W/") { " weak etag" } else { " etag" })
         if tag.contains("-") { out.push(" of ${std.text.trim_matches(tag.split("-")[1], "\"").split("&")[0]}") }
     }
-    if headers.contains("Last-Modified") { out.push(" date") }
+    if http.parse_date(headers.get("Last-Modified") ?? "") is .Some(_) { out.push(" date") }
     if out.starts_with("HEAD") && headers.contains("x-amz-checksum-sha256") { out.push(" sha256 ${headers.get("x-amz-checksum-type") ?? "without a type"}") }
     let details: Vec<str> = []
     for name in ["Content-Type", "Cache-Control", "x-amz-meta-note"] { if headers.get(name) is .Some(value) && !value.ends_with("octet-stream") && !value.ends_with("xml") { details.push(value) } }

@@ -10,8 +10,8 @@ pub struct Bucket {
     pub odd: Odd = .Nothing
     /// What S3 was asked for, without the bucket.
     pub requests: Vec<str> = []
-    /// Google's old versions, by their number, when the bucket keeps them.
-    pub old: Map<u64, BucketFile> = Map.new()
+    /// Google's old versions with their names, by their number, when the bucket keeps them.
+    pub old: Map<u64, (str, BucketFile)> = Map.new()
     pub keeps_old: bool = false
     /// The connection breaks at this request, before it arrives or after it was carried out, for once or for good.
     pub breaks: Option<(u64, bool, bool)> = .None
@@ -72,7 +72,7 @@ pub fn save(mut b: Bucket, name: str, bytes: Vec<u8>) {
 }
 
 priv fn put_away(mut b: Bucket, name: str) {
-    if b.keeps_old && b.files.lookup(name) is .Some(file) { b.old.insert(file.version, file.clone()) }
+    if b.keeps_old && b.files.lookup(name) is .Some(file) { b.old.insert(file.version, (name.clone(), file.clone())) }
 }
 
 priv fn keep_file(mut b: Bucket, name: str, move file: BucketFile) {
@@ -275,6 +275,7 @@ priv fn with_a_reason(mut b: Bucket, req: http.ClientRequest) -> http.StubReply 
             return said(204, [], "")
         }
         let bytes = body_of(req)
+        if req.headers.get("x-amz-checksum-sha256") is .Some(sum) && sum != std.enc.base64_str(std.crypto.sha256(bytes), .Standard) { return s3_error(400, "BadDigest") }
         let etag = "\"${std.enc.hex_str(std.crypto.md5(bytes))}\""
         keep_file(mut b, name, BucketFile { bytes, version: 0, etag: etag.clone(), details: details_in(req), has_sha256: req.headers.contains("x-amz-checksum-sha256") })
         return said(200, [("ETag", etag)], "")
@@ -326,8 +327,6 @@ priv fn about(file: BucketFile, url: str) -> str {
         match name {
             "content-type" => all.push(("contentType", text)),
             "cache-control" => all.push(("cacheControl", text)),
-            "content-disposition" => all.push(("contentDisposition", text)),
-            "content-language" => all.push(("contentLanguage", text)),
             _ => notes.push("${std.json.encode(name[11..].clone())}:$text"),
         }
     }
@@ -357,6 +356,7 @@ priv fn with_a_message(mut b: Bucket, req: http.ClientRequest) -> http.StubReply
     if bucket == "closed" { return no_permission }
     if method is "POST" | "DELETE" {
         let expected = std.num.parse_u64(question_in(req.url, "ifGenerationMatch") ?? "") ?? return google_error(400, "no condition")
+        if (question_in(req.url, "ifMetagenerationMatch") ?? "1") != "1" { return google_error(412, "conditionNotMet") }
         let sent: Option<(str, BucketFile)> = .None
         if method == "POST" { sent = .Some(uploaded(body_of(req)) ?? return google_error(400, "not two parts")) }
         let name = if sent is .Some((named, _)) { named.clone() } else { google_name(req.url) }
@@ -373,15 +373,17 @@ priv fn with_a_message(mut b: Bucket, req: http.ClientRequest) -> http.StubReply
     }
     if req.url.contains("/o?") {
         let (names, next) = page_of(entries_below(b, asked_prefix(req.url)), question_in(req.url, "maxResults"), question_in(req.url, "pageToken"))
-        let files = names.filter { name => !name.ends_with("/") }.map { name => "{\"name\":${std.json.encode(name.clone())}}" }
-        let folders = names.filter { name => name.ends_with("/") }.map { name => std.json.encode(name.clone()) }
+        // What has the name of the folder itself is a file.
+        let start = asked_prefix(req.url)
+        let files = names.filter { name => name == start || !name.ends_with("/") }.map { name => "{\"name\":${std.json.encode(name.clone())}}" }
+        let folders = names.filter { name => name != start && name.ends_with("/") }.map { name => std.json.encode(name.clone()) }
         let more = if next is .Some(token) { ",\"nextPageToken\":\"$token\"" } else { "" }
         if names.is_empty() { return said(200, [], "{\"kind\":\"storage#objects\"}") }
         return said(200, [], "{\"kind\":\"storage#objects\"$more,\"items\":[${std.text.join(files, ",")}],\"prefixes\":[${std.text.join(folders, ",")}]}")
     }
     let name = google_name(req.url)
     let missing = google_error(404, "No such object: $bucket/$name")
-    if b.old.lookup(std.num.parse_u64(question_in(req.url, "generation") ?? "") ?? 0) is .Some(file) { return google_file(req, file) }
+    if b.old.lookup(std.num.parse_u64(question_in(req.url, "generation") ?? "") ?? 0) is .Some((named, file)) && named == name { return google_file(req, file) }
     let .Some(file) = b.files.lookup(name) else { return missing }
     if (question_in(req.url, "generation") ?? "${file.version}") != "${file.version}" { return missing }
     if (question_in(req.url, "ifGenerationMatch") ?? "${file.version}") != "${file.version}" { return google_error(412, "conditionNotMet") }

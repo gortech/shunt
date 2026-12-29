@@ -68,8 +68,8 @@ cloud iam service-accounts create "$name"
 wait_until "the bucket knows the account" cloud storage buckets add-iam-policy-binding "gs://$name-files" \
     --member="serviceAccount:$account" --role=roles/storage.objectAdmin
 # Without old versions, because one of the questions is what Google says when a version is gone.
-cloud storage buckets add-iam-policy-binding "gs://$name-plain" \
-    --member="serviceAccount:$account" --role=roles/storage.objectAdmin >/dev/null
+wait_until "the second bucket knows the account" cloud storage buckets add-iam-policy-binding "gs://$name-plain" \
+    --member="serviceAccount:$account" --role=roles/storage.objectAdmin
 printf 'with details' | cloud storage cp - "gs://$name-plain/questions/details" --content-type=image/png \
     --cache-control=max-age=60 --custom-metadata='note=two  spaces'
 # Lets you act as the account, also where it can have no key.

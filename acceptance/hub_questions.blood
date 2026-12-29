@@ -54,7 +54,8 @@ pub fn ask_hub_storage(repo: str, token: str, has_readers: bool) needs { Quiz, s
     let _ = question("read a file that never was", "GET resolve 404 EntryNotFound") { => try shunt.Source.fetch(at_hub(address, "missing"), or_never(second), .None) }
 
     let table = at_hub(address, "table.parquet")
-    let bytes = Vec.filled<u8>(2_000, 65)
+    // Different in each run, because Hugging Face never forgets a large file.
+    let bytes = std.bytes.of_str("${std.text.repeat("A", 1_919)}${known.version.clone() ?? ""}")
     let samples: Vec<shunt.Writer.Sample> = [shunt.Writer.Sample { file: f.clone(), size: 10, start: [65] }, shunt.Writer.Sample { file: table.clone(), size: 2_000, start: bytes[..512].to_vec() }]
     let _ = question("see which files are large", "POST preupload 200 regular, lfs") { => try shunt.Writer.large("hub", samples) }
     let key = question("store a large file", "POST batch 200 upload, verify; PUT storage 200; POST verify 200") { => shunt.Writer.store(table, bytes) catch { _ => "none" } }

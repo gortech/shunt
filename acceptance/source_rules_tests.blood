@@ -182,11 +182,14 @@ test "Google follows the rules for every source" {
 const NOT_AT_HUB: str = "not produced: Situation.GoneAndHidden\nnot produced: Situation.Longer\nnot produced: Situation.NotAllowed\nnot produced: Situation.NotAllowed in a listing\nnot produced: Situation.OnlyDate\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
 
 test "Hugging Face follows the rules for every source" {
-    let hub = new_hub([])
-    defer Shared.release_mutex<Hub>(move hub)
-    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), HubServer(hub), Around(fake_hub()) } {
-        provide { Disturbed, ToUpstream, shunt.Folders([]), Lister, shunt.hf.Source("hf", hub_login()) } {
-            assert broken_rules("hf", "hf://datasets/o/n", "s3://b") { now, later => World.bring(now, later) } == NOT_AT_HUB
+    // A file that is stored apart has a hash of another kind.
+    for all_large in [false, true] {
+        let hub = Shared.new_mutex<Hub>(Hub { all_large })
+        defer Shared.release_mutex<Hub>(move hub)
+        provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), HubServer(hub), Around(fake_hub()) } {
+            provide { Disturbed, ToUpstream, shunt.Folders([]), Lister, shunt.hf.Source("hf", hub_login()) } {
+                assert broken_rules("hf", "hf://datasets/o/n", "s3://b") { now, later => World.bring(now, later) } == NOT_AT_HUB
+            }
         }
     }
 }

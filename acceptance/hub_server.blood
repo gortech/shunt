@@ -7,6 +7,8 @@ pub struct Hub {
     pub history: Vec<Map<str, HubFile>> = [Map.new()]
     pub messages: Vec<str> = []
     pub storage: Map<str, Vec<u8>> = Map.new()
+    /// Every file is stored apart, also a small one.
+    pub all_large: bool = false
     /// The connection breaks after the next commit was made, once.
     pub loses_answer: bool = false
     /// Every request that arrived.
@@ -268,7 +270,7 @@ priv fn make_commit(mut h: Hub, text: str) -> http.StubReply {
             "file" => {
                 let bytes = if value.encoding == "utf-8" { std.bytes.of_str(value.content) } else { std.enc.base64_decode_vec(std.bytes.of_str(value.content), .Standard) catch { _ => return hub_error(400, "not Base64") } }
                 if bytes.len() >= HUB_LARGE { return hub_error(400, "a large file belongs into the storage") }
-                files.push((value.path.clone(), .Some(bytes), false))
+                files.push((value.path.clone(), .Some(bytes), h.all_large))
             },
             "lfsFile" => {
                 let .Some(bytes) = h.storage.lookup(value.oid) else { return hub_error(400, "this file was not stored") }
