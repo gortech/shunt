@@ -3,10 +3,13 @@
 # own in a bucket that you already have, and removes the folder again. It sends and downloads about 300 MB, which
 # costs a few cents at most.
 #
-# Needs curl and an access key that may read, write, list and delete in this bucket.
+#     acceptance/s3.sh [NAME]
 #
-# The script asks for the key, does not show or save it, and gives it to no program as an argument.
+# Needs curl and an access key that may read, write, list and delete in this bucket. It asks for them once and saves
+# them in your keyring under NAME, so that you can keep the keys of several services.
 set -eu
+
+. "$(dirname "$0")/keys.sh"
 
 folder=
 send() {
@@ -35,27 +38,23 @@ clean() {
     fi
 }
 trap clean EXIT
-trap 'exit 1' HUP INT TERM
 
-ask() {
-    printf '%s: ' "$1" >&2
-    [ "${2-}" != hidden ] || stty -echo 2>/dev/null || true
-    IFS= read -r answer || true
-    stty echo 2>/dev/null || true
-    [ "${2-}" != hidden ] || echo >&2
-    [ -n "$answer" ] || [ "${2-}" = optional ] || { echo "Nothing was given" >&2; exit 1; }
-}
-ask "Address of the service, such as https://s3.fr-par.scw.cloud (empty for Amazon)" optional
-service=${answer%/}
-ask "Region, such as eu-west-3 or fr-par"
-region=$answer
-ask "Bucket"
-bucket=$answer
-ask "Access key ID"
-id=$answer
-ask "Secret access key" hidden
-secret=$answer
+if ! load "s3${1:+-$1}"; then
+    ask "Address of the service, such as https://s3.fr-par.scw.cloud (empty for Amazon)" optional
+    service=${answer%/}
+    ask "Region, such as eu-west-3 or fr-par"
+    region=$answer
+    ask "Bucket"
+    bucket=$answer
+    ask "Access key ID"
+    id=$answer
+    ask "Secret access key" hidden
+    values=$(printf '%s\n' "$service" "$region" "$bucket" "$id" "$answer")
+fi
+service=$(line 1) region=$(line 2) bucket=$(line 3) id=$(line 4) secret=$(line 5)
 place="${service:-https://s3.$region.amazonaws.com}/$bucket"
+accepted "$(send --output /dev/null --write-out '%{http_code}' "$place?list-type=2&max-keys=1" 2>/dev/null || true)" "The key for the bucket $bucket"
+keep
 
 folder=shunt-check-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 echo "Working in the folder $folder of the bucket $bucket"
@@ -63,7 +62,7 @@ echo "Working in the folder $folder of the bucket $bucket"
 cd "$(dirname "$0")/.."
 SHUNT_S3_SERVICE="$service" SHUNT_S3_REGION="$region" SHUNT_S3_BUCKET="$bucket" SHUNT_S3_FOLDER="$folder" \
     SHUNT_S3_ID="$id" SHUNT_S3_SECRET="$secret" \
-    blood test acceptance --tag s3
+    BLOOD_NO_VERDICT_CACHE=1 blood test acceptance --tag s3
 
 left=$(uploads)
 [ -z "$left" ] || { echo "Unfinished uploads were left: $left" >&2; exit 1; }

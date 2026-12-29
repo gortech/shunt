@@ -1,69 +1,51 @@
 #!/bin/sh
-# Runs the test that needs a private Hugging Face repository. It makes a private dataset in your
-# account and removes it again.
+# Runs the tests for a private Hugging Face dataset in your account. It is named shunt-check, and everything in it is
+# deleted before each run.
 #
-# Needs uv (https://docs.astral.sh/uv) and two tokens from https://huggingface.co/settings/tokens:
-#
-#     1. one of the type "Write"
-#     2. one of the type "Fine-grained", without any permission
-#
-# The script asks for them, does not show or save them, and gives them to no program as an argument.
-# Delete both when you are done with it.
+# Needs curl, uv (https://docs.astral.sh/uv) and two tokens. It asks for them once, says how to make them, and saves
+# them in your keyring.
 set -eu
 
 command -v uvx >/dev/null || { echo "Install uv first: https://docs.astral.sh/uv" >&2; exit 1; }
+. "$(dirname "$0")/keys.sh"
 
-work=$(mktemp -d)
-repo=
-hf() { HF_TOKEN="$writer" uvx --from "$tool" hf "$@"; }
-clean() {
-    trap - EXIT
-    stty echo 2>/dev/null || true
-    if [ -n "$repo" ]; then
-        echo "Removing $repo again"
-        hf repos delete --type dataset --yes --missing-ok "$repo" ||
-            echo "Could not remove it. Please delete https://huggingface.co/datasets/$repo" >&2
-    fi
-    rm -rf "$work"
+# get TOKEN ADDRESS puts the answer into $reply and its status into $status.
+get() {
+    reply=$(printf 'header = "Authorization: Bearer %s"\n' "$1" | curl --config - --silent --write-out '\n%{http_code}' "https://huggingface.co/api/$2") || true
+    status=$(printf '%s\n' "$reply" | tail -n 1)
 }
-trap clean EXIT
-trap 'exit 1' HUP INT TERM
+# How to make the first token. It reaches only this dataset.
+form() { echo "https://huggingface.co/settings/tokens/new?tokenType=fineGrained&repos=dataset:$owner/shunt-check&repoPermissions=repo.write"; }
 
-# Hugging Face's tool finds no login of yours and leaves nothing behind.
-unset HF_ENDPOINT HF_PROFILE HF_TOKEN HF_TOKEN_PATH
-export HF_HOME="$work/home" HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DISABLE_UPDATE_CHECK=1 HF_HUB_DISABLE_PROGRESS_BARS=1
-tool=huggingface_hub==2.8.0
+if ! load hugging-face; then
+    ask "Your user name at Hugging Face"
+    owner=$answer
+    cat >&2 <<END
+Make these once:
+  1. A private dataset named shunt-check: https://huggingface.co/new-dataset
+  2. A token that may write only to it: $(form)
+  3. A token of the type "Fine-grained" without any permission: https://huggingface.co/settings/tokens
+END
+    ask "The token for the dataset" hidden
+    writer=$answer
+    ask "The token without permissions" hidden
+    values=$(printf '%s\n' "$owner" "$writer" "$answer")
+fi
+owner=$(line 1) writer=$(line 2) other=$(line 3)
 
-ask() {
-    printf '%s: ' "$1" >&2
-    stty -echo 2>/dev/null || true
-    IFS= read -r answer || true
-    stty echo 2>/dev/null || true
-    echo >&2
-    [ -n "$answer" ] || { echo "No token was given" >&2; exit 1; }
+get "$writer" whoami-v2
+accepted "$status" "The token for the dataset"
+printf '%s' "$reply" | grep -q '"role": *"fineGrained"' || {
+    echo "This token reaches your whole account. Make one for the dataset only: $(form)" >&2
+    exit 1
 }
-# A token that does not work would be refused too, and would prove nothing.
-owner_of() { HF_TOKEN="$1" uvx --from "$tool" python -c 'import huggingface_hub; print(huggingface_hub.whoami()["name"])'; }
+get "$writer" "datasets/$owner/shunt-check"
+accepted "$status" "The dataset $owner/shunt-check"
+printf '%s' "$reply" | grep -q '"private": *true' || { echo "The dataset $owner/shunt-check must be private" >&2; exit 1; }
+# The tests want this one to be refused, and a token that does not work would be refused too.
+get "$other" whoami-v2
+accepted "$status" "The token without permissions"
+keep
 
-ask "Token of the type Write"
-writer=$answer
-owner=$(owner_of "$writer")
-ask "Fine-grained token without permissions"
-other=$answer
-owner_of "$other" >/dev/null
-
-# Set before the dataset is made, so that it is removed even if this stops halfway.
-repo=$owner/shunt-check-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
-hf repos create --type dataset --private "$repo"
-hf repos tag create --type dataset "$repo" v1
-
-cd "$(dirname "$0")/.."
-check() {
-    HF_TOKEN="$writer" SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" SHUNT_HF_REPO="$repo" SHUNT_HF_TOOL="$tool" blood test "$1"
-}
-# One after the other, because they count commits. The second one also runs if the first one fails.
-status=0
-check "acceptance.a private Hugging Face repository is like a local folder, for a token that may read it" || status=1
-check "acceptance.a private Hugging Face repository is written to, one commit for each set" || status=1
-[ "$status" = 0 ] && echo "Everything passed"
-exit "$status"
+SHUNT_HF_REPO="$owner/shunt-check" SHUNT_HF_TOKEN="$writer" SHUNT_HF_OTHER="$other" "$(dirname "$0")/hub.sh"
+echo "Everything passed"
