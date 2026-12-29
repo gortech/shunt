@@ -225,8 +225,8 @@ the version that the program saw last. If it never looked at the file, that is t
   also for `remove` and `rename`. Everything else needs [a set of changes](#many-changes-together), such as writing in
   the middle of a file, or deleting a whole folder.
 - On S3 and Google, a replaced, renamed or copied file keeps its content type, its caching rule and the notes that people
-  added to it. Its tags, its own access rules, its storage class, its own encryption key and an S3 website redirect are
-  lost.
+  added to it. New content does not get the checksums and dates that rclone, s3cmd, s3fs or gsutil have noted for the old
+  one. Its tags, its own access rules, its storage class, its own encryption key and an S3 website redirect are lost.
 - On S3, if somebody edits these details at the same moment as the program replaces the file, their edit is lost.
 - A file that already has the same content is not sent again.
 - If the answer to an upload gets lost, shunt looks whether the file has arrived.

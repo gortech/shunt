@@ -49,7 +49,7 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
 
     // No file here is sent in parts, so these are for other sources.
     fn limits(folder: shunt.Source.Place, sample: Option<(shunt.Source.Place, shunt.Source.Described)>) -> shunt.Writer.Limits fails { shunt.Source.Error } { shunt.Writer.limits(folder, sample)? }
-    fn start_parts(file: shunt.Source.Place, like: Option<(shunt.Source.Place, shunt.Source.Described)>) -> str fails { shunt.Source.Error } { shunt.Writer.start_parts(file, like)? }
+    fn start_parts(file: shunt.Source.Place, like: Option<shunt.Writer.Like>) -> str fails { shunt.Source.Error } { shunt.Writer.start_parts(file, like)? }
     fn send_part(upload: shunt.Writer.Upload, i: u64, content: shunt.Writer.PartContent) -> str fails { shunt.Source.Error } { shunt.Writer.send_part(upload, i, content)? }
     fn finish_parts(upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described fails { shunt.Source.Error } { shunt.Writer.finish_parts(upload, names)? }
     fn drop_parts(upload: shunt.Writer.Upload) fails { shunt.Source.Error } { shunt.Writer.drop_parts(upload)? }

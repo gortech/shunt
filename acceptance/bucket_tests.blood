@@ -165,6 +165,8 @@ test "files are added, replaced, renamed and deleted in a real bucket" {
         // floci loses this one.
         if !on_floci() { details.push(("content-language", "de")) }
         for (name, value) in details { request.headers.set(name, value)? }
+        // rclone's note about the date of the content.
+        request.headers.set("x-amz-meta-mtime", "1")?
         assert http.Client.execute(request)?.status == 200
         let strict = shunt.Folder { path: "/data", source: "private", address: "s3://written/one", writes: .Delete, listing: true }
         // MinIO deletes a file without looking at its version.
@@ -184,6 +186,12 @@ test "files are added, replaced, renamed and deleted in a real bucket" {
             assert in_bucket("one/logo.png")? == "404"
             let reply = http.Client.head(written_url("one/renamed.png"))?
             for (name, value) in details { assert (reply.headers.get(name) ?? "") == value }
+            assert !reply.headers.contains("x-amz-meta-mtime")
+            let dated = http.ClientRequest.put(written_url("one/dated.txt")).with_bytes_body(std.bytes.of_str("old"))
+            dated.headers.set("x-amz-meta-mtime", "1")?
+            assert http.Client.execute(dated)?.status == 200
+            std.sys.Fs.rename("/data/dated.txt", "/data/still dated.txt")?
+            assert (http.Client.head(written_url("one/still%20dated.txt"))?.headers.get("x-amz-meta-mtime") ?? "") == "1"
 
             assert std.sys.Fs.read_text("/data/plain.txt")? == "plain"
             assert http.Client.put(written_url("one/plain.txt"), .Bytes { data: std.bytes.of_str("theirs") })?.status == 200

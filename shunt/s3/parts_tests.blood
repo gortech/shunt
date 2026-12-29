@@ -37,7 +37,7 @@ priv fn with(more: Vec<http.StubReply>) -> Vec<http.StubReply> {
 test "an upload starts with the details of the old file and without a checksum" {
     let about: Vec<(str, str)> = [("Content-Range", "bytes 0-0/5"), ("ETag", "\"old\""), ("Content-Type", "image/png"), ("x-amz-meta-note", "a")]
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn([reply(206, about, "h"), started()]), shunt.Folders([]), Source("s3", at_service()) } {
-        assert (try shunt.Writer.start_parts(place("s3://b/dir", "a b"), .Some((place("s3://b/dir", "old"), known("\"old\""))))) == .Ok("u/1+2")
+        assert (try shunt.Writer.start_parts(place("s3://b/dir", "a b"), .Some(shunt.Writer.Like { file: place("s3://b/dir", "old"), known: known("\"old\""), is_same: false }))) == .Ok("u/1+2")
         assert asked() == ["GET https://s3.test/b/dir/old", "POST https://s3.test/b/dir/a%20b?uploads="]
         assert sent_header(1, "Content-Type") == .Some("image/png") && sent_header(1, "x-amz-meta-note") == .Some("a")
         // MinIO would refuse to copy parts.

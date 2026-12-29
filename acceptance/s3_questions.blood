@@ -139,7 +139,7 @@ priv fn ask_with_help(address: str, open: str, guarded: str) needs { Quiz, Upstr
     for (name, value) in [("Content-Type", "image/png"), ("Cache-Control", "max-age=60"), ("x-amz-meta-note", "two  spaces")] { let _ = try request.headers.set(name, value) }
     let _ = Upstream.answer(request)
     let known = looked(f)
-    let like = shunt.Writer.Change { file: f.clone(), bytes: .Some(std.bytes.of_str("same details")), was: known.clone(), like: .Some((f.clone(), or_never(known))) }
+    let like = shunt.Writer.Change { file: f.clone(), bytes: .Some(std.bytes.of_str("same details")), was: known.clone(), like: .Some(shunt.Writer.Like { file: f.clone(), known: or_never(known), is_same: false }) }
     let details = "image/png, max-age=60, two  spaces"
     let _ = question("replace a file and keep its details", "GET 206 `w` bytes 0-0/12 etag date $details; PUT 200 etag") { => try shunt.Writer.change(like) }
     let _ = question("look at the details that were kept", "GET 206 `s` bytes 0-0/12 etag date $details") { => looked(f) }

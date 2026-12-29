@@ -50,10 +50,10 @@ priv fn gcs_change(config: Config, token: str, change: shunt.Writer.Change) -> O
         "0"
     }
     let request = if change.bytes is .Some(bytes) {
-        let object = if change.like is .Some((origin, known)) { details_of(config, token, origin, known)? } else { Object {} }
+        let object = if change.like is .Some(old) { details_of(config, token, old)? } else { Object {} }
         let condition = "ifGenerationMatch=${encoded(expected)}"
         // Somebody can change the details, too, and the file keeps its version.
-        if change.like is .Some((origin, _)) && origin.address == change.file.address && origin.name == change.file.name && !object.metageneration.is_empty() { condition.push("&ifMetagenerationMatch=${encoded(object.metageneration)}") }
+        if change.like is .Some(old) && old.file.address == change.file.address && old.file.name == change.file.name && !object.metageneration.is_empty() { condition.push("&ifMetagenerationMatch=${encoded(object.metageneration)}") }
         upload(config, place.bucket, Object { name, crc32c: crc32c(bytes), metageneration: "", ..object }, condition, bytes)?
     } else {
         http.ClientRequest.delete(storage_url(config, "storage", place.bucket, "o/${encoded(name)}?ifGenerationMatch=${encoded(expected)}"))
@@ -103,9 +103,11 @@ priv fn ask_of_known(config: Config, token: str, file: shunt.Source.Place, quest
     ask(config, token, storage_url(config, "storage", place.bucket, "o/${encoded(name)}?$question")) catch { why => fail shunt.https.gone_is_changed(why) }
 }
 
-priv fn details_of(config: Config, token: str, origin: shunt.Source.Place, known: shunt.Source.Described) -> Object needs { http.Client } fails { shunt.Source.Error } {
-    let text = ask_of_known(config, token, origin, "fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata,metageneration&generation=${encoded(known.version ?? "")}")?
-    std.json.decode<Object>(text) catch { _ => fail .BadReply("no details of the file") }
+priv fn details_of(config: Config, token: str, old: shunt.Writer.Like) -> Object needs { http.Client } fails { shunt.Source.Error } {
+    let text = ask_of_known(config, token, old.file, "fields=contentType,cacheControl,contentDisposition,contentLanguage,metadata,metageneration&generation=${encoded(old.known.version ?? "")}")?
+    let object = std.json.decode<Object>(text) catch { _ => fail .BadReply("no details of the file") }
+    if !old.is_same { object.metadata.retain { name, _ => !shunt.https.is_about_content(name) } }
+    object
 }
 
 /// Compares with the MD5 that Google keeps for every file that was sent in one piece. Its CRC32C is too short to

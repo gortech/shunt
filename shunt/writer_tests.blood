@@ -98,12 +98,12 @@ pub layer Writer.Scripted(server: Shared<Mutex<Server>>): Writer needs { Writer 
             limits
         }
     }
-    fn start_parts(file: Source.Place, like: Option<(Source.Place, Source.Described)>) -> str fails { Source.Error } {
+    fn start_parts(file: Source.Place, like: Option<Writer.Like>) -> str fails { Source.Error } {
         Shared.with_mutex(server) { mut s =>
             let is_lost = step(mut s, "start ${file.name}")?
             let key = "u${s.writer.steps.len()}"
             s.writer.uploads.insert(key.clone(), Map.new())
-            if like is .Some((origin, _)) { s.writer.likes.push("${file.name}<${origin.name}") }
+            if like is .Some(old) { s.writer.likes.push("${file.name}<${old.file.name}${if old.is_same { "" } else { ", changed" }}") }
             answer_to(is_lost)?
             key
         }
@@ -229,7 +229,7 @@ priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Descr
     }
     set_file(mut s, name, change.bytes)
     s.writer.done.push("${if change.bytes is .None { "delete" } else { "put" }} $name")
-    if change.like is .Some((origin, _)) { s.writer.likes.push("$name<${origin.name}") }
+    if change.like is .Some(old) { s.writer.likes.push("$name<${old.file.name}${if old.is_same { "" } else { ", changed" }}") }
     let after = version_at(s, name)
     if std.mem.take(mut s.writer.after_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
     if s.writer.answers_to_lose > 0 {

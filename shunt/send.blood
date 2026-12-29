@@ -7,7 +7,7 @@ priv struct Outgoing {
     file: Source.Place
     load: Load
     /// The file whose details go along, unless it is the one that is replaced.
-    like: Option<(Source.Place, Source.Described)> = .None
+    like: Option<Writer.Like> = .None
     /// What must be there now. Without it, what the program has seen last.
     was: Option<Seen> = .None
 }
@@ -16,7 +16,7 @@ priv struct Outgoing {
 /// file take turns. Files in `leaving` are about to be deleted, so they do not stand in the way.
 priv fn send(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move out: Outgoing, leaving: Set<str> = Set.new()) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     if folders.checks[out.folder].together is .Some(_) {
-        let origin = out.like.clone().map { move found => found.0 }
+        let origin = out.like.clone().map { move found => found.file }
         return send_together(folders, log, state, op, [Parcel { folder: out.folder, path: out.path.clone(), file: out.file.clone(), load: std.mem.replace(mut out.load, .Gone), origin, was: out.was.clone() }])?
     }
     let turn = object_key(out.file)
@@ -44,9 +44,9 @@ priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
         _ => .None,
     }
     let like = match (out.like, was) {
-        (.Some((origin, known)), _) if origin.source == file.source => Option<(Source.Place, Source.Described)>.Some((origin.clone(), known.clone())),
-        (_, .Some(known)) if !deletes => Option<(Source.Place, Source.Described)>.Some((file.clone(), known.clone())),
-        _ => Option<(Source.Place, Source.Described)>.None,
+        (.Some(origin), _) if origin.file.source == file.source => Option<Writer.Like>.Some(origin.clone()),
+        (_, .Some(known)) if !deletes => Option<Writer.Like>.Some(Writer.Like { file: file.clone(), known: known.clone(), is_same: false }),
+        _ => Option<Writer.Like>.None,
     }
     let size = size_of_load(state, out.load)
     let base = base_of_load(state, out.load)
@@ -107,7 +107,7 @@ priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
 }
 
 /// A function of its own, because Blood 0.0.26 otherwise does not build programs with several such sources.
-priv fn start_upload(folder: Folder, file: Source.Place, like: Option<(Source.Place, Source.Described)>) -> str needs { std.sys.Clock, Source, Writer } fails { Source.Error } {
+priv fn start_upload(folder: Folder, file: Source.Place, like: Option<Writer.Like>) -> str needs { std.sys.Clock, Source, Writer } fails { Source.Error } {
     ask_again(folder) { => try Writer.start_parts(file, like) }?
 }
 

@@ -3,7 +3,7 @@ namespace shunt
 /// One change of a set, ready to be sent. Its files stay in the state until all are.
 priv struct Departure {
     node: Node
-    like: Option<(Source.Place, Source.Described)>
+    like: Option<Writer.Like>
     /// See [[goes_alone]].
     alone: bool
 }
@@ -163,13 +163,13 @@ priv fn hand_over(mut s: State, parent: u64, changed: Vec<Node>, made: Vec<(Sour
 
 priv fn departures_of(folders: CheckedFolders, s: State, changed: Vec<Node>) -> Vec<Departure> {
     changed.map { node =>
-        let origin: Option<(Source.Place, Source.Described)> = .None
+        let origin: Option<Writer.Like> = .None
         let alone = false
         if node.draft is .Some(id) && s.drafts.get_view(id) is .Some(draft) {
             origin = draft.origin.clone()
             alone = goes_alone(folders.checks[node.folder], draft)
         }
-        let like = if origin is .Some((from, _)) && object_key(from) != object_key(node.file) { origin } else { Option<(Source.Place, Source.Described)>.None }
+        let like = if origin is .Some(from) && object_key(from.file) != object_key(node.file) { origin } else { Option<Writer.Like>.None }
         Departure { node: node.clone(), like, alone }
     }
 }
@@ -192,7 +192,7 @@ priv fn units_of(folders: CheckedFolders, list: Vec<Departure>) -> Vec<Unit> {
     }
     // The units that bring the content of a file to another name.
     let moved: Map<str, Vec<u64>> = Map.new()
-    for i in 0..list.len() { if list[i].like is .Some((from, _)) { moved.push_entry(object_key(from), unit_of[i]) } }
+    for i in 0..list.len() { if list[i].like is .Some(from) { moved.push_entry(object_key(from.file), unit_of[i]) } }
     for i in 0..list.len() {
         let node: view Node = list[i].node
         let at = unit_of[i]
@@ -227,7 +227,7 @@ priv fn steps_of(units: Vec<Unit>) -> Vec<Vec<u64>> {
 priv fn pack_departures(folders: CheckedFolders, state: Shared<Mutex<State>>, list: Vec<Departure>) -> Shipment needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     packed(folders, state, "publish", list.map { change =>
         let node: view Node = change.node
-        let origin = change.like.clone().map { move found => found.0 }
+        let origin = change.like.clone().map { move found => found.file }
         Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: load_of(node), origin, was: .Some(node.was.clone()) }
     })
 }

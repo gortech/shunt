@@ -172,6 +172,10 @@ priv fn shown_target(target: str) -> str {
     "${web.before}//${login.after}${web.after[host.len()..]}"
 }
 
+/// Whether a tool has noted this about the content of a file, or about its date, and not a person: rclone, s3cmd,
+/// s3fs or gsutil. Such a note is wrong for new content.
+pub fn is_about_content(note: str) -> bool { note is "mtime" | "atime" | "ctime" | "md5chksum" | "s3cmd-attrs" | "goog-reserved-file-mtime" | "goog-reserved-file-atime" }
+
 /// The reply's ETag. Only a strong one promises the same bytes; a weak one is no version.
 pub fn version(reply: http.ClientResponse) -> Option<str> {
     let tag = reply.headers.get("ETag") ?? ""

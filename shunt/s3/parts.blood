@@ -55,10 +55,10 @@ priv fn refuses_to_finish(config: Config, upload: shunt.Writer.Upload) -> bool n
     false
 }
 
-priv fn s3_start(config: Config, file: shunt.Source.Place, like: Option<(shunt.Source.Place, shunt.Source.Described)>) -> str needs { http.Client } fails { shunt.Source.Error } {
+priv fn s3_start(config: Config, file: shunt.Source.Place, like: Option<shunt.Writer.Like>) -> str needs { http.Client } fails { shunt.Source.Error } {
     let request = http.ClientRequest.post("${s3_url(config, file)?}?uploads=").with_bytes_body([])
     // MinIO refuses to copy parts into an upload that has announced checksums, so none are announced.
-    if like is .Some((origin, known)) { keep_details(config, mut request, origin, known)? }
+    if like is .Some(old) { keep_details(config, mut request, old)? }
     let reply = shunt.https.send_change(move request)?
     s3_refusal(reply)?
     shunt.https.check_change(reply, 200)?

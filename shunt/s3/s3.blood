@@ -53,7 +53,7 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
         provide { Signed(config) } { s3_limits(config, folder, sample)? }
     }
 
-    fn start_parts(file: shunt.Source.Place, like: Option<(shunt.Source.Place, shunt.Source.Described)>) -> str fails { shunt.Source.Error } {
+    fn start_parts(file: shunt.Source.Place, like: Option<shunt.Writer.Like>) -> str fails { shunt.Source.Error } {
         if file.source != name { return shunt.Writer.start_parts(file, like)? }
         provide { Signed(config) } { s3_start(config, file, like)? }
     }

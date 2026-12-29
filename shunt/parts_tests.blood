@@ -82,7 +82,7 @@ test "one changed byte sends one part, and the source copies the others" {
         assert count_of(asked, "copy") == 19 && asked.contains("send f 7")
         let (all, first, last) = downloaded(server)
         assert all <= TWO && first >= 7 * TWO && last <= 8 * TWO
-        assert Shared.with_mutex(server) { mut s => s.writer.likes.clone() } == ["f<f"]
+        assert Shared.with_mutex(server) { mut s => s.writer.likes.clone() } == ["f<f, changed"]
         // What was sent is what the program sees from now on.
         assert std.sys.Fs.read("/data/f")? == old
     }

@@ -70,7 +70,16 @@ pub struct Writer.Change {
     pub was: Option<Source.Described>
     /// The file at the same source whose details go along with the bytes: its content type, its caching
     /// rule, and the notes that people added. Without it, the service chooses its own default.
-    pub like: Option<(Source.Place, Source.Described)>
+    pub like: Option<Writer.Like>
+}
+
+/// The file whose details go along with new bytes.
+pub struct Writer.Like {
+    pub file: Source.Place
+    pub known: Source.Described
+    /// Whether the new bytes are the ones of this file. Otherwise, a checksum or a date that somebody noted for
+    /// the old ones must not go along.
+    pub is_same: bool
 }
 
 /// A file that is going to be changed together with others, as far as the source must know it to tell
@@ -157,7 +166,7 @@ pub shareable service Writer {
     fn limits(folder: Source.Place, sample: Option<(Source.Place, Source.Described)>) -> Writer.Limits fails { Source.Error };
 
     /// Starts an upload in parts, and returns its key. `like` is the same as in a [[Writer.Change]].
-    fn start_parts(file: Source.Place, like: Option<(Source.Place, Source.Described)>) -> str fails { Source.Error };
+    fn start_parts(file: Source.Place, like: Option<Writer.Like>) -> str fails { Source.Error };
 
     /// Brings one part, counted from 0, and returns what the source calls it. `Changed` or `Missing` mean that the
     /// file to copy from is not at that version any more.

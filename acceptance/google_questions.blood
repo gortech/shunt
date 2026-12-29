@@ -7,7 +7,7 @@ namespace acceptance
 priv fn at_google(address: str, name: str) -> shunt.Source.Place { shunt.Source.Place { source: "gcs", address: address.clone(), name: name.clone() } }
 
 priv fn saved_like_before(file: shunt.Source.Place, text: str, was: Option<shunt.Source.Described>) -> Option<shunt.Source.Described> needs { shunt.Writer } {
-    shunt.Writer.change(shunt.Writer.Change { file: file.clone(), bytes: .Some(std.bytes.of_str(text)), was: was.clone(), like: .Some((file.clone(), or_never(was))) }) catch { _ => .None }
+    shunt.Writer.change(shunt.Writer.Change { file: file.clone(), bytes: .Some(std.bytes.of_str(text)), was: was.clone(), like: .Some(shunt.Writer.Like { file: file.clone(), known: or_never(was), is_same: false }) }) catch { _ => .None }
 }
 
 /// Google takes one change a second for the same file.
