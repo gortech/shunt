@@ -1,0 +1,26 @@
+# Your own source
+
+You need only the package `shunt`, and no grants.
+
+Write a layer of `shunt.Source`. [acceptance/disk_source.blood](../acceptance/disk_source.blood) is a short example, without
+settings. In a package, call the layer `Source` and give it a `name` and a `Config`, like the packages here.
+
+- `describe` gives a file's size and version, and its date as `modified` if you know it. Give a version only if it changes
+  whenever the bytes do. When only a folder has the name, answer `Missing`.
+- `fetch` gives the bytes of the file or of a range, and the version they came from. A range can be as long as the file.
+- `list` gives what is directly in a folder. Without listings, answer `CannotList`.
+- `abilities` says what your source can do. shunt checks the folder options against it.
+- To make it writable, let the same layer also provide `shunt.Writer`. [shunt/writer.blood](../shunt/writer.blood) says what its
+  functions have to do. If `checks` gives a text for `together`, shunt hands over all files of a set at once, for one
+  step. A source that only reads does without.
+- Pass requests for other source names on to `shunt.Source`, and to `shunt.Writer`, in all of them. Write them all out: with `..`, shunt does not
+  notice that one is missing.
+- [When something fails](errors.md#when-something-fails) tells which failure to answer. `Busy` and `Refused` say nothing about the
+  file, and never answer `Missing` for them.
+- If the source works over HTTP, use the functions in [shunt/https/requests.blood](../shunt/https/requests.blood). They send
+  the requests and check that a reply holds exactly the bytes that were asked for. All packages here use them.
+- If the source itself uses `std.sys.Fs`, install it in a `provide` outside the one with `shunt.Remote`, and
+  `shunt.Folders` with it. `shunt.Folders` ends the chain of sources, so a second one inside would hide the sources
+  outside.
+- To use a source without `shunt.Remote`, such as in a test, install `shunt.Folders([])` with it.
+- Name a package `shunt_sftp`, not `shunt.sftp`: Blood reserves `shunt.` for this project.
