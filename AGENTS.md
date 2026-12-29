@@ -7,11 +7,12 @@ blood check                             # first: it finds most mistakes in secon
 blood test shunt/https -k "signed"      # one package, only tests with this text in their name
 blood test --skip-tag live --skip-tag bucket --skip-tag google --skip-tag huggingface --skip-tag s3    # before every commit
 blood test acceptance --tag live        # after a change to a source, needs internet
-acceptance/minio.sh                     # after a change to S3, needs Docker
+acceptance/local.sh                     # after a change to S3 or Hugging Face, needs Docker and uv
+acceptance/keys_test.sh                 # after a change to the scripts for real services
 acceptance/outside.sh                   # tests the last commit, so commit first
 ```
 
-- Do not run `acceptance/google.sh` or `acceptance/s3.sh` (they cost money), `acceptance/hugging_face.sh` or `acceptance/hugging_face_s3.sh` (they need the user's keys). Say when a change should be tested with them.
+- Do not run `acceptance/google.sh`, `acceptance/s3.sh`, `acceptance/hugging_face.sh` or `acceptance/hugging_face_s3.sh` unless the user asks: they cost money or use the user's keys. Never read these keys from the keyring. Say when a change should be tested with them.
 - Blood is a new language, so do not guess. Its reference is `~/.blood/toolchains/v<version>/share/skill/SKILL.md`, with the `toolchain` version from `workspace.blood`.
 
 ## What must stay true
