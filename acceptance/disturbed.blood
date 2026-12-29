@@ -1,0 +1,280 @@
+namespace acceptance
+
+// What the rules need to go wrong, made between shunt and a storage service. So the rules are the same for our fake
+// servers and for real ones.
+
+/// The text that takes the place of [[OLD]].
+pub const NEW: str = "newer text"
+
+/// A storage service with one folder, and all that can happen to it.
+pub shareable service World {
+    /// Brings it into this situation, now or after it has answered one more request. False when it cannot be in it.
+    fn bring(now: Situation, later: bool) -> bool;
+    fn cause(now: Trouble);
+    /// Whether that was in the way of anything since. If not, a rule has shown nothing.
+    fn has_happened() -> bool;
+    /// Only `f` with the text [[OLD]] and `sub/x` are there again.
+    fn reset();
+    /// The text of a file, whatever is the matter.
+    fn there(name: str) -> Option<str>;
+    fn before(req: http.ClientRequest) -> World.Next;
+    fn after(req: http.ClientRequest, reply: http.StubReply) -> http.StubReply;
+}
+
+/// What happens to a request.
+pub enum World.Next {
+    Send(http.ClientRequest)
+    Answer(http.StubReply)
+}
+
+pub struct World.State {
+    now: Situation = .Fine
+    next: Option<Situation> = .None
+    trouble: Trouble = .None
+    has_happened: bool = false
+    /// Another program has changed the files since they were last put back.
+    is_changed: bool = true
+}
+
+/// Where the files are, for another program. `kind` is `s3`, `google` or `hub`.
+pub struct World.Place {
+    pub kind: str
+    /// Hugging Face: such as `datasets/owner/name`. S3: the web address of the bucket, where anyone may change files.
+    /// Google: the same, because our fake of both has the same files.
+    pub at: str
+    /// Such as `rules/`.
+    pub folder: str = ""
+    /// Hugging Face knows no changes without a token.
+    pub token: str = ""
+    /// It gives the new bytes to whoever asks S3 for an old version. No server that we know does that, but shunt must
+    /// notice it.
+    pub ignores_versions: bool = false
+}
+
+pub layer Around(place: World.Place): World needs { Upstream } {
+    let state: Shared<Mutex<World.State>> = Shared.new_mutex<World.State>(World.State {})
+
+    fn bring(now: Situation, later: bool) -> bool {
+        if !can_be(place, now) { return false }
+        put_back(place, state)
+        if later { Shared.with_mutex(state) { mut s => s.next = .Some(now) } } else { begin(place, state, now) }
+        true
+    }
+    fn cause(now: Trouble) {
+        Shared.with_mutex(state) { mut s => s.has_happened = now is .Saved | .Deleted | .None }
+        match now {
+            .Saved => change_files(place, state, [("f", .Some(THEIRS)), ("n", .Some(THEIRS))]),
+            .Deleted => change_files(place, state, [("f", .None)]),
+            _ => Shared.with_mutex(state) { mut s => s.trouble = now },
+        }
+    }
+    fn has_happened() -> bool { Shared.with_mutex(state) { mut s => s.has_happened } }
+    fn reset() {
+        Shared.with_mutex(state) { mut s => s.is_changed = true }
+        put_back(place, state)
+    }
+    fn there(name: str) -> Option<str> { text_there(place, name) }
+    fn before(req: http.ClientRequest) -> World.Next {
+        Shared.with_mutex(state) { mut s =>
+            let next = on_the_way(place, s, req)
+            if next is .Answer(_) || s.trouble is .Refused { s.has_happened = true }
+            next
+        }
+    }
+    fn after(req: http.ClientRequest, reply: http.StubReply) -> http.StubReply {
+        let (now, next, is_lost) = Shared.with_mutex(state) { mut s =>
+            let is_lost = s.trouble is .LostAnswer && is_change(place.kind, req) && !(place.kind == "hub" && !req.url.contains("/commit/")) && reply is .Ok { status, .. } && status < 300
+            if is_lost {
+                s.trouble = .None
+                s.has_happened = true
+            }
+            let next = s.next.clone()
+            s.next = .None
+            (s.now, next, is_lost)
+        }
+        // What asks for an old version gets the new bytes.
+        assert !(place.ignores_versions && now is .SameSize | .Longer | .Shorter | .OnlyDate && reply is .Ok { status: 412, .. })
+        if next is .Some(situation) { begin(place, state, situation) }
+        if is_lost { cut_off() } else { spoiled(place.kind, now, req, reply) }
+    }
+}
+
+/// Between shunt and the [[Upstream]].
+pub layer Disturbed: Upstream needs { Upstream, World } {
+    fn answer(req: http.ClientRequest) -> http.StubReply {
+        match World.before(req) {
+            .Send(request) => World.after(req, Upstream.answer(request)),
+            .Answer(reply) => World.after(req, reply),
+        }
+    }
+}
+
+/// Google and Hugging Face have the version in the address, so they cannot ignore it. Hugging Face refuses whole
+/// repositories, and never single files. Both give a new version with every new date.
+priv fn can_be(place: World.Place, now: Situation) -> bool {
+    match now {
+        .NotAllowed | .GoneAndHidden => place.kind != "hub",
+        .OldVersionKept => place.kind != "s3",
+        .SameSize => place.kind == "s3" && place.ignores_versions,
+        .OnlyDate | .Longer | .Shorter => place.kind == "s3",
+        _ => true,
+    }
+}
+
+priv fn begin(place: World.Place, state: Shared<Mutex<World.State>>, now: Situation) needs { Upstream } {
+    let text: Option<Option<str>> = match now {
+        .NoFile | .GoneAndHidden => .Some(.None),
+        .Replaced | .OldVersionKept | .SameSize => .Some(.Some(NEW)),
+        .OnlyDate => .Some(.Some(OLD)),
+        .Longer => .Some(.Some("newer".repeat(14_000))),
+        .Shorter => .Some(.Some("new")),
+        _ => .None,
+    }
+    if text is .Some(content) { change_files(place, state, [("f", content.clone())]) }
+    Shared.with_mutex(state) { mut s => s.now = now }
+}
+
+priv fn put_back(place: World.Place, state: Shared<Mutex<World.State>>) needs { Upstream } {
+    let is_changed = Shared.with_mutex(state) { mut s =>
+        s.now = .Fine
+        s.next = .None
+        s.trouble = .None
+        s.is_changed
+    }
+    if !is_changed { return }
+    let changes: Vec<(str, Option<str>)> = []
+    let wanted: Vec<(str, Option<str>)> = [("f", .Some(OLD)), ("sub/x", .Some("x")), ("n", .None), ("new name", .None)]
+    for (name, text) in wanted { if text_there(place, name) != text { changes.push((name.clone(), text.clone())) } }
+    change_files(place, state, changes)
+    Shared.with_mutex(state) { mut s => s.is_changed = false }
+}
+
+priv fn by_another(place: World.Place, move req: http.ClientRequest, kind: str) -> http.ClientRequest {
+    let pairs: Vec<(str, str)> = [("Content-Type", kind.clone())]
+    if !place.token.is_empty() { pairs.push(("Authorization", "Bearer ${place.token}")) }
+    for (name, value) in pairs { req.headers.set(name, value) catch { _ => assert false } }
+    req
+}
+
+/// Another program saves these files, and deletes those without a text.
+priv fn change_files(place: World.Place, state: Shared<Mutex<World.State>>, changes: Vec<(str, Option<str>)>) needs { Upstream } {
+    if changes.is_empty() { return }
+    Shared.with_mutex(state) { mut s => s.is_changed = true }
+    if place.kind != "hub" {
+        for (name, text) in changes {
+            let url = "${place.at}/${place.folder}${std.text.replace(name, " ", "%20")}"
+            let req = if text is .Some(content) { http.ClientRequest.put(url).with_bytes_body(std.bytes.of_str(content)) } else { http.ClientRequest.delete(url) }
+            let reply = Upstream.answer(by_another(place, req, "text/plain"))
+            assert reply is .Ok { status: 200 | 204, .. }
+        }
+        return
+    }
+    let lines: Vec<str> = ["{\"key\":\"header\",\"value\":{\"summary\":\"by another program\"}}"]
+    for (name, text) in changes {
+        let path = std.json.encode("${place.folder}$name")
+        lines.push(if text is .Some(content) { "{\"key\":\"file\",\"value\":{\"path\":$path,\"encoding\":\"utf-8\",\"content\":${std.json.encode(content.clone())}}}" } else { "{\"key\":\"deletedFile\",\"value\":{\"path\":$path}}" })
+    }
+    let req = http.ClientRequest.post("https://huggingface.co/api/${place.at}/commit/main").with_bytes_body(std.bytes.of_str(std.text.join(lines, "\n")))
+    let reply = Upstream.answer(by_another(place, req, "application/x-ndjson"))
+    assert reply is .Ok { status: 200, .. }
+}
+
+priv fn text_there(place: World.Place, name: str) -> Option<str> needs { Upstream } {
+    let path = "${place.folder}${std.text.replace(name, " ", "%20")}"
+    let url = if place.kind == "hub" { "https://huggingface.co/${place.at}/resolve/main/$path" } else { "${place.at}/$path" }
+    let reply = Upstream.answer(by_another(place, http.ClientRequest.get(url), "text/plain"))
+    let .Ok { status, body, .. } = reply else { assert false; return .None }
+    assert status is 200 | 404
+    if status == 200 { .Some(std.text.from_utf8_lossy(body)) } else { .None }
+}
+
+priv fn is_change(kind: str, req: http.ClientRequest) -> bool {
+    let method = http.method_name(req.method)
+    match kind {
+        "hub" => req.url.contains("/preupload/") || req.url.contains("/commit/") || req.url.contains(".git/info/lfs/"),
+        _ => !(method is "GET" | "HEAD"),
+    }
+}
+
+priv fn is_listing(kind: str, req: http.ClientRequest) -> bool {
+    match kind { "s3" => req.url.contains("?list-type=2"), "google" => req.url.contains("/o?"), _ => req.url.contains("/tree/") } && http.method_name(req.method) == "GET"
+}
+
+/// S3 is asked about a file by its first byte, so that is no content yet.
+priv fn is_content(kind: str, req: http.ClientRequest) -> bool {
+    if http.method_name(req.method) != "GET" { return false }
+    match kind {
+        "s3" => !req.url.contains("?") && req.headers.get("Range") != .Some("bytes=0-0"),
+        "google" => req.url.contains("alt=media"),
+        _ => !req.url.contains("/api/"),
+    }
+}
+
+priv fn not_allowed(kind: str) -> http.StubReply {
+    match kind {
+        "s3" => s3_error(403, "AccessDenied"),
+        "google" => google_error(403, "x does not have storage.objects.get access to the Google Cloud Storage object."),
+        _ => hub_error(403, "You may only read"),
+    }
+}
+
+/// The same request with a key that nobody has. The service itself refuses it.
+priv fn with_wrong_key(kind: str, req: http.ClientRequest) -> http.ClientRequest {
+    let out = req.clone()
+    let was = req.headers.get("Authorization") ?? ""
+    let wrong = if kind == "s3" {
+        let rest = was.split_once("Credential=") catch { _ => return out }
+        "${rest.before}Credential=nobody${std.text.strip_prefix(rest.after, rest.after.split("/")[0]) ?? ""}"
+    } else { "Bearer wrong" }
+    out.headers.set("Authorization", wrong) catch { _ => assert false }
+    out
+}
+
+priv fn on_the_way(place: World.Place, s: World.State, req: http.ClientRequest) -> World.Next {
+    let kind = place.kind.clone()
+    // Whether `f` is a folder, S3 and Google say also to those who may not read it.
+    let asks_below_f = is_listing(kind, req) && asked_prefix(req.url) == "${place.folder}f/"
+    match s.now {
+        .NoConnection => return .Answer(cut_off()),
+        .BreaksOff => return .Answer(.BodyErr { status: 200, kind: .BodyRead { detail: "cut" } }),
+        .Busy(status) => return .Answer(said(status, [], "")),
+        .Refused => return .Send(with_wrong_key(kind, req)),
+        .NotAllowed => if !asks_below_f { return .Answer(not_allowed(kind)) },
+        .GoneAndHidden => if !asks_below_f && !(kind == "s3" && is_listing(kind, req)) { return .Answer(not_allowed(kind)) },
+        .SameSize | .Longer | .Shorter | .OnlyDate => if place.ignores_versions {
+            let request = req.clone()
+            request.headers.remove("If-Match")
+            return .Send(request)
+        },
+        _ => (),
+    }
+    let is_change = is_change(kind, req)
+    match s.trouble {
+        .NoConnection => .Answer(cut_off()),
+        .Refused => .Send(with_wrong_key(kind, req)),
+        .MayNotWrite if is_change => .Answer(not_allowed(kind)),
+        .Busy(status) if is_change && (kind != "hub" || req.url.contains("/commit/")) => .Answer(said(status, [], "")),
+        _ => .Send(req.clone()),
+    }
+}
+
+priv fn spoiled(kind: str, now: Situation, req: http.ClientRequest, reply: http.StubReply) -> http.StubReply {
+    let .Ok { status, headers, body } = reply else { return reply.clone() }
+    if status >= 300 { return reply.clone() }
+    let bytes = body.clone()
+    match now {
+        // Google and Hugging Face can keep old versions, but these are gone.
+        .NoFile | .Replaced if kind != "s3" && is_content(kind, req) && body == std.bytes.of_str(OLD) => return if kind == "hub" { hub_code(404, "EntryNotFound") } else { said(404, [], "No such object: b/f") },
+        .CutShort if is_content(kind, req) => bytes.truncate(body.len() - 1),
+        .WrongByte if is_content(kind, req) => bytes[body.len() - 1] = 33,
+        .WebPage if is_listing(kind, req) => bytes = std.bytes.of_str("<html>hello</html>"),
+        .OddName if is_listing(kind, req) => {
+            let end = match kind { "s3" => "/</Prefix>", "google" => "/\"", _ => "\"" }
+            bytes = std.bytes.of_str(std.text.replace(std.text.from_utf8_lossy(body), "sub$end", "f$end"))
+        },
+        _ => return reply.clone(),
+    }
+    let kept = headers.clone()
+    kept.remove("Content-Length")
+    .Ok { status, headers: kept, body: bytes }
+}

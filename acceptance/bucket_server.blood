@@ -5,12 +5,14 @@ namespace acceptance
 pub struct Bucket {
     pub files: Map<str, BucketFile> = Map.new()
     pub last_version: u64 = 1
-    pub trouble: Trouble = .None
     pub uploads: Map<str, BucketUpload> = Map.new()
     /// What this S3 service does differently from Amazon.
     pub odd: Odd = .Nothing
     /// What S3 was asked for, without the bucket.
     pub requests: Vec<str> = []
+    /// Google's old versions, by their number, when the bucket keeps them.
+    pub old: Map<u64, BucketFile> = Map.new()
+    pub keeps_old: bool = false
     /// The connection breaks at this request, before it arrives or after it was carried out, for once or for good.
     pub breaks: Option<(u64, bool, bool)> = .None
 }
@@ -69,28 +71,15 @@ pub fn save(mut b: Bucket, name: str, bytes: Vec<u8>) {
     keep_file(mut b, name, BucketFile { bytes: bytes.clone(), version: 0, etag })
 }
 
+priv fn put_away(mut b: Bucket, name: str) {
+    if b.keeps_old && b.files.lookup(name) is .Some(file) { b.old.insert(file.version, file.clone()) }
+}
+
 priv fn keep_file(mut b: Bucket, name: str, move file: BucketFile) {
+    put_away(mut b, name)
     b.last_version += 1
     file.version = b.last_version
     b.files.insert(name.clone(), file)
-}
-
-priv fn in_the_way(b: Bucket, forbidden: http.StubReply, refused: http.StubReply) -> Option<http.StubReply> {
-    match b.trouble {
-        .MayNotWrite => .Some(forbidden.clone()),
-        .Refused => .Some(refused.clone()),
-        .Busy(status) => .Some(said(status, [], "")),
-        _ => .None,
-    }
-}
-
-/// The answer to a change that was made.
-priv fn made(mut b: Bucket, fine: http.StubReply) -> http.StubReply {
-    if b.trouble is .LostAnswer {
-        b.trouble = .None
-        return .Err { kind: .Transport { detail: "cut" } }
-    }
-    fine.clone()
 }
 
 priv fn body_of(req: http.ClientRequest) -> Vec<u8> { if req.body is .Bytes { data } { data.clone() } else { [] } }
@@ -247,7 +236,7 @@ priv fn put_together(mut b: Bucket, req: http.ClientRequest, key: str, upload: B
     let etag = "${std.enc.hex_str(std.crypto.md5(sums))}-${upload.parts.len()}"
     keep_file(mut b, upload.name, BucketFile { bytes, version: 0, etag: "\"$etag\"", details: upload.details.clone() })
     let _ = b.uploads.remove(key)
-    made(mut b, said(200, [], "<CompleteMultipartUploadResult><ETag>&quot;$etag&quot;</ETag></CompleteMultipartUploadResult>"))
+    said(200, [], "<CompleteMultipartUploadResult><ETag>&quot;$etag&quot;</ETag></CompleteMultipartUploadResult>")
 }
 
 /// Only these keys are different: `nobody` does not exist, and `reader` may change nothing and not read `denied.txt`.
@@ -265,7 +254,6 @@ priv fn from_s3(mut b: Bucket, req: http.ClientRequest) -> http.StubReply {
 }
 
 priv fn with_a_reason(mut b: Bucket, req: http.ClientRequest) -> http.StubReply {
-    if b.trouble is .NoConnection { return .Err { kind: .Transport { detail: "cut" } } }
     let method = http.method_name(req.method)
     let name = ""
     let (path, query) = match try req.url.split_once("?") { .Ok(cut) => (cut.before.clone(), cut.after.clone()), .Err(_) => (req.url.clone(), "") }
@@ -280,16 +268,16 @@ priv fn with_a_reason(mut b: Bucket, req: http.ClientRequest) -> http.StubReply 
     }
     if !query.is_empty() { return about_upload(mut b, req, name, query) }
     if method is "PUT" | "DELETE" {
-        if in_the_way(b, s3_error(403, "AccessDenied"), s3_error(403, "InvalidAccessKeyId")) is .Some(reply) { return reply }
         if refused_change(b, req, name) is .Some(refusal) { return refusal }
         if method == "DELETE" {
+            put_away(mut b, name)
             let _ = b.files.remove(name)
-            return made(mut b, said(204, [], ""))
+            return said(204, [], "")
         }
         let bytes = body_of(req)
         let etag = "\"${std.enc.hex_str(std.crypto.md5(bytes))}\""
         keep_file(mut b, name, BucketFile { bytes, version: 0, etag: etag.clone(), details: details_in(req), has_sha256: req.headers.contains("x-amz-checksum-sha256") })
-        return made(mut b, said(200, [("ETag", etag)], ""))
+        return said(200, [("ETag", etag)], "")
     }
     let .Some(file) = b.files.lookup(name) else { return s3_error(404, "NoSuchKey") }
     if req.headers.get("If-Match") is .Some(asked) && asked != file.etag { return s3_error(412, "PreconditionFailed") }
@@ -360,7 +348,6 @@ priv fn said_text(status: u16, text: str) -> http.StubReply { said(status, [], t
 
 /// Any token is good except `wrong`, and none may look into the bucket `closed`.
 priv fn with_a_message(mut b: Bucket, req: http.ClientRequest) -> http.StubReply {
-    if b.trouble is .NoConnection { return .Err { kind: .Transport { detail: "cut" } } }
     let method = http.method_name(req.method)
     let bucket = req.url.split("/b/")[1].split("/")[0].clone()
     if req.headers.get("Authorization") == .Some("Bearer wrong") { return google_error(401, "Invalid Credentials") }
@@ -369,7 +356,6 @@ priv fn with_a_message(mut b: Bucket, req: http.ClientRequest) -> http.StubReply
     let no_permission = google_error(403, "x does not have storage.objects.$right access to the Google Cloud Storage object.")
     if bucket == "closed" { return no_permission }
     if method is "POST" | "DELETE" {
-        if in_the_way(b, no_permission, google_error(401, "Invalid Credentials")) is .Some(reply) { return reply }
         let expected = std.num.parse_u64(question_in(req.url, "ifGenerationMatch") ?? "") ?? return google_error(400, "no condition")
         let sent: Option<(str, BucketFile)> = .None
         if method == "POST" { sent = .Some(uploaded(body_of(req)) ?? return google_error(400, "not two parts")) }
@@ -377,12 +363,13 @@ priv fn with_a_message(mut b: Bucket, req: http.ClientRequest) -> http.StubReply
         let there: u64 = if b.files.lookup(name) is .Some(file) { file.version } else { 0 }
         if there != expected { return if method == "DELETE" && there == 0 { google_error(404, "No such object: $bucket/$name") } else { google_error(412, "conditionNotMet") } }
         let .Some((_, file)) = sent else {
+            put_away(mut b, name)
             let _ = b.files.remove(name)
-            return made(mut b, said(204, [], ""))
+            return said(204, [], "")
         }
         keep_file(mut b, name, file)
         let kept = b.files.get(name) catch { _ => return google_error(500, "it is not there") }
-        return made(mut b, said(200, [], about(kept, req.url)))
+        return said(200, [], about(kept, req.url))
     }
     if req.url.contains("/o?") {
         let (names, next) = page_of(entries_below(b, asked_prefix(req.url)), question_in(req.url, "maxResults"), question_in(req.url, "pageToken"))
@@ -394,9 +381,14 @@ priv fn with_a_message(mut b: Bucket, req: http.ClientRequest) -> http.StubReply
     }
     let name = google_name(req.url)
     let missing = google_error(404, "No such object: $bucket/$name")
+    if b.old.lookup(std.num.parse_u64(question_in(req.url, "generation") ?? "") ?? 0) is .Some(file) { return google_file(req, file) }
     let .Some(file) = b.files.lookup(name) else { return missing }
     if (question_in(req.url, "generation") ?? "${file.version}") != "${file.version}" { return missing }
     if (question_in(req.url, "ifGenerationMatch") ?? "${file.version}") != "${file.version}" { return google_error(412, "conditionNotMet") }
+    google_file(req, file)
+}
+
+priv fn google_file(req: http.ClientRequest, file: BucketFile) -> http.StubReply {
     if !req.url.contains("alt=media") { return said(200, [], about(file, req.url)) }
     part_of(req, file.bytes, [("x-goog-generation", "${file.version}"), ("x-goog-hash", "crc32c=${google_sum(file.bytes)}")])
 }

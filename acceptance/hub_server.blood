@@ -7,7 +7,8 @@ pub struct Hub {
     pub history: Vec<Map<str, HubFile>> = [Map.new()]
     pub messages: Vec<str> = []
     pub storage: Map<str, Vec<u8>> = Map.new()
-    pub trouble: Trouble = .None
+    /// The connection breaks after the next commit was made, once.
+    pub loses_answer: bool = false
     /// Every request that arrived.
     pub asked: Vec<str> = []
     /// Breaks the connection at the request with this number, before or after the server has acted.
@@ -73,7 +74,6 @@ priv fn text_of(req: http.ClientRequest) -> str {
 priv fn cut_off() -> http.StubReply { .Err { kind: .Transport { detail: "cut" } } }
 
 priv fn from_hub(mut h: Hub, req: http.ClientRequest) -> http.StubReply {
-    if h.trouble is .NoConnection { return cut_off() }
     let number = h.asked.len()
     h.asked.push("${http.method_name(req.method)} ${req.url}")
     let meanwhile = h.meanwhile.clone()
@@ -126,30 +126,19 @@ priv fn answer_of_hub(mut h: Hub, req: http.ClientRequest) -> http.StubReply {
         },
         "tree" => hub_tree(h.history[commit], name, req.url),
         "preupload" => {
-            if may_change(h) is .Some(refusal) { return refusal }
             let asked = std.json.decode<HubSamples>(text_of(req)) catch { _ => return hub_error(400, "no files") }
             let modes = asked.files.map { file => "{\"path\":${std.json.encode(file.path.clone())},\"uploadMode\":\"${if file.size >= HUB_LARGE { "lfs" } else { "regular" }}\",\"shouldIgnore\":false}" }
             said(200, [], "{\"files\":[${std.text.join(modes, ",")}]}")
         },
         "commit" => {
-            if may_change(h) is .Some(refusal) { return refusal }
-            if h.trouble is .Busy(status) { return hub_error(status, "not now") }
             let reply = make_commit(mut h, text_of(req))
-            if h.trouble is .LostAnswer && reply is .Ok { status: 200, .. } {
-                h.trouble = .None
+            if h.loses_answer && reply is .Ok { status: 200, .. } {
+                h.loses_answer = false
                 return cut_off()
             }
             reply
         },
         _ => hub_error(404, "no such question"),
-    }
-}
-
-priv fn may_change(h: Hub) -> Option<http.StubReply> {
-    match h.trouble {
-        .MayNotWrite => .Some(hub_error(403, "You may only read")),
-        .Refused => .Some(hub_error(401, "Invalid credentials")),
-        _ => .None,
     }
 }
 
@@ -241,7 +230,7 @@ priv fn hub_tree(files: Map<str, HubFile>, folder: str, url: str) -> http.StubRe
 
 priv fn hub_file(h: Hub, req: http.ClientRequest, place: str) -> http.StubReply {
     let cut = place.split_once("/") catch { _ => return hub_error(404, "no name") }
-    let commit = std.num.parse_u64(cut.before) ?? NOWHERE
+    let commit = if cut.before == "main" { h.history.len() - 1 } else { std.num.parse_u64(cut.before) ?? NOWHERE }
     if commit >= h.history.len() { return hub_code(404, "EntryNotFound") }
     let .Some(file) = h.history[commit].lookup(cut.after) else { return hub_code(404, "EntryNotFound") }
     let oid = std.enc.hex_32(std.crypto.sha256(file.bytes))
@@ -250,7 +239,6 @@ priv fn hub_file(h: Hub, req: http.ClientRequest, place: str) -> http.StubReply 
 }
 
 priv fn lfs_batch(h: Hub, text: str) -> http.StubReply {
-    if may_change(h) is .Some(refusal) { return refusal }
     let asked = std.json.decode<HubBatch>(text) catch { _ => return hub_error(400, "no objects") }
     let answers = asked.objects.map { one =>
         let actions = if h.storage.contains(one.oid) { "" } else { ",\"actions\":{\"upload\":{\"href\":\"https://storage.test/${one.oid}?signature=x\"},\"verify\":{\"href\":\"https://huggingface.co/datasets/o/n/verify/${one.oid}\"}}" }

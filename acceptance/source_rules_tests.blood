@@ -65,11 +65,8 @@ test "a setting that is given but empty is an error that names it, and no reques
     }
 }
 
-/// The text that takes the place of [[OLD]].
-const NEW: str = "newer text"
-
+/// A website, which is no storage service, so it has replies of its own.
 priv struct Server {
-    kind: str
     now: Situation = .Fine
     /// The situation after one more question.
     next: Option<Situation> = .None
@@ -78,7 +75,7 @@ priv struct Server {
 priv layer Scripted(server: Shared<Mutex<Server>>): http.Client needs { http.Client, http.ClientStubCtrl } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
         let reply = Shared.with_mutex(server) { mut s =>
-            let reply = reply_of(s.kind, s.now, req)
+            let reply = web_reply(s.now, req)
             if s.next is .Some(next) {
                 s.now = next
                 s.next = .None
@@ -91,21 +88,9 @@ priv layer Scripted(server: Shared<Mutex<Server>>): http.Client needs { http.Cli
     ..
 }
 
-priv fn reply_of(kind: str, now: Situation, req: http.ClientRequest) -> http.StubReply {
-    if now is .NoConnection { return .Err { kind: .Transport { detail: "cut" } } }
-    if now is .BreaksOff { return .BodyErr { status: 200, kind: .BodyRead { detail: "cut" } } }
-    if now is .Busy(status) { return said(status, [], "") }
-    match kind {
-        "web" => web_reply(now, req),
-        "s3" => s3_reply(now, req),
-        "gcs" => gcs_reply(now, req),
-        _ => hf_reply(now, req),
-    }
-}
-
 priv fn text_in(now: Situation) -> str {
     match now {
-        .Replaced | .SameSize | .OldVersionKept => NEW,
+        .Replaced | .SameSize => NEW,
         .Longer => "newer".repeat(14_000),
         .Shorter => "new",
         _ => OLD,
@@ -135,12 +120,14 @@ priv fn bytes_reply(now: Situation, req: http.ClientRequest, pairs: Vec<(str, st
     let end = std.num.min(last + 1, text.len())
     let headers = pairs.clone()
     headers.push(("Content-Range", "bytes $from-${end - 1}/${text.len()}"))
-    // S3 is asked about a file by its first byte.
-    said(206, headers, if end == 1 { text[..1].clone() } else { damaged(now, text[from..end].clone()) })
+    said(206, headers, damaged(now, text[from..end].clone()))
 }
 
 priv fn web_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
     match now {
+        .NoConnection => cut_off(),
+        .BreaksOff => .BodyErr { status: 200, kind: .BodyRead { detail: "cut" } },
+        .Busy(status) => said(status, [], ""),
         .NoFile => said(404, [], ""),
         .NotAllowed | .GoneAndHidden => said(403, [], ""),
         .Refused => said(401, [], ""),
@@ -148,89 +135,10 @@ priv fn web_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
     }
 }
 
-priv fn s3_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
-    let of_folder = req.url.contains("?list-type=2")
-    let in_f = req.url.contains("prefix=f")
-    let refusal: (u16, str) = match now {
-        .Refused => (403, "InvalidAccessKeyId"),
-        .NoFile if !of_folder => (404, "NoSuchKey"),
-        .GoneAndHidden if !of_folder => (403, "AccessDenied"),
-        .NotAllowed if !in_f => (403, "AccessDenied"),
-        _ => (0, ""),
-    }
-    if refusal.0 != 0 { return said(refusal.0, [], "<Error><Code>${refusal.1}</Code></Error>") }
-    if !of_folder { return file_reply(now, req) }
-    if now is .WebPage { return said(200, [], "<html>hello</html>") }
-    let names = if in_f { "" } else { "<Contents><Key>f</Key></Contents><CommonPrefixes><Prefix>${if now is .OddName { "f" } else { "sub" }}/</Prefix></CommonPrefixes>" }
-    said(200, [], "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>false</IsTruncated>$names</ListBucketResult>")
-}
-
-priv fn version_of_f(now: Situation, old_one: bool) -> Option<str> {
-    if !old_one { return .Some(text_in(now)) }
-    if now is .NoFile | .Replaced { .None } else { .Some(OLD) }
-}
-
-priv fn gcs_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
-    let url: view str = req.url
-    let of_folder = url.contains("/o?")
-    let in_f = url.contains("prefix=f")
-    let refusal: (u16, str) = match now {
-        .Refused => (401, "Invalid Credentials"),
-        .NotAllowed | .GoneAndHidden if !in_f => (403, "x does not have storage.objects.get access to the object."),
-        .NoFile if !of_folder => (404, "No such object: b/f"),
-        _ => (0, ""),
-    }
-    if refusal.0 != 0 { return said(refusal.0, [], "{\"error\":{\"message\":\"${refusal.1}\"}}") }
-    if of_folder {
-        if now is .WebPage { return said(200, [], "<html>hello</html>") }
-        let names = if in_f { "" } else { ",\"items\":[{\"name\":\"f\"}],\"prefixes\":[\"${if now is .OddName { "f" } else { "sub" }}/\"]" }
-        return said(200, [], "{\"kind\":\"storage#objects\"$names}")
-    }
-    if !url.contains("alt=media") {
-        let text = text_in(now)
-        return said(200, [], "{\"size\":\"${text.len()}\",\"generation\":\"${if text == OLD { "1" } else { "2" }}\"}")
-    }
-    let old_one = url.contains("generation=1")
-    let .Some(text) = version_of_f(now, old_one) else { return said(404, [], "No such object: b/f") }
-    let sum: Vec<u8> = []
-    sum.push_u32_be(std.hash.crc32c(std.bytes.of_str(if old_one { OLD } else { text })))
-    bytes_reply(now, req, [("x-goog-generation", if old_one { "1" } else { "2" }), ("x-goog-hash", "crc32c=${std.enc.base64_str(sum, .Standard)}")], text)
-}
-
-priv fn hf_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
-    let url: view str = req.url
-    if now is .Refused { return said(401, [], "") }
-    let (old_commit, new_commit) = ("1".repeat(40), "2".repeat(40))
-    if url.contains("/tree/") {
-        if url.contains("/main/f") { return said(404, [("X-Error-Code", "EntryNotFound")], "") }
-        if now is .WebPage { return said(200, [], "<html>hello</html>") }
-        return said(200, [], "[{\"type\":\"file\",\"path\":\"f\",\"size\":1,\"oid\":\"$old_commit\"},{\"type\":\"directory\",\"path\":\"${if now is .OddName { "f" } else { "sub" }}\"}]")
-    }
-    if url.contains("/paths-info/") {
-        if now is .NoFile { return said(200, [], "[]") }
-        let text = text_in(now)
-        let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))
-        return said(200, [], "[{\"type\":\"file\",\"path\":\"f\",\"lfs\":{\"oid\":\"$hash\",\"size\":${text.len()}},\"lastCommit\":{\"id\":\"${if text == OLD { old_commit } else { new_commit }}\"}}]")
-    }
-    let .Some(text) = version_of_f(now, url.contains(old_commit)) else { return said(404, [("X-Error-Code", "EntryNotFound")], "") }
-    bytes_reply(now, req, [], text)
-}
-
-/// Google and Hugging Face have the version in the address, so they cannot ignore it. Hugging Face
-/// refuses whole repositories, and never single files. Both give a new version with every new date.
-priv fn can_be(kind: str, now: Situation) -> bool {
-    match now {
-        .NotAllowed | .GoneAndHidden => kind != "hf",
-        .OldVersionKept => kind is "gcs" | "hf",
-        .SameSize | .OnlyDate | .Longer | .Shorter => kind is "web" | "s3",
-        .WebPage | .OddName => kind != "web",
-        _ => true,
-    }
-}
-
 priv fn bring(server: Shared<Mutex<Server>>, now: Situation, later: bool) -> bool {
     Shared.with_mutex(server) { mut s =>
-        if !can_be(s.kind, now) { return false }
+        // It has no listings and no old versions.
+        if now is .OldVersionKept | .WebPage | .OddName { return false }
         s.now = if later { Situation.Fine } else { now }
         s.next = if later { .Some(now) } else { .None }
         true
@@ -238,7 +146,7 @@ priv fn bring(server: Shared<Mutex<Server>>, now: Situation, later: bool) -> boo
 }
 
 test "a website, with a token or without, follows the rules for every source" {
-    let server = Shared.new_mutex<Server>(Server { kind: "web" })
+    let server = Shared.new_mutex<Server>(Server {})
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
         provide { Scripted(server), shunt.Folders([]), Lister, shunt.https.Source("web", shunt.https.Config {}), shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new("t")) }) } {
@@ -251,33 +159,34 @@ test "a website, with a token or without, follows the rules for every source" {
 
 test "S3 follows the rules for every source" {
     assert NEW.len() == OLD.len()
-    let server = Shared.new_mutex<Server>(Server { kind: "s3" })
-    defer Shared.release_mutex<Server>(move server)
-    let config = shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }) }
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Folders([]), Lister, shunt.s3.Source("s3", config) } {
-            assert broken_rules("s3", "s3://b", "https://h.test") { now, later => bring(server, now, later) } == "not produced: Situation.OldVersionKept"
+    let bucket = new_bucket([])
+    defer Shared.release_mutex<Bucket>(move bucket)
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), BucketServer(bucket), Around(fake_bucket("s3")) } {
+        provide { Disturbed, ToUpstream, shunt.Folders([]), Lister, shunt.s3.Source("s3", amazon()) } {
+            assert broken_rules("s3", "s3://b", "https://h.test") { now, later => World.bring(now, later) } == "not produced: Situation.OldVersionKept"
         }
     }
 }
 
 test "Google follows the rules for every source" {
-    let server = Shared.new_mutex<Server>(Server { kind: "gcs" })
-    defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Folders([]), Lister, shunt.gcs.Source("gcs", shunt.gcs.Config { login: .Some(.Token(std.Redacted.new("t"))) }) } {
-            assert broken_rules("gcs", "gs://b", "s3://b") { now, later => bring(server, now, later) } == "not produced: Situation.Longer\nnot produced: Situation.OnlyDate\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
+    let bucket = Shared.new_mutex<Bucket>(Bucket { keeps_old: true })
+    defer Shared.release_mutex<Bucket>(move bucket)
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), BucketServer(bucket), Around(fake_bucket("google")) } {
+        provide { Disturbed, ToUpstream, shunt.Folders([]), Lister, shunt.gcs.Source("gcs", from_token("t")) } {
+            assert broken_rules("gcs", "gs://b", "s3://b") { now, later => World.bring(now, later) } == "not produced: Situation.Longer\nnot produced: Situation.OnlyDate\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
         }
     }
 }
 
+/// What a server for Hugging Face cannot do.
+const NOT_AT_HUB: str = "not produced: Situation.GoneAndHidden\nnot produced: Situation.Longer\nnot produced: Situation.NotAllowed\nnot produced: Situation.NotAllowed in a listing\nnot produced: Situation.OnlyDate\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
+
 test "Hugging Face follows the rules for every source" {
-    let server = Shared.new_mutex<Server>(Server { kind: "hf" })
-    defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Scripted(server), shunt.Folders([]), Lister, shunt.hf.Source("hf", shunt.hf.Config { token: .Some(std.Redacted.new("t")) }) } {
-            let none = "not produced: Situation.GoneAndHidden\nnot produced: Situation.Longer\nnot produced: Situation.NotAllowed\nnot produced: Situation.NotAllowed in a listing\nnot produced: Situation.OnlyDate\nnot produced: Situation.SameSize\nnot produced: Situation.Shorter"
-            assert broken_rules("hf", "hf://datasets/o/n", "s3://b") { now, later => bring(server, now, later) } == none
+    let hub = new_hub([])
+    defer Shared.release_mutex<Hub>(move hub)
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), HubServer(hub), Around(fake_hub()) } {
+        provide { Disturbed, ToUpstream, shunt.Folders([]), Lister, shunt.hf.Source("hf", hub_login()) } {
+            assert broken_rules("hf", "hf://datasets/o/n", "s3://b") { now, later => World.bring(now, later) } == NOT_AT_HUB
         }
     }
 }
@@ -286,17 +195,34 @@ const OTHER: str = "https://elsewhere.test"
 
 priv fn all_sources() -> Vec<(str, str)> { [("web", "https://h.test"), ("s3", "s3://b"), ("gcs", "gs://b"), ("hf", "hf://datasets/o/n")] }
 
-priv layer Redirecting(kind: str, status: u16): http.Client needs { http.Client, http.ClientStubCtrl } {
+/// The three services, and a website, with the file `f`.
+priv layer AllFakes(bucket: Shared<Mutex<Bucket>>, hub: Shared<Mutex<Hub>>): Upstream {
+    fn answer(req: http.ClientRequest) -> http.StubReply {
+        if req.url.starts_with("https://h.test/") { return web_reply(.Fine, req) }
+        if !req.url.starts_with("https://huggingface.co/") { return Shared.with_mutex(bucket) { mut b => answer_of_bucket(mut b, req) } }
+        // The other server that has the file asks for no token.
+        let known = req.clone()
+        known.headers.set("Authorization", "Bearer t") catch { _ => assert false }
+        Shared.with_mutex(hub) { mut h => from_hub(mut h, known) }
+    }
+}
+
+/// Every server sends shunt to [[OTHER]], which has the same files.
+priv layer Redirecting(status: u16): http.Client needs { Upstream, http.Client, http.ClientStubCtrl } {
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
-        http.ClientStubCtrl.set_default_reply(.Some(if !req.url.starts_with(OTHER) {
-            said(307, [("Location", "$OTHER/${std.text.join(req.url.split("/")[3..].to_vec(), "/")}")], "")
-        } else if status == 200 { reply_of(kind, .Fine, req) } else { said(status, [], "") }))
+        http.ClientStubCtrl.set_default_reply(.Some(if (try std.text.strip_prefix(req.url, "$OTHER/")) is .Ok(first) {
+            let there = req.clone()
+            there.url = "https://$first"
+            if status == 200 { Upstream.answer(there) } else { said(status, [], "") }
+        } else {
+            said(307, [("Location", "$OTHER/${std.text.strip_prefix(req.url, "https://") ?? ""}")], "")
+        }))
         http.Client.open(req)?
     }
     ..
 }
 
-priv fn redirected(redirects: bool, status: u16, op: str) -> Vec<(str, str, Vec<str>)> needs { NoNetwork, http.Client, http.ClientStubCtrl, std.sys.Fs } {
+priv fn redirected(redirects: bool, status: u16, op: str) -> Vec<(str, str, Vec<str>)> needs { NoNetwork, Upstream, http.Client, http.ClientStubCtrl, std.sys.Fs } {
     let secrets = ["t0ken", "keyid", "s3cret", "s3ssion", "Signature"]
     let keys = shunt.s3.Keys { id: "keyid", secret: std.Redacted.new("s3cret"), session_token: .Some(std.Redacted.new("s3ssion")) }
     let token = std.Redacted.new("t0ken")
@@ -305,7 +231,7 @@ priv fn redirected(redirects: bool, status: u16, op: str) -> Vec<(str, str, Vec<
         http.ClientStubCtrl.clear_requests()
         let folder = shunt.Folder { path: "/data", source: kind.clone(), address: address.clone(), forbidden_is_missing: true, retries: shunt.Folder.Retries { tries: 1 } }
         let got = provide {
-            Redirecting(kind, status), shunt.Folders([folder])
+            Redirecting(status), shunt.Folders([folder])
             shunt.https.Source("web", shunt.https.Config { token: .Some(token.clone()), redirects })
             shunt.s3.Source("s3", shunt.s3.Config { keys: .Some(keys.clone()), redirects })
             shunt.gcs.Source("gcs", shunt.gcs.Config { login: .Some(.Token(token.clone())), redirects })
@@ -326,7 +252,11 @@ priv fn redirected(redirects: bool, status: u16, op: str) -> Vec<(str, str, Vec<
 }
 
 test "another server that a source is redirected to gets no key, and decides nothing about the file" {
-    provide { NoNetwork, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
+    let bucket = new_bucket([("f", std.bytes.of_str(OLD))])
+    defer Shared.release_mutex<Bucket>(move bucket)
+    let hub = new_hub([("f", std.bytes.of_str(OLD))])
+    defer Shared.release_mutex<Hub>(move hub)
+    provide { NoNetwork, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), AllFakes(bucket, hub) } {
         for (op, good) in [("read", "old bytes"), ("exists", "true")] {
             for status in [200u16, 401, 403, 404] {
                 for (kind, got, leaked) in redirected(true, status, op) {
