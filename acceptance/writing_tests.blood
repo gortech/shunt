@@ -11,7 +11,7 @@ priv fn new_bucket(files: Vec<(str, Vec<u8>)>) -> Shared<Mutex<Bucket>> {
 }
 
 priv fn stored(bucket: Shared<Mutex<Bucket>>, name: str) -> Option<Vec<u8>> {
-    Shared.with_mutex(bucket) { mut b => if b.files.lookup(name) is .Some((bytes, _)) { .Some(bytes) } else { .None } }
+    Shared.with_mutex(bucket) { mut b => if b.files.lookup(name) is .Some(file) { .Some(file.bytes.clone()) } else { .None } }
 }
 
 priv fn amazon() -> shunt.s3.Config { shunt.s3.Config { keys: .Some(shunt.s3.Keys { id: "id", secret: std.Redacted.new("secret") }) } }

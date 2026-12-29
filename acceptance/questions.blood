@@ -1,0 +1,134 @@
+namespace acceptance
+
+// Single questions to a storage service, with the right answer to each. They go to our own fake servers and to real
+// ones, so that a fake that answers differently is noticed. The questions go through shunt's sources, so they are
+// exactly what shunt sends.
+
+/// Where the requests go: one of our fakes, or a real server. Layers on it see every request and can change the answer.
+pub shareable service Upstream {
+    fn answer(req: http.ClientRequest) -> http.StubReply;
+}
+
+pub layer RealServer: Upstream needs { http.Client } {
+    fn answer(req: http.ClientRequest) -> http.StubReply {
+        let reply = http.Client.execute(req) catch {
+            http.ClientError.Request { kind, .. } => return .Err { kind: kind.clone() },
+            other => return .Err { kind: .Transport { detail: other.describe() } },
+        }
+        .Ok { status: reply.status, headers: reply.headers.clone(), body: reply.body.clone() }
+    }
+}
+
+/// Sends what shunt asks to the [[Upstream]].
+pub layer ToUpstream: http.Client needs { Upstream, http.Client, http.ClientStubCtrl } {
+    let turn: Shared<Mutex<u64>> = Shared.new_mutex<u64>(0)
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let reply = Upstream.answer(req)
+        // In one go, so that two requests at the same time do not get each other's reply.
+        Shared.with_mutex(turn) { mut _ =>
+            http.ClientStubCtrl.set_default_reply(.Some(reply))
+            http.Client.open(req)?
+        }
+    }
+    ..
+}
+
+/// A server that is known to answer a question in another way, and why that is fine.
+pub struct Difference {
+    pub question: str
+    pub answer: str
+    pub why: str
+}
+
+/// Compares the answers of one server with the right ones.
+pub shareable service Quiz {
+    fn start();
+    fn hear(answer: str);
+    fn compare(question: str, want: str);
+    /// What was wrong, one per line. No line means that all is well.
+    fn result() -> str;
+    /// Before the next request with this text in its method and address, another program sends this one.
+    fn before(text: str, other: http.ClientRequest);
+    fn other_for(asked: str) -> Option<http.ClientRequest>;
+}
+
+pub struct Quiz.State {
+    heard: Vec<str> = []
+    wrong: Vec<str> = []
+    met: Vec<str> = []
+    other: Option<(str, http.ClientRequest)> = .None
+}
+
+pub layer Asking(server: str, differences: Vec<Difference>): Quiz {
+    let state: Shared<Mutex<Quiz.State>> = Shared.new_mutex<Quiz.State>(Quiz.State {})
+
+    fn start() { Shared.with_mutex(state) { mut s => s.heard.clear() } }
+    fn hear(answer: str) { Shared.with_mutex(state) { mut s => s.heard.push(answer.clone()) } }
+    fn compare(question: str, want: str) {
+        Shared.with_mutex(state) { mut s =>
+            let got = std.text.join(s.heard, "; ")
+            let known = differences.filter { one => one.question == question }
+            if known.is_empty() {
+                if got != want { s.wrong.push("$question: $server says `$got`, not `$want`") }
+            } else {
+                s.met.push(question.clone())
+                if got == want { s.wrong.push("$question: $server gives the right answer now, so this is no difference any more: ${known[0].why}") }
+                else if got != known[0].answer { s.wrong.push("$question: $server says `$got`, and not `${known[0].answer}` as before. `$want` is right") }
+            }
+        }
+    }
+    fn result() -> str {
+        Shared.with_mutex(state) { mut s =>
+            let lines = s.wrong.clone()
+            for one in differences { if !s.met.contains(one.question) { lines.push("${one.question}: nobody asked this, but $server is said to differ") } }
+            std.text.join(lines, "\n")
+        }
+    }
+    fn before(text: str, other: http.ClientRequest) { Shared.with_mutex(state) { mut s => s.other = .Some((text.clone(), other.clone())) } }
+    fn other_for(asked: str) -> Option<http.ClientRequest> {
+        Shared.with_mutex(state) { mut s =>
+            let found: Option<http.ClientRequest> = if s.other is .Some((text, other)) && asked.contains(text) { .Some(other.clone()) } else { .None }
+            if found is .Some(_) { s.other = .None }
+            found
+        }
+    }
+}
+
+/// Tells the [[Quiz]] every answer.
+pub layer Noted: Upstream needs { Upstream, Quiz } {
+    fn answer(req: http.ClientRequest) -> http.StubReply {
+        if Quiz.other_for("${http.method_name(req.method)} ${req.url}") is .Some(other) { let _ = Upstream.answer(other) }
+        let reply = Upstream.answer(req)
+        Quiz.hear(told_by_s3(req, reply))
+        reply
+    }
+}
+
+/// Does what the question is about, and compares the answers of the server with `want`. A question that sends nothing
+/// has no answer, so it is never right.
+pub fn question<T>(question: str, want: str, work: () -> T) -> T needs { Quiz } {
+    Quiz.start()
+    let got = work()
+    Quiz.compare(question, want)
+    got
+}
+
+/// Shows every line, because a failed test shows only the first few.
+pub fn is_right(result: str) -> bool needs { std.sys.Stdio } {
+    if !result.is_empty() { std.sys.Stdio.eprintln(result) }
+    result.is_empty()
+}
+
+/// What is between these tags in a text of XML.
+priv fn tagged(text: str, tag: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = text.split("<$tag>")
+    for i in 1..parts.len() { out.push(parts[i].split("</$tag>")[0].clone()) }
+    out
+}
+
+/// A short text itself, and how long a longer one is.
+priv fn in_short(body: Vec<u8>) -> str {
+    if body.len() <= 12 { "`${std.text.from_utf8_lossy(body)}`" } else { "${body.len()} bytes" }
+}
