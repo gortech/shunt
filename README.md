@@ -142,6 +142,8 @@ These reasons come from the source:
 
 Some servers do not say everything:
 
+- shunt asks a website about a file without fetching it first, with `HEAD`. If the site answers "not found" to that, the file
+  counts as missing, even if the site would send it.
 - A website answers "not found" for every file when the address of the folder is wrong, and some do so for
   [a wrong token](#access-tokens-retries-and-redirects).
 - An S3 bucket that may not be listed calls a deleted file "forbidden". With `forbidden_is_missing: true`, shunt reports

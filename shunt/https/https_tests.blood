@@ -342,3 +342,25 @@ test "a size of 0 is only believed when reading says the same" {
         }
     }
 }
+
+test "a website that refuses to talk about a file is asked for its first byte" {
+    let first_byte = reply(206, [("Content-Range", "bytes 0-0/9"), ("ETag", "\"v\"")], "a")?
+    let fine: Result<shunt.Source.Described, shunt.Source.Error> = .Ok(shunt.Source.Described { size: 9, version: .Some("\"v\"") })
+    let cases: Vec<(http.StubReply, http.StubReply, Result<shunt.Source.Described, shunt.Source.Error>, u64)> = [
+        (reply(405, [("Allow", "GET")], "")?, first_byte.clone(), fine.clone(), 2),
+        (reply(501, [], "")?, first_byte.clone(), fine, 2),
+        (reply(405, [], "")?, reply(404, [], "")?, .Err(.Missing), 2),
+        (reply(405, [], "")?, reply(403, [], "")?, .Err(.Forbidden), 2),
+        // Everything else is an answer.
+        (reply(404, [], "")?, first_byte.clone(), .Err(.Missing), 1),
+        (reply(403, [], "")?, first_byte.clone(), .Err(.Forbidden), 1),
+        (reply(302, [("Location", "/g")], "")?, first_byte.clone(), .Err(.BadReply("status 302, a redirect to /g")), 1),
+    ]
+    for (head, get, want, count) in cases {
+        let routes: Vec<http.StubRoute> = [http.StubRoute { method: .Some(.Head), matcher: .Any, reply: head.clone() }, http.StubRoute { method: .Some(.Get), matcher: .Any, reply: get.clone() }]
+        provide { http.Client.Stub(http.ClientStubConfig { routes }), shunt.Folders([]), Source("https", Config {}) } {
+            assert (try shunt.Source.describe(place("f"))) == want
+            assert http.ClientStubCtrl.request_count() == count
+        }
+    }
+}
