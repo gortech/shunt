@@ -66,7 +66,7 @@ test "a file that a set changes at any place is like a plain list of bytes" {
             let server = with_large("f", bytes)
             defer Shared.release_mutex<Server>(move server)
             if !large { writing(server) { mut w => w.checks = .Ok(Writer.Checks { replacing: true, deleting: true }) } }
-            provide { std.sys.MemFs, Folders([Folder { keep: keep.clone(), fetch: fetch.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            provide { std.sys.MemFs, Folders([Folder { keep: keep.clone(), fetch, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
                 let changes = start()
                 errdefer discard(move changes)
                 provide { Unsent(changes.inside()) } {

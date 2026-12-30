@@ -2,6 +2,7 @@
 
 ```
 blood pkg fetch                    # once, to download the packages
+blood lint                         # blood-lint.json has the rules that are off
 blood test --skip-tag live --skip-tag bucket --skip-tag google --skip-tag huggingface --skip-tag s3    # no internet needed
 blood test acceptance --tag live
 acceptance/local.sh                # S3 and Hugging Face on local servers, needs Docker on Linux and uv, but no account

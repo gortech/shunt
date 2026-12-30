@@ -9,10 +9,10 @@ permissions:
   contents: read
 
 jobs:
-  offline:
-    name: Offline tests
+  quality:
+    name: Quality
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,7 +21,19 @@ jobs:
       - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
       - run: blood pkg fetch
       - run: blood check
+      - run: blood lint
       - run: acceptance/outside.sh
+
+  offline:
+    name: Offline tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+      - run: blood pkg fetch
       # The live tests read public files and fail when a connection times out. The others need a server or an account.
       - run: blood test --skip-tag live --skip-tag bucket --skip-tag google --skip-tag huggingface --skip-tag s3
 
