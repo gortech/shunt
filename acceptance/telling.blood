@@ -99,11 +99,15 @@ priv fn run_program(mut t: Telling, stage: Shared<Mutex<Stage>>) needs { NoNetwo
 }
 
 /// What a folder has recorded, the next start of the program reads again, and may get nothing else. A set can read what
-/// it has made itself, which is not recorded.
+/// it has made itself, which is not recorded, and what the program changes is not recorded anymore.
 priv fn read_again_locked(mut t: Telling) {
     let again: Vec<Step> = []
     let depth: u64 = 0
     for past in t.ending.past {
+        if changes_something(past.act) {
+            let changed = paths_of(past.act).map { path => placed(t.memory.folders, path).1 }
+            again = again.filter { step => !(step.act is .Read { path } && changed.any { name => name.is_empty() || "${placed(t.memory.folders, path).1}/".starts_with("$name/") }) }
+        }
         match past.act {
             .Start => depth += 1,
             .Publish | .Discard => depth -= 1,

@@ -43,10 +43,9 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
         },
         .OtherSource => act is .Rename { from, to } && m.folders[placed(m.folders, from).0].source != m.folders[placed(m.folders, to).0].source,
         .Held(_) => act is .Publish && (is_other_failed || has_swapped(m)),
-        // What the program has changed itself was recorded only if it was read again.
         .NotLocked => paths.any { one =>
             let (i, name) = placed(m.folders, one)
-            m.folders[i].data is .Locked && !(m.kept.lookup(by_keeper(m, i, name)) is .Some(known) && !known.is_open && !m.own.contains(by_folder(i, name)))
+            m.folders[i].data is .Locked && !(m.kept.lookup(by_keeper(m, i, name)) is .Some(known) && !known.is_open)
         },
         // Without one, nothing was recorded.
         .Lockfile(_) => m.folders.any { folder => folder.data is .Locked },
