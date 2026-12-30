@@ -353,6 +353,10 @@ service cannot copy parts safely, all parts are sent. If it does not check for c
 file goes in one request, and one of more than 5 GB is refused. The test cannot show whether a service checks that a new file
 is not there yet, so shunt looks once more directly before it finishes one.
 
+Some services take only 1,000 parts for one file, such as Scaleway, so shunt sends no more than that to any of them. From about
+5 GB on, the parts are therefore larger there: about 100 MB for a file of 100 GB. A set sends up to 8 of them at once, which
+then needs about 800 MB of memory. On Amazon, 10,000 parts are allowed.
+
 In a bucket that encrypts with its own key (KMS), shunt cannot recognize its own file by the version. If the last answer gets
 lost, the result there is `MayHaveArrived`.
 

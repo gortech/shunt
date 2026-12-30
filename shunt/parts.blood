@@ -32,11 +32,10 @@ priv fn goes_alone(checks: Writer.Checks, draft: Draft) -> bool {
     !only_copies && goes_in_parts(checks, draft.size, false)
 }
 
-/// `smallest`, doubled until a file of this size does not have too many parts.
+/// `smallest`, unless a file of this size would have too many parts. Then it is the least number of full MiB.
 priv fn part_size(smallest: u64, most: u64, size: u64) -> u64 {
-    let part = smallest
-    while (size + part - 1) / part > most { part *= 2 }
-    part
+    let least = (size + most - 1) / most
+    if least <= smallest { smallest } else { (least + 1_048_575) / 1_048_576 * 1_048_576 }
 }
 
 priv fn base_of_load(state: Shared<Mutex<State>>, load: Load) -> Option<Base> {

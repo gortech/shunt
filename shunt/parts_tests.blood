@@ -499,3 +499,17 @@ test "a copy that was recorded can be made again in a locked run" {
         }
     }
 }
+
+test "parts are as small as the number of parts allows, in full MiB" {
+    let mib: u64 = 1_048_576
+    for (smallest, most, size, want) in [
+        (5 * mib, 1_000u64, 1u64, 5 * mib), (5 * mib, 1_000, 5_000 * mib, 5 * mib), (5 * mib, 1_000, 5_000 * mib + 1, 6 * mib),
+        (5 * mib, 1_000, 6_000_000_000, 6 * mib), (5 * mib, 10_000, 6_000_000_000, 5 * mib), (5 * mib, 1_000, 100_000_000_000, 96 * mib),
+        (5 * mib, 1_000, 5_000_000_000_000, 4_769 * mib), (COPIED_PART, 1_000, 2_000_000_000_000, 1_908 * mib),
+        // Smaller parts than that are only rounded up when there would be too many.
+        (TWO, 100, 100 * TWO, TWO), (TWO, 100, 100 * TWO + 1, mib),
+    ] {
+        let part = part_size(smallest, most, size)
+        assert part == want && (size + part - 1) / part <= most
+    }
+}

@@ -165,12 +165,12 @@ test "another service is tried out with an upload that is never finished" {
     let (refused, dropped) = (refusal(412, "PreconditionFailed"), reply(204, [], ""))
     let slow = refusal(503, "SlowDown")
     let cases: Vec<(Vec<http.StubReply>, bool, str)> = [
-        (with([refused.clone(), refused.clone(), dropped.clone()]), true, "copies Option.Some { value: true }"),
-        (with([refusal(404, "NoSuchKey"), dropped.clone()]), false, "copies Option.None"),
-        (with([refused.clone(), copied("\"c\""), dropped.clone()]), true, "copies Option.Some { value: false }"),
+        (with([refused.clone(), refused.clone(), dropped.clone()]), true, "1000 parts, copies Option.Some { value: true }"),
+        (with([refusal(404, "NoSuchKey"), dropped.clone()]), false, "1000 parts, copies Option.None"),
+        (with([refused.clone(), copied("\"c\""), dropped.clone()]), true, "1000 parts, copies Option.Some { value: false }"),
         // The file to copy from is gone, so nothing was tried out.
-        (with([refused.clone(), refusal(404, "NoSuchKey"), dropped.clone()]), true, "copies Option.None"),
-        (with([refused.clone(), refusal(501, "NotImplemented"), dropped.clone()]), true, "copies Option.Some { value: false }"),
+        (with([refused.clone(), refusal(404, "NoSuchKey"), dropped.clone()]), true, "1000 parts, copies Option.None"),
+        (with([refused.clone(), refusal(501, "NotImplemented"), dropped.clone()]), true, "1000 parts, copies Option.Some { value: false }"),
         // It has put the file together after all, so that is deleted.
         (with([put_together("\"e-1\""), dropped.clone(), dropped.clone()]), true, "no parts"),
         (with([put_together("\"e-1\""), refusal(403, "AccessDenied"), dropped.clone()]), true, "`.shunt-check-0`"),
@@ -185,7 +185,7 @@ test "another service is tried out with an upload that is never finished" {
     for (replies, asks, want) in cases {
         provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies), shunt.Folders([]), Source("s3", at_service()) } {
             let got = match try shunt.Writer.limits(place("s3://b/dir", ""), if asks { sample } else { Option<(shunt.Source.Place, shunt.Source.Described)>.None }) {
-                .Ok(limits) => if limits.parts is .Some(rules) { "copies ${rules.copies}" } else { "no parts" },
+                .Ok(limits) => if limits.parts is .Some(rules) { "${rules.most} parts, copies ${rules.copies}" } else { "no parts" },
                 .Err(why) => "$why",
             }
             assert got.contains(want) && http.ClientStubCtrl.request_count() == replies.len()
@@ -196,7 +196,7 @@ test "another service is tried out with an upload that is never finished" {
 
 test "Amazon is not tried out" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", on_amazon()) } {
-        assert (try shunt.Writer.limits(place("s3://b/dir", ""), .None)) is .Ok(shunt.Writer.Limits { at_once: 5_000_000_000, parts: .Some(shunt.Writer.PartRules { copies: .Some(true), .. }) })
+        assert (try shunt.Writer.limits(place("s3://b/dir", ""), .None)) is .Ok(shunt.Writer.Limits { at_once: 5_000_000_000, parts: .Some(shunt.Writer.PartRules { copies: .Some(true), most: 10_000 }) })
         assert http.ClientStubCtrl.request_count() == 0
     }
 }
