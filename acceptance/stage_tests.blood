@@ -1,0 +1,53 @@
+namespace acceptance
+
+priv fn new_stage(kind: str) -> Shared<Mutex<Stage>> { Shared.new_mutex<Stage>(Stage { kind: kind.clone(), bucket: Bucket { smallest_part: SMALL_PART } }) }
+
+/// Saves files in a set through two source names for one bucket, and tells every request and every version.
+priv fn published(count: u64, mishaps: Vec<Mishap>) -> Vec<str> needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } fails { shunt.Folder.Error } {
+    let stage = new_stage("s3")
+    defer Shared.release_mutex<Stage>(move stage)
+    let folders: Vec<shunt.Folder> = []
+    for source in ["one", "two"] { folders.push(shunt.Folder { path: "/$source", source: source.clone(), address: "s3://b", writes: .Delete, listing: true }) }
+    provide { std.sys.MemFs, Staged(stage) } {
+        provide { ToUpstream, shunt.Folders(folders), shunt.s3.Source("one", amazon()), shunt.s3.Source("two", amazon()), SmallParts, shunt.Remote } {
+            let changes = shunt.start()
+            provide { shunt.Unsent(changes.inside()) } {
+                let _ = try std.sys.Fs.write("/one/large", numbers(700_000))
+                for i in 1..count { let _ = try std.sys.write_text("/${if i % 2 == 0 { "one" } else { "two" }}/$i", "text $i") }
+            }
+            Shared.with_mutex(stage) { mut s => begin_step(mut s, mishaps.clone()) }
+            let _ = try shunt.publish(move changes)
+        }
+    }
+    Shared.with_mutex(stage) { mut s =>
+        let out = s.asked.map { asked => "${asked.moment} ${asked.what} ${asked.tricks}" }
+        for (name, all) in s.versions.entries() { for one in all { out.push("$name: ${one.maker} ${one.since} ${if one.bytes is .Some(bytes) { bytes.len() } else { 0 }}") } }
+        out
+    }
+}
+
+test "a set is always published in the same order" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            let few = published(3, [])?
+            assert few.any { line => line.starts_with("large: Maker.Shunt ") && line.ends_with(" 700000") }
+            assert few == published(3, [])?
+            // More than are sent at a time.
+            let many = published(40, [])?
+            assert many.len() > 80
+            assert many == published(40, [])?
+        }
+    }
+}
+
+test "the witness knows who has saved a file" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            let told = published(3, [Mishap { at: 1, trick: .Other { name: "9", bytes: .Some([1, 2]) } }])?
+            assert told.any { line => line.starts_with("9: Maker.Other") && line.ends_with(" 2") }
+            assert told.any { line => line.starts_with("1: Maker.Shunt") }
+        }
+    }
+}

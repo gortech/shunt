@@ -6,6 +6,8 @@ pub struct Bucket {
     pub files: Map<str, BucketFile> = Map.new()
     pub last_version: u64 = 1
     pub uploads: Map<str, BucketUpload> = Map.new()
+    /// The least bytes that every part except the last must have.
+    pub smallest_part: u64 = 5_242_880
     /// What this S3 service does differently from Amazon.
     pub odd: Odd = .Nothing
     /// What S3 was asked for, without the bucket.
@@ -226,7 +228,7 @@ priv fn put_together(mut b: Bucket, req: http.ClientRequest, key: str, upload: B
         let .Some(part) = upload.parts.lookup(i) else { return s3_error(400, "InvalidPart") }
         let sum = std.crypto.md5(part)
         if !text.contains("<PartNumber>$i</PartNumber><ETag>\"${std.enc.hex_str(sum)}\"</ETag>") { return s3_error(400, "InvalidPart") }
-        if i < upload.parts.len() && part.len() < 5_242_880 { return s3_error(400, "EntityTooSmall") }
+        if i < upload.parts.len() && part.len() < b.smallest_part { return s3_error(400, "EntityTooSmall") }
         bytes.append_cloned(part)
         sums.append_cloned(sum.to_vec())
     }
