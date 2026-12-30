@@ -134,6 +134,7 @@ test "an address without an owner and a name is refused" {
             ("hf://buckets/o/n", "not supported"),
             ("https://huggingface.co/o/n?token=s3cret", "not an hf:// address"),
             ("hf://bob:s3cret@o/n", "tokens belong in the settings"),
+            ("hf://bob:x/s3cret@o/n", "tokens belong in the settings"),
             ("hf://bob:s3cret@", "no owner"),
             ("hf://datasets/bob:s3cret@o/n", "tokens belong in the settings"),
         ] {

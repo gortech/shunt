@@ -116,7 +116,7 @@ priv fn hf_place(place: shunt.Source.Place) -> Place fails { shunt.Source.Error 
     }
     let (owner, tail) = cut_at(rest, "/")
     if !rest.contains("/") || owner.is_empty() { fail .BadAddress("no owner before the repository's name in the address") }
-    if owner.contains("@") { fail .BadAddress("the address has an `@` before the first `/`, but an owner has none in its name, and tokens belong in the settings") }
+    if owner.contains("@") || owner.contains(":") { fail .BadAddress("the owner in the address has an `@` or a `:`. No owner has these in its name, and tokens belong in the settings") }
     let (named, folder) = cut_at(tail, "/")
     let (repo, branch) = cut_at(named, "@")
     if repo.is_empty() { fail .BadAddress("no repository name after the owner in the address") }

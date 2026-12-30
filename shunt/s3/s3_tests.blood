@@ -90,7 +90,7 @@ test "an address names a bucket at the service, and a folder in it" {
         }
         provide { shunt.Folders([]), Source("s3", at_service()) } {
             http.ClientStubCtrl.clear_requests()
-            for address in ["s3://", "s3:///x", "https://bob:s3cret@s3.test/b", "b/csv?sig=s3cret", "s3://bob:s3cret@b/csv", "s3://bob:s3cret@b"] {
+            for address in ["s3://", "s3:///x", "https://bob:s3cret@s3.test/b", "b/csv?sig=s3cret", "s3://bob:s3cret@b/csv", "s3://bob:s3cret@b", "s3://bob:x/s3cret@b/csv"] {
                 for got in [(try shunt.Source.describe(place(address, "f"))).err(), (try shunt.Source.list(place(address, ""), .None)).err()] {
                     assert got is .Some(.BadAddress(text)) && text.contains("address") && !text.contains("s3cret") && !text.contains("bob")
                 }

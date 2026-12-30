@@ -172,7 +172,7 @@ priv fn s3_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) 
         // shortcut: only the other condition was tested, so a file that is added between this look and the end can be
         // replaced by a service that ignores this one. Test it when that is possible without changing a file.
         if upload.was is .None {
-            match try s3_describe(s3_url(config, upload.file)?, config.redirects) {
+            match try s3_describe(config, upload.file) {
                 .Ok(_) => return ours(config, upload, names)?,
                 .Err(.Missing | .Forbidden) => (),
                 .Err(why) => fail why,
@@ -190,7 +190,7 @@ priv fn s3_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) 
 // shortcut: with a KMS key, the version is not made from MD5 sums, so nobody knows after a lost answer. Compare in
 // another way when such buckets are used.
 priv fn ours(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
-    let now = s3_describe(s3_url(config, upload.file)?, config.redirects) catch { why => fail shunt.https.gone_is_changed(why) }
+    let now = s3_describe(config, upload.file) catch { why => fail shunt.https.gone_is_changed(why) }
     let sums = names.map { name => std.enc.hex_decode_vec(std.text.trim_matches(name, "\"")) ?? [] }
     if now.size == upload.size && now.version == .Some(s3_version(sums)) { now } else { fail .Changed }
 }

@@ -136,14 +136,15 @@ These reasons come from the source:
 | `Unreachable` | There was no complete answer, although shunt [tried again](#access-tokens-retries-and-redirects). | Check the connection, or try later. |
 | `Busy` | The server has too much to do, or a problem of its own, although shunt [tried again](#access-tokens-retries-and-redirects). | Try later, or set more tries. |
 | `BadReply` | The answer is damaged or something else than a file, such as [a redirect](#access-tokens-retries-and-redirects). | Look at the text beside it. |
-| `BadAddress` | The folder's address has the wrong form, or the source's `endpoint` or `region_name` is empty or wrong. | Correct the address or the setting. Keys and passwords do not belong in an address. |
+| `BadAddress` | The folder's address has the wrong form, the source's `endpoint` is no web address, or its `endpoint` or `region_name` is empty. | Correct the address or the setting. Keys and passwords do not belong in an address. |
 | `CannotList` | A local folder could not hold a name in the listing. | Rename the file. |
 | `NoSource` | No installed source has the name that the folder gives. | Install the source, or correct the name. |
 
 Some servers do not say everything:
 
-- shunt asks a website about a file without fetching it first, with `HEAD`. If the site answers "not found" to that, the file
-  counts as missing, even if the site would send it.
+- shunt first asks a website about a file with `HEAD`, which does not download it. If the site answers "not found" to that, the
+  file counts as missing, even if the site would send it.
+- If a website refuses `HEAD` and always sends whole files, shunt can only read files of up to 1 MiB there.
 - A website answers "not found" for every file when the address of the folder is wrong, and some do so for
   [a wrong token](#access-tokens-retries-and-redirects).
 - An S3 bucket that may not be listed calls a deleted file "forbidden". With `forbidden_is_missing: true`, shunt reports
@@ -226,9 +227,10 @@ the version that the program saw last. If it never looked at the file, that is t
 - It works for `write`, `write_text`, `write_atomic`, `write_durable`, `AtomicFile`, copying one file, and with `.Delete`
   also for `remove` and `rename`. Everything else needs [a set of changes](#many-changes-together), such as writing in
   the middle of a file, or deleting a whole folder.
-- On S3 and Google, a replaced, renamed or copied file keeps its content type, its caching rule and the notes that people
-  added to it. New content does not get the checksums and dates that rclone, s3cmd, s3fs or gsutil have noted for the old
-  one. Its tags, its own access rules, its storage class, its own encryption key and an S3 website redirect are lost.
+- On S3 and Google, a replaced or renamed file, or one that is copied within its source, keeps its content type, its
+  caching rule and the notes that people added to it. New content does not get the checksums and dates that rclone, s3cmd,
+  s3fs or gsutil have noted for the old one. Its tags, its own access rules, its storage class, its own encryption key and
+  an S3 website redirect are lost.
 - On S3, if somebody edits these details at the same moment as the program replaces the file, their edit is lost.
 - A file that already has the same content is not sent again.
 - If the answer to an upload gets lost, shunt looks whether the file has arrived.
@@ -355,9 +357,9 @@ service cannot copy parts safely, all parts are sent. If it does not check for c
 file goes in one request, and one of more than 5 GB is refused. The test cannot show whether a service checks that a new file
 is not there yet, so shunt looks once more directly before it finishes one.
 
-Some services take only 1,000 parts for one file, such as Scaleway, so shunt sends no more than that to any of them. From about
-5 GB on, the parts are therefore larger there: about 100 MB for a file of 100 GB. A set sends up to 8 of them at once, which
-then needs about 800 MB of memory. On Amazon, 10,000 parts are allowed.
+Some services take only 1,000 parts for one file, such as Scaleway, so shunt sends no more than that to every service
+except Amazon. From about 5 GB on, the parts are therefore larger there: about 100 MB for a file of 100 GB. A set sends up to
+8 of them at once, which then needs about 800 MB of memory. On Amazon, 10,000 parts are allowed.
 
 In a bucket that encrypts with its own key (KMS), shunt cannot recognize its own file by the version. If the last answer gets
 lost, the result there is `MayHaveArrived`.
@@ -373,7 +375,8 @@ so nobody can be faster. But not every service does:
   the condition for replacing, or gives no clear answer, the program does not start, and an empty file such as
   `.shunt-check-1735689600000000000` can be left in the folder. This test cannot show whether a service checks it for adding.
   It also asks only about a file that does not exist. To try a service with a real file as well, run `acceptance/s3.sh` from
-  shunt's repository with a bucket of yours.
+  shunt's repository with a bucket of yours. If it prints that the service says `PUT 200` to replacing an outdated version, do
+  not let programs write there.
 
 With `writes: .Delete`, the program does not start on a service like MinIO. With `strict: false`, it does: shunt then
 compares the version itself, directly before it deletes. If somebody saves the file in the short moment between the two,

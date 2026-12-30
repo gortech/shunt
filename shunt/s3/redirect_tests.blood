@@ -90,6 +90,18 @@ test "a redirect that names the right region is followed" {
     }
 }
 
+test "what another server has packed for sending is not taken for the file" {
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", Config { redirects: true, ..at_service() }) } {
+        for (where, is_own) in [("https://elsewhere.test/f", false), ("https://s3.test/b/other", true)] {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: where.clone() }, reply(206, [("Content-Encoding", "gzip"), ("Content-Range", "bytes 0-0/9"), ("ETag", "\"v1\"")], "a")))
+            answer(reply(307, [("Location", where.clone())], ""))
+            let got = try shunt.Source.describe(place("s3://b", "f"))
+            assert if is_own { got is .Ok(_) } else { got is .Err(.BadReply(text)) && text.contains("gzip") }
+        }
+    }
+}
+
 test "without that setting, a redirect is an error that says where it leads" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
         for next in [moved([]), moved([("x-amz-bucket-region", "us-east-1")])] {

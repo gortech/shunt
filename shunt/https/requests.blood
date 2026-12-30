@@ -17,6 +17,21 @@ pub fn file_url(address: str, name: str) -> str fails { shunt.Source.Error } {
     url
 }
 
+/// The bucket of an address such as `s3://bucket/folder`, and the name in the whole bucket.
+pub fn in_bucket(place: shunt.Source.Place, start: str) -> (str, str) fails { shunt.Source.Error } {
+    let path = std.text.strip_prefix(place.address, start) catch { _ => fail .BadAddress("not an address with $start at the start") }
+    let folder = std.text.strip_suffix(path, "/") ?? path.clone()
+    let whole = if place.name.is_empty() { folder } else { "$folder/${place.name}" }
+    let (bucket, name) = match try whole.split_once("/") {
+        .Ok(cut) => (cut.before.clone(), cut.after.clone()),
+        .Err(_) => (whole.clone(), ""),
+    }
+    if bucket.is_empty() { fail .BadAddress("no bucket in the address") }
+    // A password can have a `/`, and then the `@` comes after it.
+    if bucket.contains("@") || bucket.contains(":") { fail .BadAddress("the bucket in the address has an `@` or a `:`. No bucket has these in its name, and keys belong in the settings") }
+    (bucket, name)
+}
+
 /// Whether this can be the start of a web address, with nothing in it that could be a secret.
 pub fn is_plain_address(address: str) -> bool {
     let rest = std.text.strip_prefix(address, "https://") ?? std.text.strip_prefix(address, "http://") ?? return false
