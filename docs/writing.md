@@ -28,9 +28,10 @@ the version that the program saw last. If it never looked at the file, that is t
 - It works for `write`, `write_text`, `write_atomic`, `write_durable`, `AtomicFile`, copying one file, and with `.Delete`
   also for `remove` and `rename`. Everything else needs [a set of changes](#many-changes-together), such as writing in
   the middle of a file, or deleting a whole folder.
-- On S3 and Google, a replaced, renamed or copied file keeps its content type, its caching rule and the notes that people
-  added to it. Its tags, its own access rules, its storage class, its own encryption key and an S3 website redirect are
-  lost.
+- On S3 and Google, a replaced or renamed file, or one that is copied within its source, keeps its content type, its
+  caching rule and the notes that people added to it. New content does not get the checksums and dates that rclone, s3cmd,
+  s3fs or gsutil have noted for the old one. Its tags, its own access rules, its storage class, its own encryption key and
+  an S3 website redirect are lost.
 - On S3, if somebody edits these details at the same moment as the program replaces the file, their edit is lost.
 - A file that already has the same content is not sent again.
 - If the answer to an upload gets lost, shunt looks whether the file has arrived.
@@ -157,6 +158,10 @@ service cannot copy parts safely, all parts are sent. If it does not check for c
 file goes in one request, and one of more than 5 GB is refused. The test cannot show whether a service checks that a new file
 is not there yet, so shunt looks once more directly before it finishes one.
 
+Some services take only 1,000 parts for one file, such as Scaleway, so shunt sends no more than that to every service
+except Amazon. From about 5 GB on, the parts are therefore larger there: about 100 MB for a file of 100 GB. A set sends up to
+8 of them at once, which then needs about 800 MB of memory. On Amazon, 10,000 parts are allowed.
+
 In a bucket that encrypts with its own key (KMS), shunt cannot recognize its own file by the version. If the last answer gets
 lost, the result there is `MayHaveArrived`.
 
@@ -170,6 +175,9 @@ so nobody can be faster. But not every service does:
 - **Other services** are tested by shunt when the program starts, with a request that must be refused. If one ignores
   the condition for replacing, or gives no clear answer, the program does not start, and an empty file such as
   `.shunt-check-1735689600000000000` can be left in the folder. This test cannot show whether a service checks it for adding.
+  It also asks only about a file that does not exist. To try a service with a real file as well, run
+  [`acceptance/s3.sh`](development.md) from shunt's repository with a bucket of yours. If it prints that the service says
+  `PUT 200` to replacing an outdated version, do not let programs write there.
 
 With `writes: .Delete`, the program does not start on a service like MinIO. With `strict: false`, it does: shunt then
 compares the version itself, directly before it deletes. If somebody saves the file in the short moment between the two,
