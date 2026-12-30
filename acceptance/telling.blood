@@ -61,12 +61,13 @@ priv fn is_elsewhere(habit: Habit) -> bool { habit is .Elsewhere | .NoParts | .N
 pub fn told_to_the_end(story: Story, leaves_out: bool = true) -> Ending needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
     let stage = Shared.new_mutex<Stage>(stage_of(story))
     defer Shared.release_mutex<Stage>(move stage)
-    let odd = Shared.with_mutex(stage) { mut s => s.bucket.odd }
-    let t = Telling { story: story.clone(), memory: Memory { kind: story.kind.clone(), folders: story.folders.clone(), odd }, leaves_out }
+    let (odd, now) = Shared.with_mutex(stage) { mut s => (s.bucket.odd, s.moment) }
+    let t = Telling { story: story.clone(), memory: new_memory(story.kind, story.folders, odd, now), leaves_out }
     provide { std.sys.MemFs, Staged(stage) } {
         run_program(mut t, stage)
         if t.ending.breaches.is_empty() && t.ending.has_started && story.folders.any({ folder => folder.data is .Recording }) {
             read_again_locked(mut t)
+            Shared.with_mutex(stage) { mut s => begin_step(mut s, []) }
             run_program(mut t, stage)
         }
     }
@@ -149,7 +150,10 @@ priv fn go_on(mut t: Telling, stage: Shared<Mutex<Stage>>) needs { std.tasks.Tas
         }
         note_step(mut t, stage, t.before + number, step, told, from)
     }
-    while !insides.is_empty() { let _ = ended(mut t, mut sets, mut insides, false) }
+    while !insides.is_empty() {
+        let _ = ended(mut t, mut sets, mut insides, false)
+        Shared.with_mutex(stage) { mut s => end_level(mut t.memory, s.versions, false) }
+    }
     sets.drain_with { move changes => shunt.discard(move changes) }
 }
 

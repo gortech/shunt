@@ -23,7 +23,7 @@ priv fn read_as(number: u64) -> Told { .Bytes(bytes_of(content(number))) }
 
 /// Two folders with two source names for one bucket.
 priv fn two_folders(like: Story.Folder) -> Memory {
-    Memory { kind: "s3", folders: [Story.Folder { path: "/one", source: "one", ..like.clone() }, Story.Folder { path: "/two", source: "two", ..like.clone() }] }
+    new_memory("s3", [Story.Folder { path: "/one", source: "one", ..like.clone() }, Story.Folder { path: "/two", source: "two", ..like.clone() }], .Nothing, 1)
 }
 
 priv fn plain() -> Story.Folder { Story.Folder { path: "", source: "", address: "s3://b" } }
@@ -264,5 +264,5 @@ test "an unsure change explains a later error only until the program has looked"
     let unsure = Moment { from: 1, to: 4, act: saving("/one/a", 2), told: failed("/one/a", .MayHaveArrived(.Unreachable(""))), asked: [answered(2, "a"), sent(3, "a", [.AnswerLost])] }
     let changed = Moment { from: 5, to: 6, act: saving("/one/a", 3), told: failed("/one/a", .Source(.Changed)), asked: [sent(6, "a", [])] }
     assert broken(two_folders(plain()), history, [unsure.clone(), changed.clone()]) == ""
-    assert broken(two_folders(plain()), history, [unsure, Moment { from: 4, to: 5, act: reading("/one/a"), told: read_as(2) }, changed]) == "2 Rule.TrueReason"
+    assert broken(two_folders(plain()), history, [unsure, Moment { from: 4, to: 5, act: reading("/one/a"), told: read_as(2), asked: [answered(5, "a")] }, changed]) == "2 Rule.TrueReason"
 }

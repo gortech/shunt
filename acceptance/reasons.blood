@@ -28,10 +28,10 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
     match why {
         .Source(failure) => explains_failure(m, h, scene, act, paths, failure),
         // The change was sent, and nobody has said what became of it.
-        .MayHaveArrived(failure) => is_unsure(scene) && explains_failure(m, h, scene, act, paths, failure),
+        .MayHaveArrived(failure) => (is_unsure(scene) || m.odd is .CopiesWholeFiles | .FinishesAnyway) && explains_failure(m, h, scene, act, paths, failure),
         .BothNames(failure) => act is .Rename { to, .. } && during(h, placed(m.folders, to).1, scene.from, scene.to).any { i => content_at(h, placed(m.folders, to).1, i) is .Some(_) } && explains_failure(m, h, scene, act, paths, failure),
         .Exists => paths.any { one => is_in_the_way(m, h, scene, one) },
-        .NotSupported => paths.any({ one => is_in_the_way(m, h, scene, one) }) || (act is .Copy { from, to } && placed(m.folders, from).1 == placed(m.folders, to).1) || (act is .List { path } && !m.folders[placed(m.folders, path).0].listing),
+        .NotSupported => paths.any({ one => is_in_the_way(m, h, scene, one) }) || (act is .Copy { from, to } && placed(m.folders, from).1 == placed(m.folders, to).1) || (act is .List { path } && (!m.folders[placed(m.folders, path).0].listing || may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).1)),
         .NeedsChanges => m.levels.len() == 1 && paths.any { one => is_in_the_way(m, h, scene, one) },
         .ReadOnly => level == .Some(.Nothing),
         .LevelTooLow => match level {
@@ -44,8 +44,10 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
         .OtherSource => act is .Rename { from, to } && m.folders[placed(m.folders, from).0].source != m.folders[placed(m.folders, to).0].source,
         .Held(_) => act is .Publish && (is_other_failed || has_swapped(m)),
         .NotLocked => m.folders.any { folder => folder.data is .Locked },
+        // Without one, nothing was recorded.
+        .Lockfile(_) => m.folders.any { folder => folder.data is .Locked },
         // No story does anything that could lead to these.
-        .NotListed | .SetIsOver | .StillOpen | .NotOpen | .TooLarge { .. } | .NoVersion | .Keep(_) | .Lockfile(_) => false,
+        .NotListed | .SetIsOver | .StillOpen | .NotOpen | .TooLarge { .. } | .NoVersion | .Keep(_) => false,
     }
 }
 
@@ -56,7 +58,7 @@ priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act
         .Unreachable(_) => has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut]),
         // At Hugging Face, a commit by anybody else comes first.
         .Busy(_) => has_met(scene, [.WasBusy]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),
-        .BadReply(_) => has_met(scene, [.AnswerCut]),
+        .BadReply(_) => m.odd is .CopiesWholeFiles | .FinishesAnyway || has_met(scene, [.AnswerCut]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),
         .CannotList(_) => paths.any { path => is_in_the_way(m, h, scene, path) },
         .Forbidden | .Refused(_) | .BadAddress(_) | .NoSource => false,
     }
@@ -76,19 +78,19 @@ priv fn has_met(scene: Scene, fates: Vec<Fate>) -> bool { scene.asked.any { one 
 /// Whether a file is not as this folder has shown it, or as the set has seen it, or changes just now.
 priv fn is_different(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: str) -> bool {
     let (i, name) = placed(m.folders, path)
-    let names = [name.clone()].to_vec()
     // A copy fails when its original changes, and the error is about the copy.
-    for level in m.levels { if level.origins.lookup(name) is .Some(from) { names.push(from) } }
+    let names = originals_of(m, name)
     if keeps_answers(m.folders[i]) { for other in h.keys_view() { if name.is_empty() || other.starts_with("$name/") || name.starts_with("$other/") { names.push(other.clone()) } } }
-    let start = if m.levels.len() > 1 { m.levels[1].started } else if keeps_answers(m.folders[i]) { 0u64 } else { scene.from }
+    let start = if m.levels.len() > 1 { m.levels[1].started } else if keeps_answers(m.folders[i]) { m.levels[0].started } else { scene.from }
     for one in names {
-        if m.unsure.contains(one) { return true }
+        if m.unsure.contains(one) || m.unclear.contains(one) { return true }
         let now = during(h, one, start, scene.to)
         if now.len() > 1 { return true }
         for k in 0..m.folders.len() {
-            for known in [m.shown.lookup(by_folder(k, one)), m.kept.lookup(by_folder(k, one)), m.met.lookup(by_folder(k, one)), seen_through(m, k, one)] {
+            for known in [m.shown.lookup(by_folder(k, one)), m.kept.lookup(by_keeper(m, k, one)), m.met.lookup(by_folder(k, one)), seen_through(m, h, k, one)] {
                 let .Some(known) = known else { continue }
-                for there in now { if known.versions.any({ seen => !is_same_version(m.kind, h, one, seen, there) }) { return true } }
+                // The same content, saved again, is another version for some services.
+                for there in now { if known.versions.any({ seen => seen != there && !(content_at(h, one, seen) is .None && content_at(h, one, there) is .None) }) { return true } }
             }
         }
     }
@@ -112,11 +114,13 @@ priv fn is_in_the_way(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: 
 }
 
 /// Whether the path is or was a folder, so that it can be there without being a file.
-priv fn is_folder_somewhere(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: str) -> bool { is_in_the_way(m, h, scene, path) }
+priv fn is_folder_somewhere(m: Memory, h: Map<str, Vec<Version>>, path: str) -> bool {
+    let (_, name) = placed(m.folders, path)
+    name.is_empty() || h.keys().any({ other => other.starts_with("$name/") }) || m.levels.any { level => level.unsent.keys().any { other => other.starts_with("$name/") } }
+}
 
-/// Files that swapped their names have no order in which none of them is lost.
+/// When a file is made from another one that the set changes as well, there can be no order in which nothing is lost.
 priv fn has_swapped(m: Memory) -> bool {
     if m.levels.len() < 2 { return false }
-    let targets = m.levels[1].moves.map { one => one.1.clone() }
-    m.levels[1].moves.any { one => targets.contains(one.0) }
+    m.levels[1].origins.values_view().any { all => all.any { from => m.levels[1].unsent.contains(from) || m.levels[1].maybe.contains(from) } }
 }

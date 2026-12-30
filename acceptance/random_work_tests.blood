@@ -1,0 +1,120 @@
+namespace acceptance
+
+/// These stories have the same numbers every time.
+const FIXED: u64 = 600
+
+priv fn fixed_stories(kind: str) needs { NoNetwork, std.sys.Stdio, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control, std.test.Asserts } {
+    let tally = random_work(kind, 0, FIXED, 1)
+    for message in tally.messages { std.test.fail_msg(message) }
+    for (problem, times) in tally.left_out.entries() { std.sys.Stdio.eprintln("$kind: left out or forgiven $times times: $problem") }
+    let missing = not_tried(kind, tally.counts)
+    if !missing.is_empty() { std.test.fail_msg("These stories have never tried: ${std.text.join(missing, ", ")}") }
+}
+
+priv fn one_story(kind: str, seed: u64) needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control, std.test.Asserts } {
+    for message in random_work(kind, seed, 1, 1).messages { std.test.fail_msg(message) }
+}
+
+test "random stories at s3 break no rule, and try everything" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { std.sys.SystemStdio, NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            fixed_stories("s3")
+        }
+    }
+}
+
+/// For one number, or for many new ones.
+test "a random story at s3 breaks no rule" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            one_story("s3", seed)
+        }
+    }
+}
+
+test "random stories at google break no rule, and try everything" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { std.sys.SystemStdio, NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            fixed_stories("google")
+        }
+    }
+}
+
+/// For one number, or for many new ones.
+test "a random story at google breaks no rule" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            one_story("google", seed)
+        }
+    }
+}
+
+test "random stories at hub break no rule, and try everything" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { std.sys.SystemStdio, NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            fixed_stories("hub")
+        }
+    }
+}
+
+/// For one number, or for many new ones.
+test "a random story at hub breaks no rule" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            one_story("hub", seed)
+        }
+    }
+}
+
+test "random stories at site break no rule, and try everything" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { std.sys.SystemStdio, NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            fixed_stories("site")
+        }
+    }
+}
+
+/// For one number, or for many new ones.
+test "a random story at site breaks no rule" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            one_story("site", seed)
+        }
+    }
+}
+
+test "stories that never tried something are noticed" {
+    for kind in ["s3", "google", "hub", "site"] {
+        let counts: Map<str, u64> = Map.new()
+        for what in not_tried(kind, counts) { counts.insert(what.clone(), 1) }
+        assert not_tried(kind, counts).is_empty()
+        assert counts.remove("Fate.AnswerLost: read") is .Some(_)
+        assert not_tried(kind, counts) == ["Fate.AnswerLost: read"]
+    }
+}
+
+test "a number always gives the same story" {
+    for kind in ["s3", "google", "hub", "site"] { for seed in 0..50 { assert random_story(kind, seed) == random_story(kind, seed) } }
+    assert random_story("s3", 1) != random_story("s3", 2)
+}
+
+test "many stories work with one place through two folders" {
+    let found: u64 = 0
+    for seed in 0..FIXED {
+        let story = random_story("s3", seed)
+        let is_across = story.steps.any { step =>
+            let (.Copy { from, to } | .Rename { from, to }) = step.act else { return false }
+            from[..5] != to[..5]
+        }
+        if is_across && story.folders[0].address == story.folders[1].address && story.folders[0].source != story.folders[1].source { found += 1 }
+    }
+    assert found >= 10
+}
