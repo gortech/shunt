@@ -59,6 +59,10 @@ export SHUNT_S3_SERVICE="$service" SHUNT_S3_REGION="$region" SHUNT_S3_BUCKET="$b
 export SHUNT_S3_ID="$id" SHUNT_S3_SECRET="$secret" BLOOD_NO_VERDICT_CACHE=1
 # One after the other, because the first one looks at what is in the folder.
 blood test "acceptance.large files are changed, added, renamed and copied in a real bucket"
+# Two files that the next one asks about, because shunt cannot make them itself.
+prepared() { name=$1 text=$2; shift 2; send --output /dev/null --request PUT "$@" --data-binary "$text" "$place/$folder/questions-ready/$name"; }
+prepared details 'with details' --header 'Content-Type: image/png' --header 'Cache-Control: max-age=60' --header 'x-amz-meta-note: two  spaces'
+prepared packed 'packed bytes' --header 'Content-Type: application/octet-stream' --header 'Content-Encoding: gzip'
 blood test "acceptance.a real bucket answers as we know it" --show-output
 
 left=$(uploads)

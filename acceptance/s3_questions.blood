@@ -27,7 +27,8 @@ priv fn or_never(known: Option<shunt.Source.Described>) -> shunt.Source.Describe
 /// be empty, and is empty again afterwards.
 ///
 /// Anyone may write to that folder at the web address `open`, and the source `reader` may read `open.txt` at the address
-/// `guarded`, but not `denied.txt`. Without `open`, the questions about this are left out.
+/// `guarded`, but not `denied.txt`. Without `open`, the questions about this are left out, and the files of [[prepare]] must
+/// be there.
 pub fn ask_s3(address: str, open: str, guarded: str) needs { Quiz, Upstream, shunt.Source, shunt.Writer, std.tasks.Tasks } {
     let f = at_s3(address, "f")
     let nothing: Option<shunt.Source.Described> = .None
@@ -74,6 +75,8 @@ pub fn ask_s3(address: str, open: str, guarded: str) needs { Quiz, Upstream, shu
     let _ = question("compare a file that is gone", "HEAD 404") { => try shunt.Writer.same(f, or_never(second), []) }
 
     ask_about_parts(address)
+    if !open.is_empty() { prepare(open) }
+    ask_about_details(address)
 
     let _ = question("look at a file with a key that does not exist", "GET 403 InvalidAccessKeyId") { => looked(shunt.Source.Place { source: "stranger", ..f.clone() }) }
     let _ = question("add a file with a key that does not exist", "PUT 403 InvalidAccessKeyId") { => saved(shunt.Source.Place { source: "stranger", ..f.clone() }, "other", nothing) }
@@ -131,13 +134,23 @@ priv fn ask_about_parts(address: str) needs { Quiz, shunt.Source, shunt.Writer }
     deleted(at_s3(address, "copy"), copy)
 }
 
-/// What somebody else has to prepare, who needs no key.
-priv fn ask_with_help(address: str, open: str, guarded: str) needs { Quiz, Upstream, shunt.Source, shunt.Writer, std.tasks.Tasks } {
-    let nothing: Option<shunt.Source.Described> = .None
-    let f = at_s3(address, "f")
-    let request = http.ClientRequest.put("$open/f").with_bytes_body(std.bytes.of_str("with details"))
-    for (name, value) in [("Content-Type", "image/png"), ("Cache-Control", "max-age=60"), ("x-amz-meta-note", "two  spaces")] { let _ = try request.headers.set(name, value) }
-    let _ = Upstream.answer(request)
+/// These two files are kept beside the folder of the questions, because shunt cannot make such files itself. s3.sh makes
+/// the same ones.
+priv fn prepare(open: str) needs { Upstream } {
+    let files: Vec<(str, str, Vec<(str, str)>)> = [
+        ("details", "with details", [("Content-Type", "image/png"), ("Cache-Control", "max-age=60"), ("x-amz-meta-note", "two  spaces")]),
+        ("packed", "packed bytes", [("Content-Encoding", "gzip")]),
+    ]
+    for (name, text, headers) in files {
+        let request = http.ClientRequest.put("$open-ready/$name").with_bytes_body(std.bytes.of_str(text))
+        for (header, value) in headers { let _ = try request.headers.set(header, value) }
+        let _ = Upstream.answer(request)
+    }
+}
+
+/// About the files of [[prepare]], which are gone afterwards.
+priv fn ask_about_details(address: str) needs { Quiz, shunt.Source, shunt.Writer } {
+    let f = at_s3("$address-ready", "details")
     let known = looked(f)
     let like = shunt.Writer.Change { file: f.clone(), bytes: .Some(std.bytes.of_str("same details")), was: known.clone(), like: .Some(shunt.Writer.Like { file: f.clone(), known: or_never(known), is_same: false }) }
     let details = "image/png, max-age=60, two  spaces"
@@ -145,18 +158,20 @@ priv fn ask_with_help(address: str, open: str, guarded: str) needs { Quiz, Upstr
     let _ = question("look at the details that were kept", "GET 206 `s` bytes 0-0/12 etag date $details") { => looked(f) }
     deleted(f, looked(f))
 
-    let packed = http.ClientRequest.put("$open/f").with_bytes_body(std.bytes.of_str("packed bytes"))
-    let _ = try packed.headers.set("Content-Encoding", "gzip")
-    let _ = Upstream.answer(packed)
-    let stored = question("look at a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip") { => looked(f) }
-    let _ = question("read a compressed file", "GET 200 `packed bytes` etag date gzip") { => try shunt.Source.fetch(f, or_never(stored), .None) }
-    let g = at_s3(address, "g")
-    let copy = shunt.Writer.Change { file: g.clone(), bytes: .Some(std.bytes.of_str("packed bytes")), was: .None, like: .Some(shunt.Writer.Like { file: f.clone(), known: or_never(stored), is_same: true }) }
-    let _ = question("copy a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip; PUT 200 etag") { => try shunt.Writer.change(copy) }
-    let _ = question("look at the copy of a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip") { => looked(g) }
-    deleted(f, stored)
-    deleted(g, looked(g))
+    let packed = at_s3("$address-ready", "packed")
+    let stored = question("look at a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip") { => looked(packed) }
+    let _ = question("read a compressed file", "GET 200 `packed bytes` etag date gzip") { => try shunt.Source.fetch(packed, or_never(stored), .None) }
+    let copy = at_s3("$address-ready", "copy")
+    let same = shunt.Writer.Change { file: copy.clone(), bytes: .Some(std.bytes.of_str("packed bytes")), was: .None, like: .Some(shunt.Writer.Like { file: packed.clone(), known: or_never(stored), is_same: true }) }
+    let _ = question("copy a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip; PUT 200 etag") { => try shunt.Writer.change(same) }
+    let _ = question("look at the copy of a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip") { => looked(copy) }
+    deleted(packed, stored)
+    deleted(copy, looked(copy))
+}
 
+/// What somebody else has to prepare, who needs no key.
+priv fn ask_with_help(address: str, open: str, guarded: str) needs { Quiz, Upstream, shunt.Source, shunt.Writer, std.tasks.Tasks } {
+    let nothing: Option<shunt.Source.Described> = .None
     // Another program adds the file after shunt has looked for the last time.
     let late = at_s3(address, "late")
     let upload = upload_of(late, try shunt.Writer.start_parts(late, .None), 4, nothing)
@@ -209,7 +224,7 @@ priv fn told_by_s3(req: http.ClientRequest, reply: http.StubReply) -> str {
     if http.parse_date(headers.get("Last-Modified") ?? "") is .Some(_) { out.push(" date") }
     if out.starts_with("HEAD") && headers.contains("x-amz-checksum-sha256") { out.push(" sha256 ${headers.get("x-amz-checksum-type") ?? "without a type"}") }
     let details: Vec<str> = []
-    for name in ["Content-Type", "Cache-Control", "Content-Encoding", "x-amz-meta-note"] { if headers.get(name) is .Some(value) && !value.ends_with("octet-stream") && !value.ends_with("xml") { details.push(value) } }
+    for name in ["Content-Type", "Cache-Control", "Content-Encoding", "x-amz-meta-note"] { if headers.get(name) is .Some(value) && !value.ends_with("octet-stream") && !value.contains("/xml") { details.push(value) } }
     if !details.is_empty() { out.push(" ${std.text.join(details, ", ")}") }
     out
 }
