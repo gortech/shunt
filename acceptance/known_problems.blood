@@ -115,6 +115,23 @@ pub fn known_problems() -> Vec<Problem> {
             at: 6, rules: [.NothingOverwritten], found: .Before(saves_what_was_forgotten)
         }
         Problem {
+            name: "in a set, a remembered listing takes back what the program has read since"
+            story: Story {
+                kind: "s3", folders: [Story.Folder { path: "/one", source: "s3", address: "s3://b/d", data: .Kept }], files: [("d/a", one)]
+                steps: [
+                    Step { act: .List { path: "/one" } }
+                    Step { act: .Meanwhile { name: "d/a", content: .None } }
+                    Step { act: .Read { path: "/one/a" } }
+                    Step { act: .Start }
+                    Step { act: .List { path: "/one" } }
+                    Step { act: .Discard }
+                    Step { act: .Meanwhile { name: "d/a", content: .Some(two) } }
+                    Step { act: .Save { path: "/one/a", content: Content { number: 3, size: 6 } } }
+                ]
+            }
+            at: 7, rules: [.NothingOverwritten], found: .Before(lists_from_memory_in_a_set)
+        }
+        Problem {
             name: "a folder stays missing after a set in a set has deleted it, without being allowed to list, and was given up"
             story: Story {
                 kind: "s3", folders: [Story.Folder { path: "/one", source: "s3", address: "s3://b/d", listing: false }, Story.Folder { path: "/two", source: "s3", address: "s3://b/d" }], files: [("d/dir/a", one)]
@@ -267,6 +284,15 @@ priv fn lists_after_unlisted(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, a
         for changed in m.own.keys_view() { if changed.starts_with("$k ") && (name.is_empty() || changed.starts_with("$k $name/")) { return true } }
     }
     false
+}
+
+/// Whether the program has learned something about a file since the folder has asked for the listing.
+priv fn lists_from_memory_in_a_set(m: Memory, h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool {
+    if m.levels.len() == 1 { return false }
+    let .List { path } = act else { return false }
+    let (i, folder) = placed(m.folders, path)
+    let .Some(asked) = m.remembered.lookup(by_keeper(m, i, folder)) else { return false }
+    h.keys_view().any { name => (std.path.parent(name) ?? "") == folder && m.levels.any { level => level.seen.lookup(by_source(m, i, name)) is .Some(known) && known.moment > asked } }
 }
 
 priv fn deletes_unlisted_far_inside(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool { m.levels.len() > 2 && act is .DeleteFolder { path } && !m.folders[placed(m.folders, path).0].listing }

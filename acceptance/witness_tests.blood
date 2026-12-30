@@ -210,6 +210,170 @@ test "a set relies on what it has seen first" {
     }
 }
 
+test "what a program has seen in a set still counts after it was given up" {
+    for (is_listed, want) in [(true, ""), (false, "5 Rule.NothingOverwritten")] {
+        let steps = [Moment { from: 1, to: 2, act: reading("/one/a"), told: read_as(1), asked: [answered(2, "a")] }].to_vec()
+        steps.push(Moment { from: 2, to: 2, act: .Start, told: .Done })
+        steps.push(Moment { from: 3, to: 4, act: .Look { path: "/one/a" }, told: .IsThere(false), asked: [answered(4, "a")] })
+        // The listing shows that the file is back.
+        steps.push(if is_listed { Moment { from: 5, to: 6, act: .List { path: "/one" }, told: .Names(["a"]), asked: [answered(6, "")] } } else { Moment { from: 5, to: 6, act: .Look { path: "/one/b" }, told: .IsThere(false), asked: [answered(6, "b")] } })
+        if is_listed { steps.push(Moment { from: 6, to: 7, act: saving("/one/a", 2), told: .Done, asked: [answered(7, "a")] }) }
+        steps.push(Moment { from: 7, to: 8, act: .Discard, told: .Done })
+        steps.push(Moment { from: 8, to: 10, act: saving("/one/a", 4), told: .Done, asked: [answered(9, "a"), sent(10, "a", [])] })
+        assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (3, GONE, false), (5, 3, false), (10, 4, true)]))], steps) == want
+    }
+}
+
+test "a save in a set that was given up does not change what the program knows" {
+    // The first listing makes the set rely on what is there, and the second one shows that the file is back.
+    let steps = in_a_set([
+        Moment { from: 1, to: 2, act: .Look { path: "/one/a" }, told: .IsThere(false), asked: [answered(2, "a")] }
+        Moment { from: 3, to: 3, act: saving("/one/a", 1), told: .Done }
+        Moment { from: 3, to: 4, act: .List { path: "/one" }, told: .Names(["a"]), asked: [answered(4, "")] }
+        Moment { from: 4, to: 5, act: saving("/one/a", 2), told: .Done, asked: [answered(5, "a")] }
+        Moment { from: 5, to: 5, act: .Discard, told: .Done }
+        Moment { from: 5, to: 6, act: .List { path: "/one" }, told: .Names(["a"]), asked: [answered(6, "")] }
+        Moment { from: 7, to: 9, act: saving("/one/a", 5), told: .Done, asked: [answered(8, "a"), sent(9, "a", [])] }
+    ])
+    assert broken(two_folders(plain()), [("a", versions([(3, 3, false), (7, 4, false), (9, 5, true)]))], steps) == ""
+}
+
+test "publishing a file that somebody else has saved in the same way counts as saving it" {
+    assert broken(two_folders(plain()), [("dir/a", versions([(3, 2, false), (9, 3, true)]))], [
+        Moment { from: 1, to: 2, act: reading("/one/dir/a"), told: told_that_it_is_missing(), asked: [answered(2, "dir/a")] }
+        Moment { from: 3, to: 3, act: .Start, told: .Done }
+        Moment { from: 3, to: 3, act: saving("/one/dir/a", 2), told: .Done }
+        // Nobody knows how far this delete came.
+        Moment { from: 3, to: 5, act: .DeleteFolder { path: "/one/dir" }, told: failed("/one/dir", .Source(.Unreachable(""))), asked: [answered(4, "dir/a"), Asked { fates: [.NeverArrived], ..answered(5, "dir") }] }
+        Moment { from: 5, to: 7, act: .Publish, told: .Done, asked: [sent(6, "dir/a", []), answered(7, "dir/a")] }
+        Moment { from: 7, to: 9, act: saving("/one/dir/a", 3), told: .Done, asked: [sent(9, "dir/a", [])] }
+    ]) == ""
+}
+
+test "what a listing has shown still counts after a set that failed to make the file" {
+    assert broken(two_folders(plain()), [("a", versions([(1, 1, false)])), ("b", versions([(4, 3, false), (6, GONE, false), (7, 4, true)]))], in_a_set([
+        Moment { from: 1, to: 2, act: .List { path: "/one" }, told: .Names(["a"]), asked: [answered(2, "")] }
+        Moment { from: 2, to: 3, act: .Rename { from: "/one/a", to: "/two/b" }, told: failed("/one/a", .OtherSource) }
+        Moment { from: 4, to: 5, act: .Publish, told: .Done }
+        Moment { from: 5, to: 7, act: saving("/one/b", 4), told: .Done, asked: [sent(7, "b", [])] }
+    ])) == ""
+}
+
+test "a set can rely on what shunt has met in a read that failed" {
+    let cut = Moment { from: 1, to: 2, act: reading("/one/dir/a"), told: failed("/one/dir/a", .Source(.Unreachable(""))), asked: [Asked { fates: [.AnswerCut], ..answered(2, "dir/a") }] }
+    let lost = Moment { from: 1, to: 2, act: reading("/one/dir/a"), told: failed("/one/dir/a", .Source(.Unreachable(""))), asked: [Asked { fates: [.NeverArrived], ..answered(2, "") }] }
+    for (before, want) in [(cut, ""), (lost, "4 Rule.NothingOverwritten")] {
+        assert broken(two_folders(plain()), [("dir/a", versions([(1, 1, false), (3, 2, false), (6, 1, false), (8, GONE, true)]))], [
+            before.clone()
+            Moment { from: 3, to: 3, act: .Start, told: .Done }
+            Moment { from: 3, to: 5, act: .DeleteFolder { path: "/one/dir" }, told: .Done, asked: [answered(4, "dir")] }
+            Moment { from: 5, to: 6, act: .Look { path: "/one/other" }, told: .IsThere(false), asked: [answered(6, "other")] }
+            Moment { from: 6, to: 8, act: .Publish, told: .Done, asked: [sent(8, "dir/a", [])] }
+        ]) == want
+    }
+}
+
+test "the same content may be back after a step that failed, but no other one" {
+    for (back, want) in [(1u64, ""), (3, "1 Rule.NothingOverwritten")] {
+        assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (3, 2, false), (6, back, false), (7, GONE, true)]))], [
+            Moment { from: 1, to: 2, act: reading("/one/a"), told: failed("/one/a", .Source(.Unreachable(""))), asked: [Asked { fates: [.AnswerCut], ..answered(2, "a") }] }
+            Moment { from: 4, to: 7, act: .Delete { path: "/one/a" }, told: .Done, asked: [answered(5, "a"), sent(7, "a", [])] }
+        ]) == want
+    }
+}
+
+test "a file that an inner set has made and deleted can be made again" {
+    for (deletes, want) in [(true, ""), (false, "6 Rule.NothingOverwritten")] {
+        assert broken(two_folders(plain()), [("a", versions([(3, 2, false), (7, 4, true)]))], in_a_set([
+            Moment { from: 1, to: 1, act: .Start, told: .Done }
+            Moment { from: 1, to: 2, act: saving("/one/a", 1), told: .Done, asked: [answered(2, "a")] }
+            if deletes { Moment { from: 3, to: 4, act: .Delete { path: "/one/a" }, told: .Done } } else { Moment { from: 3, to: 4, act: saving("/one/a", 3), told: .Done } }
+            Moment { from: 4, to: 4, act: .Publish, told: .Done }
+            Moment { from: 4, to: 5, act: saving("/one/a", 4), told: .Done, asked: [answered(5, "a")] }
+            Moment { from: 5, to: 7, act: .Publish, told: .Done, asked: [sent(7, "a", [])] }
+        ])) == want
+    }
+}
+
+test "a file can hide a folder with its name from a remembered listing" {
+    let hiding = ("dir", versions([(3, 2, false), (5, GONE, false)]))
+    for (others, want) in [([hiding].to_vec(), ""), ([], "0 Rule.RightNames")] {
+        let history = [("dir/a", versions([(1, 1, false)])), ("b", versions([(1, 1, false)]))].to_vec()
+        history.append_cloned(others)
+        assert broken(two_folders(Story.Folder { data: .Recording, ..plain() }), history, [Moment { from: 6, to: 7, act: .List { path: "/one" }, told: .Names(["b"]) }]) == want
+    }
+}
+
+test "after a delete that worked in a set, the program knows that the file was there" {
+    let delete = Moment { from: 4, to: 6, act: .DeleteFolder { path: "/one/a" }, told: .Done, asked: [answered(6, "a")] }
+    let nothing = Moment { from: 4, to: 6, act: .Look { path: "/one/b" }, told: .IsThere(false), asked: [answered(6, "b")] }
+    for (first, want) in [(delete, ""), (nothing, "6 Rule.NothingOverwritten")] {
+        assert broken(two_folders(plain()), [("a", versions([(5, 2, false), (9, GONE, true)]))], [
+            Moment { from: 1, to: 2, act: .Look { path: "/one/a" }, told: .IsThere(false), asked: [answered(2, "a")] }
+            Moment { from: 2, to: 2, act: .Start, told: .Done }
+            Moment { from: 2, to: 2, act: .Start, told: .Done }
+            first.clone()
+            Moment { from: 6, to: 6, act: .Discard, told: .Done }
+            Moment { from: 6, to: 7, act: .Delete { path: "/one/a" }, told: .Done }
+            Moment { from: 7, to: 9, act: .Publish, told: .Done, asked: [sent(9, "a", [])] }
+        ]) == want
+    }
+}
+
+test "deleting a folder relies on a new listing, but not for a file that the program has read" {
+    let listed = Moment { from: 1, to: 2, act: .List { path: "/one/dir" }, told: .Names(["b"]), asked: [answered(2, "dir")] }
+    let read = Moment { from: 1, to: 2, act: .Look { path: "/one/dir/a" }, told: .IsThere(false), asked: [answered(2, "dir/a")] }
+    for (first, want) in [(listed, ""), (read, "3 Rule.NothingOverwritten")] {
+        assert broken(two_folders(plain()), [("dir/a", versions([(3, 2, false), (7, GONE, true)])), ("dir/b", versions([(1, 1, false), (7, GONE, true)]))], [
+            first.clone()
+            Moment { from: 3, to: 3, act: .Start, told: .Done }
+            Moment { from: 3, to: 5, act: .DeleteFolder { path: "/one/dir" }, told: .Done, asked: [answered(5, "dir")] }
+            Moment { from: 5, to: 7, act: .Publish, told: .Done, asked: [sent(7, "dir/a", []), sent(7, "dir/b", [])] }
+        ]) == want
+    }
+}
+
+test "a file that is called missing after a refused delete in a set stays missing for the program" {
+    let missing = Moment { from: 5, to: 6, act: .Look { path: "/one/a" }, told: .IsThere(false), asked: [answered(6, "a")] }
+    let other = Moment { from: 5, to: 6, act: .Look { path: "/one/b" }, told: .IsThere(false), asked: [answered(6, "b")] }
+    for (look, want) in [(missing, ""), (other, "5 Rule.NothingOverwritten")] {
+        assert broken(two_folders(Story.Folder { writes: .Add, ..plain() }), [("a", versions([(1, 1, false), (4, GONE, false), (9, 2, true)]))], [
+            Moment { from: 1, to: 2, act: reading("/one/a"), told: read_as(1), asked: [answered(2, "a")] }
+            Moment { from: 2, to: 2, act: .Start, told: .Done }
+            Moment { from: 2, to: 3, act: .Delete { path: "/one/a" }, told: failed("/one/a", .LevelTooLow), asked: [answered(3, "a")] }
+            look.clone()
+            Moment { from: 6, to: 7, act: .Discard, told: .Done }
+            Moment { from: 7, to: 9, act: saving("/one/a", 2), told: .Done, asked: [answered(8, "a"), sent(9, "a", [])] }
+        ]) == want
+    }
+}
+
+test "a folder still keeps what a set did not manage to delete" {
+    let held = Told.Failed { is_missing: false, causes: [shunt.Cause { op: "publish", path: "/one/b", source: .None, why: .Source(.Unreachable("")) }, shunt.Cause { op: "publish", path: "/one/a", source: .None, why: .Held("") }] }
+    assert broken(two_folders(Story.Folder { data: .Recording, ..plain() }), [("a", versions([(1, 1, false), (5, GONE, false)]))], [
+        Moment { from: 1, to: 2, act: reading("/one/a"), told: read_as(1), asked: [answered(2, "a")] }
+        Moment { from: 2, to: 2, act: .Start, told: .Done }
+        Moment { from: 2, to: 2, act: .Delete { path: "/one/a" }, told: .Done }
+        Moment { from: 2, to: 4, act: .List { path: "/one" }, told: .Names([]), asked: [answered(3, "")] }
+        Moment { from: 4, to: 4, act: saving("/one/b", 2), told: .Done, asked: [answered(4, "b")] }
+        Moment { from: 5, to: 7, act: .Publish, told: held, asked: [sent(6, "b", [.NeverArrived])] }
+        Moment { from: 7, to: 8, act: reading("/one/a"), told: read_as(1) }
+    ]) == ""
+}
+
+test "a refused delete in an inner set does not hide who has saved the file" {
+    let folders = [Story.Folder { path: "/one", source: "s3", writes: .Add, ..plain() }, Story.Folder { path: "/two", source: "s3", writes: .Delete, ..plain() }].to_vec()
+    for (saves_through, want) in [("/two", ""), ("/one", "5 Rule.NothingGone")] {
+        assert broken(new_memory("s3", folders, .Nothing, 1), [("dir/c", versions([(1, 1, false), (6, 2, true)]))], in_a_set([
+            Moment { from: 1, to: 2, act: saving("$saves_through/dir/c", 2), told: .Done, asked: [answered(2, "dir/c")] }
+            Moment { from: 2, to: 2, act: .Start, told: .Done }
+            Moment { from: 2, to: 3, act: .DeleteFolder { path: "/one/dir" }, told: failed("/one/dir/c", .LevelTooLow) }
+            Moment { from: 3, to: 3, act: .Publish, told: .Done }
+            Moment { from: 3, to: 6, act: .Publish, told: .Done, asked: [answered(5, "dir/c"), sent(6, "dir/c", [])] }
+        ])) == want
+    }
+}
+
 priv fn renamed(a: Vec<(u64, u64, bool)>, b: Vec<(u64, u64, bool)>, told: Told) -> str {
     broken(two_folders(plain()), [("a", versions(a)), ("b", versions(b))], [Moment { from: 1, to: 5, act: .Rename { from: "/one/a", to: "/one/b" }, told: told.clone(), asked: [answered(2, "a"), sent(3, "b", []), sent(5, "a", [.AnswerLost])] }])
 }

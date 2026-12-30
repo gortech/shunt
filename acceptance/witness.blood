@@ -108,6 +108,8 @@ pub struct Memory {
     priv looked: Map<str, Vec<u64>> = Map.new()
     /// Files that a delete has not found, which is all that the program knows of them.
     priv not_deleted: Set<str> = Set.new()
+    /// When a folder that keeps its answers has last asked for each listing.
+    priv remembered: Map<str, u64> = Map.new()
     /// Files that a listing has shown as missing, before a set that has made them was given up.
     priv forgotten: Set<str> = Set.new()
 }
@@ -255,7 +257,10 @@ priv fn may_replace(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act
     let through: Option<u64> = if act is .Publish { .Some(through_first(m.levels[1].through, name)) } else { .None }
     for path in paths_of(act) { if placed(m.folders, path).1 == name { through = .Some(placed(m.folders, path).0) } }
     let is_new = if through is .Some(i) { if seen_through(m, h, i, name) is .Some(known) { known.is_open } else { true } } else { false }
-    if out.is_empty() || is_new { out.append_move(looks_at(h, scene, name)) }
+    let is_unknown = out.is_empty()
+    if is_unknown || is_new { out.append_move(looks_at(h, scene, name)) }
+    // The same content can be back since a step that failed, and at S3 that is the same version.
+    if is_unknown { for i in 0..m.folders.len() { out.append_move(met_through(m, i, name)) } }
     out
 }
 
@@ -264,6 +269,13 @@ priv struct Allowed {
     /// What the set has made of the file.
     own: Vec<Option<Vec<u8>>> = []
     versions: Vec<u64> = []
+}
+
+/// What shunt has met of a file in steps that failed, and can go on with.
+priv fn met_through(m: Memory, i: u64, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..m.folders.len() { if m.folders[k].source == m.folders[i].source && m.met.lookup(by_folder(k, name)) is .Some(met) { out.append_cloned(met.versions) } }
+    out
 }
 
 priv fn allowed(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name: str) -> Allowed {
@@ -279,7 +291,7 @@ priv fn allowed(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name
         }
     }
     // A set, or a folder, can keep what it has met in a step that failed.
-    if m.levels.len() > 1 { for k in 0..m.folders.len() { if m.folders[k].source == m.folders[i].source && m.met.lookup(by_folder(k, name)) is .Some(met) { out.versions.append_cloned(met.versions) } } }
+    if m.levels.len() > 1 { out.versions.append_move(met_through(m, i, name)) }
     if m.levels.len() > 1 && m.unclear.contains(name) {
         out.versions.append_move(all_met(m, h, scene, name))
         out.versions.append_move(during(h, name, m.levels[1].started, scene.to))
@@ -390,7 +402,7 @@ priv fn told_missing(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, pat
     if may.own.contains(.None) {
         let known = seen_through(m, h, i, name) ?? Known { versions: [], moment: scene.to }
         for more in [gone, may.versions] { known.versions.append_cloned(more) }
-        m.levels[m.levels.len() - 1].seen.insert(by_source(m, i, name), Known { is_open: true, ..known })
+        m.levels[m.levels.len() - 1].seen.insert(by_source(m, i, name), Known { moment: scene.to, is_open: true, ..known })
     } else { remember(mut m, h, scene, i, name, gone, if first_look(scene, name) is .None { .No } else { keeps }) }
 }
 
@@ -409,7 +421,11 @@ priv fn check_names(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: st
         let entry = if parts.len() > 1 { "${parts[0]}/" } else { parts[0].clone() }
         let (can_miss, can_exist) = may_be(m, h, scene, i, name)
         // A folder that keeps its answers looks for new folders only when it is asked to.
-        if parts.len() > 1 && keeps_answers(m.folders[i]) { can_miss = can_miss || during(h, name, m.levels[0].started, scene.to).any { one => !is_there_at(h, name, one) } }
+        // A file with the name of the folder can have hidden it then.
+        if parts.len() > 1 && keeps_answers(m.folders[i]) {
+            let hiding = "$start${parts[0]}"
+            can_miss = can_miss || during(h, name, m.levels[0].started, scene.to).any({ one => !is_there_at(h, name, one) }) || during(h, hiding, m.levels[0].started, scene.to).any({ one => is_there_at(h, hiding, one) })
+        }
         let (must, can) = entries.lookup(entry) ?? (false, false)
         // On a disk, a folder stays when its last file is deleted, and in a set as well.
         let stays = parts.len() > 1 && (m.levels.len() > 1 || keeps_answers(m.folders[i]))
@@ -672,6 +688,7 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
             check_names(m, h, scene, path, names, mut wrong)
             let (i, folder) = placed(m.folders, path)
             let key = by_source(m, i, folder)
+            if !scene.asked.is_empty() && keeps_answers(m.folders[i]) { m.remembered.insert(by_keeper(m, i, folder), scene.to) }
             if scene.asked.is_empty() && m.levels[top].listed.lookup(key) is .Some(old) {
                 m.levels[top].listed.insert(key, Listing { again: scene.to, ..old })
             } else if top == 0 || !m.levels[top].listed.contains(key) {
@@ -757,13 +774,13 @@ priv fn keep_unsent(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u
     let top = m.levels.len() - 1
     // What the set relies on is settled now, and not when it is published.
     let key = by_source(m, i, name)
-    if seen_through(m, h, i, name) is .Some(known) {
+    let own = m.levels[top].seen.lookup(key)
+    let known = seen_through(m, h, i, name) ?? Known { versions: met_through(m, i, name), moment: scene.to, is_open: true }
+    if known.is_open || own is .None {
+        // What the program has seen itself, it still knows when the set is over.
+        if own is .Some(seen) && !seen.is_silent { hand_over(mut m, top - 1, key, seen) }
         if known.is_open { known.versions.append_move(looks_at(h, scene, name)) }
-        // What the program has read itself, it still knows when the set is over.
-        let is_silent = !(m.levels[top].seen.lookup(key) is .Some(own) && !own.is_silent)
-        if known.is_open || !m.levels[top].seen.contains(key) { m.levels[top].seen.insert(key, Known { versions: known.versions.clone(), moment: known.moment, is_silent }) }
-    } else {
-        m.levels[top].seen.insert(key, Known { versions: looks_at(h, scene, name), moment: scene.to, is_silent: true })
+        m.levels[top].seen.insert(key, Known { versions: known.versions.clone(), moment: known.moment, is_silent: true })
     }
     m.levels[top].unsent.insert(name.clone(), contents.clone())
     let folders = (m.levels[top].through.lookup(name) ?? []).filter { k => k != i }
@@ -773,14 +790,15 @@ priv fn keep_unsent(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u
 }
 
 /// What the set finds now is what it relies on, whatever the program had seen before the set.
-priv fn settle(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name: str) {
+priv fn settle(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name: str, is_silent: bool) {
     let key = by_source(m, i, name)
     for at in 1..m.levels.len() { if m.levels[at].seen.contains(key) { return } }
-    if !scene.asked.any({ one => one.about.contains(name) }) { return }
+    // A new listing counts more than an older one, but not more than what the program has seen of the file itself.
+    if !scene.asked.any({ one => one.about.contains(name) }) && (scene.asked.is_empty() || m.levels[0].seen.contains(key)) { return }
     let versions = during(h, name, scene.from, scene.to)
     versions.append_cloned(allowed(m, h, scene, i, name).versions)
     if versions.all({ one => !is_there_at(h, name, one) }) { return }
-    m.levels[m.levels.len() - 1].seen.insert(key, Known { versions, moment: scene.to, is_silent: true })
+    m.levels[m.levels.len() - 1].seen.insert(key, Known { versions, moment: scene.to, is_silent })
 }
 
 /// A set deletes what it finds in a folder. What comes or goes meanwhile may be among it.
@@ -806,7 +824,8 @@ priv fn delete_below(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, pat
         found.push((name.clone(), can_miss))
     }
     for (name, can_miss) in found {
-        if !has_failed { settle(mut m, h, scene, i, name) } else { note_met_of(mut m, h, scene, i, name) }
+        // A delete that worked says that there was something with this name.
+        if !has_failed { settle(mut m, h, scene, i, name, name != folder) } else { note_met_of(mut m, h, scene, i, name) }
         let top = m.levels.len() - 1
         let folders = m.levels[top].through.lookup(name) ?? []
         if folders.is_empty() || (!has_failed && !folders.contains(i)) { m.levels[top].through.push_entry(name.clone(), i) }
@@ -852,6 +871,13 @@ priv fn check_piece(mut m: Memory, number: u64, at: u64, len: u64, bytes: Vec<u8
     m.handles.insert(number, Handle { folder, names, originals, contents: left })
 }
 
+/// What the program has seen in a set, it still knows in the one around it.
+priv fn hand_over(mut m: Memory, to: u64, key: str, known: Known) {
+    // A set relies on what it has seen itself.
+    let is_newer = match m.levels[to].seen.get_view(key) { .Some(old) => to == 0 && old.moment < known.moment, .None => true }
+    if is_newer { m.levels[to].seen.insert(key.clone(), known.clone()) }
+}
+
 /// The changes of a set go to the one around it, or nowhere. What the program has seen stays.
 priv fn end_level(mut m: Memory, h: Map<str, Vec<Version>>, is_published: bool) {
     let Level { seen, listed, unsent, maybe, moves, origins, through, .. } = m.levels.pop() catch { _ => return }
@@ -862,18 +888,25 @@ priv fn end_level(mut m: Memory, h: Map<str, Vec<Version>>, is_published: bool) 
         if is_newer { m.levels[top].listed.insert(key.clone(), one.clone()) }
     }
     for (key, known) in seen.into_entries() {
-        if known.is_silent && !(is_published && top > 0) { continue }
-        // A set around this one relies on what it has seen itself.
-        let is_newer = match m.levels[top].seen.get_view(key) { .Some(old) => top == 0 && old.moment < known.moment, .None => true }
-        if is_newer { m.levels[top].seen.insert(key.clone(), known.clone()) }
+        if !known.is_silent || (is_published && top > 0) { hand_over(mut m, top, key, known) }
     }
     if top == 0 { return }
     if !is_published { return }
-    for (name, folders) in through.into_entries() { m.levels[top].through.insert(name.clone(), folders.clone()) }
+    for (name, folders) in through.into_entries() {
+        // The set around it can have changed the file through another folder, which may allow more.
+        let all = (m.levels[top].through.lookup(name) ?? []).filter { k => !folders.contains(k) }
+        all.append_cloned(folders)
+        m.levels[top].through.insert(name.clone(), all)
+    }
     for (name, contents) in unsent.into_entries() {
         // What the inner set has made and deleted itself leaves nothing behind.
         let was_missing = !m.levels[top].unsent.contains(name) && if seen_through(m, h, through_first(m.levels[top].through, name), name) is .Some(known) { known.versions.any { one => !is_there_at(h, name, one) } } else { false }
-        if contents == [.None] && was_missing { add_maybe(mut m, name, .None) } else { m.levels[top].unsent.insert(name.clone(), contents.clone()) }
+        if contents == [.None] && was_missing {
+            add_maybe(mut m, name, .None)
+            // The next change of this file starts again with what is there then.
+            let key = by_source(m, through_first(m.levels[top].through, name), name)
+            if m.levels[top].seen.lookup(key) is .Some(known) && known.is_silent { m.levels[top].seen.insert(key, Known { is_open: true, ..known }) }
+        } else { m.levels[top].unsent.insert(name.clone(), contents.clone()) }
     }
     for (name, contents) in maybe.into_entries() { for one in contents { add_maybe(mut m, name, one) } }
     for (name, all) in origins.into_entries() { for from in all { m.levels[top].origins.push_entry(name.clone(), from.clone()) } }
@@ -895,14 +928,16 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
     let own_only: Set<str> = Set.new()
     for cause in failed { let _ = not_arrived.insert(placed(m.folders, cause.path).1.clone()) }
     for (name, contents) in wanted.entries() {
-        // What the set has made and deleted itself was never there.
-        if contents.contains(.None) && !(h.lookup(name) ?? []).any({ one => is_from_shunt_in(one, scene) }) && seen_through(m, h, through_first(through, name), name) is .Some(known) && known.versions.any({ one => !is_there_at(h, name, one) }) {
+        // What the set has made and deleted itself was never there, and publishing does not name it.
+        if contents.contains(.None) && !not_arrived.contains(name) && !has_arrived(h, scene, name, contents.filter { one => one is .Some(_) }) && !(h.lookup(name) ?? []).any({ one => is_from_shunt_in(one, scene) }) && seen_through(m, h, through_first(through, name), name) is .Some(known) && known.versions.any({ one => !is_there_at(h, name, one) }) {
             let _ = own_only.insert(name.clone())
             continue
         }
         if !not_arrived.contains(name) && !has_arrived(h, scene, name, contents) {
             let names_original = originals_of(m, name).any { from => from != name && not_arrived.contains(from) }
             wrong.push(Breach { rule: .Arrived, text: "$name did not arrive, and publishing ${if names_original { NAMES_ORIGINAL } else { "does not say so" }}" })
+            // The story can go on after this.
+            let _ = not_arrived.insert(name.clone())
         }
     }
     let sent = h.keys().filter { name => !name.contains(".shunt-check") && (h.lookup(name) ?? []).any { one => is_from_shunt_in(one, scene) } }
@@ -936,9 +971,10 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
             note_failure(mut m, h, scene, name)
             let _ = m.unclear.insert(name.clone())
             // The set may have deleted it, so that the program can count on that.
-            let key = by_source(m, through_first(through, name), name)
+            let first = through_first(through, name)
+            let key = by_source(m, first, name)
             if !not_arrived.contains(name) {
-                let known = m.levels[0].seen.lookup(key) ?? Known { versions: [], moment: scene.to }
+                let known = seen_through(m, h, first, name) ?? Known { versions: [], moment: scene.to }
                 known.versions.append_move(during(h, name, scene.from, scene.to))
                 m.levels[0].seen.insert(key, Known { is_open: true, ..known })
             }
