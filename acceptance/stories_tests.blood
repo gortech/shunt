@@ -1,0 +1,183 @@
+namespace acceptance
+
+/// Two folders with two source names for one place.
+priv fn both(kind: str, like: Story.Folder) -> Vec<Story.Folder> {
+    let address = match kind { "s3" => "s3://b", "google" => "gs://b", "hub" => "hf://datasets/o/n", _ => "https://h.test" }
+    let one = Story.Folder { path: "/one", source: kind.clone(), address: address.clone(), ..like.clone() }
+    if kind == "site" { return [Story.Folder { writes: .Nothing, listing: false, ..one }] }
+    [one, Story.Folder { path: "/two", source: "$kind too", address, ..like.clone() }]
+}
+
+priv fn small(number: u64) -> Content { Content { number, size: 6 } }
+
+priv fn steps(acts: Vec<Act>) -> Vec<Step> { acts.map { act => Step { act: act.clone() } } }
+
+/// Everything that a program can do, if nobody disturbs it.
+priv fn a_long_day(kind: str) -> Vec<Act> {
+    let reading: Vec<Act> = [
+        .Read { path: "/one/a" }, .Look { path: "/one/a" }, .Look { path: "/one/none" }, .Measure { path: "/one/dir/b" }, .Read { path: "/one/none" }
+        .Open { path: "/one/a", number: 1 }, .Piece { number: 1, at: 0, len: 3 }
+        .Meanwhile { name: "a", content: .Some(small(9)) }, .Read { path: "/one/a" }, .Piece { number: 1, at: 0, len: 6 }, .Close { number: 1 }
+        .Meanwhile { name: "dir/b", content: .None }, .Look { path: "/one/dir/b" }
+    ]
+    if kind == "site" { return reading }
+    let writing: Vec<Act> = [
+        .List { path: "/one" }, .Save { path: "/one/dir/c", content: small(10) }, .List { path: "/one/dir" }, .Copy { from: "/one/a", to: "/two/copy" }, .Rename { from: "/one/a", to: "/one/dir/moved" }
+        .Save { path: "/two/copy", content: small(11) }, .Rename { from: "/one/copy", to: "/two/other" }, .Delete { path: "/one/copy" }, .List { path: "/two" }
+        .Start, .Save { path: "/one/x", content: small(12) }, .Read { path: "/one/x" }, .Rename { from: "/one/dir/c", to: "/one/y" }, .Save { path: "/one/dir/c", content: small(13) }, .List { path: "/one/dir" }
+        .Start, .Patch { path: "/one/x", at: 2, content: small(14) }, .Delete { path: "/one/y" }, .Publish, .Read { path: "/one/x" }, .Publish, .Read { path: "/two/x" }, .List { path: "/two" }
+        .Start, .DeleteFolder { path: "/one/dir" }, .Save { path: "/one/z", content: small(15) }, .Discard, .List { path: "/one" }
+        .Start, .DeleteFolder { path: "/one/dir" }, .Publish, .List { path: "/one" }
+    ]
+    reading.append_move(writing)
+    reading
+}
+
+test "ordinary work breaks no rule" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            for kind in ["s3", "google", "hub", "site"] {
+                for data in [Keeping.Newest, .Kept, .Recording] {
+                    for in_pieces in [false, true] {
+                        let story = Story { kind: kind.clone(), folders: both(kind, Story.Folder { path: "", source: "", address: "", data, in_pieces }), files: [("a", small(1)), ("dir/b", small(2))], steps: steps(a_long_day(kind)) }
+                        let ending = told_to_the_end(story)
+                        if !ending.breaches.is_empty() { std.test.fail_msg(message_for(story, ending, "")) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn counted(ending: Ending, what: str) -> u64 { ending.counts.lookup(what) ?? 0 }
+
+test "a file cannot be renamed from one source to another, and stays" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            let story = Story { kind: "s3", folders: both("s3", Story.Folder { path: "", source: "", address: "" }), files: [("a", small(1))], steps: steps([.Rename { from: "/one/a", to: "/two/b" }, .Read { path: "/one/a" }]) }
+            let ending = told_to_the_end(story)
+            assert ending.breaches.is_empty()
+            assert counted(ending, "rename failed") == 1
+            assert counted(ending, "read worked") == 1
+        }
+    }
+}
+
+test "each mishap hits its request, once or from there on" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            for (trick, fate) in [(Trick.NeverArrives, "Fate.NeverArrived"), (.LosesAnswer, "Fate.AnswerLost"), (.CutsAnswer, "Fate.AnswerCut"), (.Busy, "Fate.WasBusy"), (.Other { name: "a", content: .Some(small(2)) }, "Fate.AfterOther")] {
+                for for_good in [false, true] {
+                    // The third request of this save is the one that sends the file.
+                    let step = Step { act: .Save { path: "/one/a", content: small(1) }, mishaps: [Mishap { at: 2, for_good, trick: trick.clone() }] }
+                    let story = Story { kind: "s3", folders: both("s3", Story.Folder { path: "", source: "", address: "" }), steps: [step, Step { act: .Read { path: "/one/a" } }] }
+                    let ending = told_to_the_end(story)
+                    if !ending.breaches.is_empty() { std.test.fail_msg(message_for(story, ending, "")) }
+                    assert ending.past[0].scene.asked[2].what.starts_with("PUT")
+                    let times = counted(ending, "$fate: save")
+                    assert times == if for_good { ending.requests[0] - 2 } else { 1 }
+                    assert counted(ending, "$fate: read") == 0
+                    assert counted(ending, "a mishap for no request") == 0
+                }
+            }
+            let late = Story { kind: "s3", folders: both("s3", Story.Folder { path: "", source: "", address: "" }), steps: [Step { act: .Read { path: "/one/a" }, mishaps: [Mishap { at: 9, trick: .Busy }] }] }
+            assert counted(told_to_the_end(late), "a mishap for no request") == 1
+        }
+    }
+}
+
+test "the same story always ends the same" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            for kind in ["s3", "google", "hub"] {
+                let story = Story { kind: kind.clone(), folders: both(kind, Story.Folder { path: "", source: "", address: "" }), files: [("a", small(1)), ("dir/b", small(2))], steps: steps(a_long_day(kind)) }
+                for i in 0..story.steps.len() { story.steps[i].mishaps = [Mishap { at: i % 4, for_good: i % 7 == 0, trick: if i % 3 == 0 { .LosesAnswer } else { .Busy } }] }
+                let once = message_for(story, told_to_the_end(story), "")
+                assert once == message_for(story, told_to_the_end(story), "")
+            }
+        }
+    }
+}
+
+test "a folder that keeps what it has read gives the same after the next start" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            for in_pieces in [false, true] {
+                let story = Story { kind: "s3", folders: both("s3", Story.Folder { path: "", source: "", address: "", data: .Recording, in_pieces }), files: [("a", small(1))], steps: steps([.Read { path: "/one/a" }]) }
+                let ending = told_to_the_end(story)
+                assert ending.breaches.is_empty()
+                assert ending.past.len() == 2
+                assert ending.past[1].told == read_as_small(1)
+            }
+        }
+    }
+}
+
+priv fn read_as_small(number: u64) -> Told { .Bytes(bytes_of(small(number))) }
+
+test "the message about a broken rule keeps what matters" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            let day = a_long_day("s3")
+            let acts = day.clone()
+            for _ in 0..4 { acts.append_cloned(day) }
+            let story = Story { kind: "s3", folders: both("s3", Story.Folder { path: "", source: "", address: "" }), files: [("a", small(1))], steps: steps(acts) }
+            let ending = told_to_the_end(story)
+            ending.breaches.push(Breach { rule: .Arrived, text: "not there" })
+            let text = message_for(story, ending, "blood test it --seed 12")
+            assert text.starts_with("blood test it --seed 12\nStep ")
+            assert text.contains("breaks Rule.Arrived: not there")
+            assert text.contains(in_blood(story))
+            assert text.contains("steps are left out here")
+            assert text.len() <= 16_384
+        }
+    }
+}
+
+test "a printed story is the same story again" {
+    let story = Story {
+        kind: "hub", habit: .AllLarge, folders: both("hub", Story.Folder { path: "", source: "", address: "", in_pieces: true, data: .Kept, writes: .Replace, strict: false, tries: 1 }), files: [("a", small(1)), ("dir/b \"c\"", small(2))]
+        steps: [
+            Step { act: .Read { path: "/one/a" }, mishaps: [Mishap { at: 1, trick: .Busy }, Mishap { at: 2, for_good: true, trick: .Other { name: "a", content: .None } }, Mishap { at: 3, trick: .Other { name: "a", content: .Some(small(3)) } }] }
+        ]
+    }
+    story.steps.append_move(steps([
+            .Look { path: "/one/a" }, .Measure { path: "/one/a" }, .List { path: "/one" }, .Open { path: "/one/a", number: 1 }, .Piece { number: 1, at: 2, len: 3 }, .Close { number: 1 }
+            .Save { path: "/one/a", content: small(4) }, .Copy { from: "/one/a", to: "/one/b" }, .Rename { from: "/one/a", to: "/one/b" }, .Delete { path: "/one/a" }, .Start
+            .Patch { path: "/one/a", at: 1, content: small(5) }, .DeleteFolder { path: "/one/dir" }, .Publish, .Discard, .Meanwhile { name: "a", content: .None }, .Meanwhile { name: "a", content: .Some(small(6)) }
+    ]))
+    assert story == Story {
+        kind: "hub", habit: .AllLarge
+        folders: [
+            Story.Folder { path: "/one", source: "hub", address: "hf://datasets/o/n", in_pieces: true, on_disk: false, data: .Kept, writes: .Replace, strict: false, listing: true, tries: 1 }
+            Story.Folder { path: "/two", source: "hub too", address: "hf://datasets/o/n", in_pieces: true, on_disk: false, data: .Kept, writes: .Replace, strict: false, listing: true, tries: 1 }
+        ]
+        files: [("a", Content { number: 1, size: 6 }), ("dir/b \"c\"", Content { number: 2, size: 6 })]
+        steps: [
+            Step { act: .Read { path: "/one/a" }, mishaps: [Mishap { at: 1, for_good: false, trick: .Busy }, Mishap { at: 2, for_good: true, trick: .Other { name: "a", content: .None } }, Mishap { at: 3, for_good: false, trick: .Other { name: "a", content: .Some(Content { number: 3, size: 6 }) } }] }
+            Step { act: .Look { path: "/one/a" } }
+            Step { act: .Measure { path: "/one/a" } }
+            Step { act: .List { path: "/one" } }
+            Step { act: .Open { path: "/one/a", number: 1 } }
+            Step { act: .Piece { number: 1, at: 2, len: 3 } }
+            Step { act: .Close { number: 1 } }
+            Step { act: .Save { path: "/one/a", content: Content { number: 4, size: 6 } } }
+            Step { act: .Copy { from: "/one/a", to: "/one/b" } }
+            Step { act: .Rename { from: "/one/a", to: "/one/b" } }
+            Step { act: .Delete { path: "/one/a" } }
+            Step { act: .Start }
+            Step { act: .Patch { path: "/one/a", at: 1, content: Content { number: 5, size: 6 } } }
+            Step { act: .DeleteFolder { path: "/one/dir" } }
+            Step { act: .Publish }
+            Step { act: .Discard }
+            Step { act: .Meanwhile { name: "a", content: .None } }
+            Step { act: .Meanwhile { name: "a", content: .Some(Content { number: 6, size: 6 }) } }
+        ]
+    }
+}

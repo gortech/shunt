@@ -77,7 +77,7 @@ priv fn is_different(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: s
         let now = during(h, one, start, scene.to)
         if now.len() > 1 { return true }
         for k in 0..m.folders.len() {
-            for known in [m.shown.get_view(by_folder(k, one)), m.kept.get_view(by_folder(k, one))] {
+            for known in [m.shown.lookup(by_folder(k, one)), m.kept.lookup(by_folder(k, one)), seen_through(m, k, one)] {
                 let .Some(known) = known else { continue }
                 for there in now { if known.versions.any({ seen => !is_same_version(m.kind, h, one, seen, there) }) { return true } }
             }

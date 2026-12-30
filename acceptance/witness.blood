@@ -38,6 +38,8 @@ priv struct Level {
     started: u64
     /// By source and name: shunt cannot know that two sources lead to one file.
     seen: Map<str, Known> = Map.new()
+    /// The listings, by source and folder, with the names that they had.
+    listed: Map<str, (u64, Vec<str>)> = Map.new()
     /// What the set makes of each file: one of these contents, or nothing.
     unsent: Map<str, Vec<Option<Vec<u8>>>> = Map.new()
     /// The same for a step that failed, so that the set may have it or not.
@@ -130,7 +132,13 @@ priv fn seen_through(m: Memory, i: u64, name: str) -> Option<Known> {
     let at = m.levels.len()
     while at > 0 {
         at -= 1
-        if m.levels[at].seen.get_view(key) is .Some(known) { return .Some(known.to_owned()) }
+        let itself = m.levels[at].seen.lookup(key)
+        // A listing says of each name that it does not have that it is missing.
+        if !name.is_empty() && m.levels[at].listed.lookup(by_source(m, i, std.path.parent(name) ?? "")) is .Some((moment, names)) {
+            let is_newer = if itself is .Some(known) { known.moment < moment } else { true }
+            if is_newer && !names.contains(std.path.file_name(name) ?? "") { return .Some(Known { versions: [NOT_YET], moment }) }
+        }
+        if itself is .Some(_) { return itself }
     }
     .None
 }
@@ -413,7 +421,12 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
             .IsThere(false) => told_missing(mut m, h, scene, path, mut wrong),
             _ => (),
         },
-        .List { path } => if told is .Names(names) { check_names(m, h, scene, path, names, mut wrong) },
+        .List { path } => if told is .Names(names) {
+            check_names(m, h, scene, path, names, mut wrong)
+            let (i, folder) = placed(m.folders, path)
+            let key = by_source(m, i, folder)
+            if top == 0 || !m.levels[top].listed.contains(key) { m.levels[top].listed.insert(key, (scene.to, names.clone())) }
+        },
         .Open { path, number } => {
             let is_whole = !m.folders[placed(m.folders, path).0].in_pieces
             let contents = see(mut m, h, scene, path, .There, is_whole, mut wrong)
@@ -513,8 +526,12 @@ priv fn check_piece(mut m: Memory, number: u64, at: u64, len: u64, bytes: Vec<u8
 
 /// The changes of a set go to the one around it, or nowhere. What the program has seen stays.
 priv fn end_level(mut m: Memory, is_published: bool) {
-    let Level { seen, unsent, maybe, moves, origins, through, .. } = m.levels.pop() catch { _ => return }
+    let Level { seen, listed, unsent, maybe, moves, origins, through, .. } = m.levels.pop() catch { _ => return }
     let top = m.levels.len() - 1
+    for (key, one) in listed.into_entries() {
+        let is_newer = match m.levels[top].listed.lookup(key) { .Some((moment, _)) => top == 0 && moment < one.0, .None => true }
+        if is_newer { m.levels[top].listed.insert(key.clone(), one.clone()) }
+    }
     for (key, known) in seen.into_entries() {
         let is_newer = match m.levels[top].seen.get_view(key) { .Some(old) => top == 0 && old.moment < known.moment, .None => true }
         if is_newer { m.levels[top].seen.insert(key.clone(), known.clone()) }

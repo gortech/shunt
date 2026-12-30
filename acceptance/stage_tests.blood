@@ -45,7 +45,7 @@ test "the witness knows who has saved a file" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
         provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
-            let told = published(3, [Mishap { at: 1, trick: .Other { name: "9", bytes: .Some([1, 2]) } }])?
+            let told = published(3, [Mishap { at: 1, trick: .Other { name: "9", content: .Some(Content { number: 1, size: 2 }) } }])?
             assert told.any { line => line.starts_with("9: Maker.Other") && line.ends_with(" 2") }
             assert told.any { line => line.starts_with("1: Maker.Shunt") }
         }

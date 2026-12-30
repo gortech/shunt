@@ -28,7 +28,7 @@ pub enum Trick {
     CutsAnswer
     Busy
     /// Just before, another program saves this file, or deletes it.
-    Other { name: str, bytes: Option<Vec<u8>> }
+    Other { name: str, content: Option<Content> }
 }
 
 /// A trick for the request with this number in a step, counted from 0, or for all from there on.
@@ -136,8 +136,8 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
     let now = s.mishaps.filter { mishap => mishap.at == n || (mishap.for_good && n > mishap.at) }
     let fates: Vec<Fate> = []
     for mishap in now {
-        if mishap.trick is .Other { name, bytes } {
-            changed_by_other(mut s, name, bytes)
+        if mishap.trick is .Other { name, content } {
+            changed_by_other(mut s, name, bytes_of_any(content))
             fates.push(.AfterOther)
         }
     }

@@ -17,6 +17,8 @@ pub fn bytes_of(content: Content) -> Vec<u8> {
     out
 }
 
+priv fn bytes_of_any(content: Option<Content>) -> Option<Vec<u8>> { if content is .Some(one) { .Some(bytes_of(one)) } else { .None } }
+
 /// What a program does in one step. A path begins with the path of a folder of the story.
 @derive(Eq, Show)
 pub enum Act {
@@ -91,4 +93,97 @@ pub enum Told {
     /// A folder ends with `/`.
     Names(Vec<str>)
     Failed { is_missing: bool, causes: Vec<shunt.Cause> }
+}
+
+/// What a server does differently from Amazon, Google and Hugging Face, or from most websites.
+@derive(Copy, Eq, Show)
+pub enum Habit {
+    Usual
+    /// Another S3 service than Amazon. It takes only 16 parts, which stand for 1,000. The same holds for the next ones.
+    Elsewhere
+    NoParts
+    NoCopies
+    CopiesAnyVersion
+    CopiesWholeFiles
+    FinishesAnyway
+    ReplacesNewFiles
+    DeletesAnyVersion
+    EndsRefusedUploads
+    /// The other program compresses what it saves on S3.
+    Packs
+    /// Google keeps old versions.
+    KeepsOld
+    /// Hugging Face stores every file apart.
+    AllLarge
+    /// A website that does not answer HEAD.
+    RefusesHead
+    /// A website that says for every HEAD that the file is empty.
+    SaysZero
+}
+
+@derive(Eq, Show)
+pub struct Step {
+    pub act: Act
+    pub mishaps: Vec<Mishap> = []
+}
+
+@derive(Eq, Show)
+pub struct Story {
+    /// `s3`, `google`, `hub` or `site`. The sources of the folders are called like this, and `s3 too` and so on.
+    pub kind: str
+    pub folders: Vec<Story.Folder>
+    pub habit: Habit = .Usual
+    /// What is at the server in the beginning.
+    pub files: Vec<(str, Content)> = []
+    pub steps: Vec<Step>
+}
+
+/// The story as it is written in a test.
+pub fn in_blood(story: Story) -> str {
+    let out = "Story {\n    kind: ${quoted(story.kind)}, habit: .${last_word("${story.habit}")}\n    folders: [\n"
+    for one in story.folders {
+        out.push("        Story.Folder { path: ${quoted(one.path)}, source: ${quoted(one.source)}, address: ${quoted(one.address)}, in_pieces: ${one.in_pieces}, on_disk: ${one.on_disk}, data: .${last_word("${one.data}")}, writes: .${last_word("${one.writes}")}, strict: ${one.strict}, listing: ${one.listing}, tries: ${one.tries} }\n")
+    }
+    out.push("    ]\n    files: [${std.text.join(story.files.map { one => "(${quoted(one.0)}, ${content_in_blood(one.1)})" }, ", ")}]\n    steps: [\n")
+    for one in story.steps {
+        let mishaps = if one.mishaps.is_empty() { "" } else { ", mishaps: [${std.text.join(one.mishaps.map { mishap => mishap_in_blood(mishap) }, ", ")}]" }
+        out.push("        Step { act: ${act_in_blood(one.act)}$mishaps }\n")
+    }
+    out.push("    ]\n}")
+    out
+}
+
+priv fn quoted(text: str) -> str { std.json.encode(text.clone()) }
+
+priv fn last_word(name: str) -> str { std.path.extension(name) ?? name.clone() }
+
+priv fn content_in_blood(content: Content) -> str { "Content { number: ${content.number}, size: ${content.size} }" }
+
+priv fn maybe_in_blood(content: Option<Content>) -> str { if content is .Some(one) { ".Some(${content_in_blood(one)})" } else { ".None" } }
+
+priv fn mishap_in_blood(mishap: Mishap) -> str {
+    let trick = if mishap.trick is .Other { name, content } { ".Other { name: ${quoted(name)}, content: ${maybe_in_blood(content)} }" } else { ".${last_word("${mishap.trick}")}" }
+    "Mishap { at: ${mishap.at}, for_good: ${mishap.for_good}, trick: $trick }"
+}
+
+priv fn act_in_blood(act: Act) -> str {
+    match act {
+        .Read { path } => ".Read { path: ${quoted(path)} }",
+        .Look { path } => ".Look { path: ${quoted(path)} }",
+        .Measure { path } => ".Measure { path: ${quoted(path)} }",
+        .List { path } => ".List { path: ${quoted(path)} }",
+        .Open { path, number } => ".Open { path: ${quoted(path)}, number: $number }",
+        .Piece { number, at, len } => ".Piece { number: $number, at: $at, len: $len }",
+        .Close { number } => ".Close { number: $number }",
+        .Save { path, content } => ".Save { path: ${quoted(path)}, content: ${content_in_blood(content)} }",
+        .Copy { from, to } => ".Copy { from: ${quoted(from)}, to: ${quoted(to)} }",
+        .Rename { from, to } => ".Rename { from: ${quoted(from)}, to: ${quoted(to)} }",
+        .Delete { path } => ".Delete { path: ${quoted(path)} }",
+        .Patch { path, at, content } => ".Patch { path: ${quoted(path)}, at: $at, content: ${content_in_blood(content)} }",
+        .DeleteFolder { path } => ".DeleteFolder { path: ${quoted(path)} }",
+        .Meanwhile { name, content } => ".Meanwhile { name: ${quoted(name)}, content: ${maybe_in_blood(content)} }",
+        .Start => ".Start",
+        .Publish => ".Publish",
+        .Discard => ".Discard",
+    }
 }
