@@ -500,6 +500,8 @@ test "a database replaced under an open connection is never mixed with the new o
                         let sql = "SELECT count(*) FROM items WHERE name LIKE 'old%'"
                         let db = bsqlite.Database.open("/data/items.db")?
                         defer bsqlite.Database.close(move db)
+                        // SQLite has first tried to open it for writing.
+                        assert shunt.Control.why("/data/items.db") is .None
                         assert query(mut db, "SELECT name FROM items WHERE id = 1") == "old item number 1 \n"
                         Shared.with_mutex(site) { mut s =>
                             s.files.insert("/items.db", new.clone())

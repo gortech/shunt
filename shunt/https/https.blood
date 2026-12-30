@@ -36,12 +36,18 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
 
 priv fn https_describe(file: shunt.Source.Place, redirects: bool) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
     let url = file_url(file.address, file.name)?
-    let found = try { described(send(http.ClientRequest.head(url), redirects)?)? }
+    let is_refused = false
+    let found = try {
+        let reply = send(http.ClientRequest.head(url), redirects)?
+        // The site does not know HEAD, or does not want it.
+        is_refused = reply.status is 405 | 501
+        described(reply)?
+    }
     let is_doubtful = match found {
         // Some sites say 0 for every HEAD.
         .Ok(file) => file.size == 0,
         // Many sites redirect to an address that is signed for GET only, and refuses HEAD.
-        .Err(why) => redirects && why is .Forbidden | .BadReply(_),
+        .Err(why) => is_refused || redirects && why is .Forbidden | .BadReply(_),
     }
     if is_doubtful { described_by_byte(ask_for_byte(url, .None, redirects)?)? } else { found? }
 }

@@ -41,7 +41,7 @@ priv fn s3_change(config: Config, change: shunt.Writer.Change) -> Option<shunt.S
         shunt.https.set_header(mut upload, "x-amz-checksum-sha256", std.enc.base64_str(digest, .Standard))?
         // Buckets with Object Lock ask for it.
         shunt.https.set_header(mut upload, "x-amz-sdk-checksum-algorithm", "SHA256")?
-        if change.like is .Some((origin, known)) { keep_details(config, mut upload, origin, known)? }
+        if change.like is .Some(old) { keep_details(config, mut upload, old)? }
         upload
     } else {
         http.ClientRequest.delete(url)
@@ -71,22 +71,24 @@ priv fn reason_for_silence(config: Config, file: shunt.Source.Place) -> str need
     }
 }
 
-priv fn is_kept(name: str) -> bool {
-    name is "content-type" | "cache-control" | "expires" | "content-disposition" | "content-language" || name.starts_with("x-amz-meta-")
+priv fn is_kept(name: str, is_same: bool) -> bool {
+    if (try std.text.strip_prefix(name, "x-amz-meta-")) is .Ok(note) { return is_same || !shunt.https.is_about_content(note) }
+    if name == "content-encoding" { return is_same }
+    name is "content-type" | "cache-control" | "expires" | "content-disposition" | "content-language"
 }
 
 /// A PUT makes a new object, so what people set on the file has to be sent again.
-priv fn keep_details(config: Config, mut upload: http.ClientRequest, origin: shunt.Source.Place, known: shunt.Source.Described) needs { http.Client } fails { shunt.Source.Error } {
-    let reply = shunt.https.ask_for_byte(s3_url(config, origin)?, known.version, config.redirects)?
+priv fn keep_details(config: Config, mut upload: http.ClientRequest, old: shunt.Writer.Like) needs { http.Client } fails { shunt.Source.Error } {
+    let reply = shunt.https.ask_for_byte(s3_url(config, old.file)?, old.known.version, config.redirects)?
     s3_refusal(reply)?
     // Also checks the reply. A file that is gone by now is changed, too.
-    let _ = shunt.https.described_by_byte(reply) catch {
+    let _ = shunt.https.described_by_byte(as_stored(config, reply.clone())) catch {
         why => fail shunt.https.gone_is_changed(why)
     }
     if reply.headers.contains("x-amz-missing-meta") { fail .BadReply("some of the file's details cannot be read, so they would be lost") }
     for entry in reply.headers.entries() {
         let name = std.text.ascii_lower_str(entry.name)
-        if !is_kept(name) { continue }
+        if !is_kept(name, old.is_same) { continue }
         let .Some(value) = reply.headers.get(name) else { fail .BadReply("the file's `$name` is not text") }
         shunt.https.set_header(mut upload, name, value)?
     }
@@ -98,7 +100,7 @@ priv fn s3_same(config: Config, file: shunt.Source.Place, known: shunt.Source.De
     let request = http.ClientRequest.head(s3_url(config, file)?)
     shunt.https.set_header(mut request, "x-amz-checksum-mode", "ENABLED")?
     if known.version is .Some(version) { shunt.https.set_header(mut request, "If-Match", version)? }
-    let reply = shunt.https.send(move request, config.redirects)?
+    let reply = as_stored(config, shunt.https.send(move request, config.redirects)?)
     // A reply to HEAD has no reason, and the file was there.
     if reply.status == 404 { fail .Changed }
     shunt.https.check(reply, 200)?

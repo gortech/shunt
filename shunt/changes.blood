@@ -15,7 +15,7 @@ priv fn target_or_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, op: s
     }
 }
 
-priv fn write_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, move bytes: Vec<u8>, move like: Option<(Source.Place, Source.Described)>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+priv fn write_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, move bytes: Vec<u8>, move like: Option<Writer.Like>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     let (i, file) = target(folders, log, op, path)?
     if set == 0 { return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, load: .Bytes(bytes), like })? }
     name_draft(folders, log, state, set, op, path, i, file, new_draft(folders.list[i], log, state, op, path, move bytes, .None, like)?)?
@@ -50,7 +50,8 @@ priv fn copy_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
     match there {
         .File(found) => {
             let .Some(base) = base_of(folders, log, state, op, path, found, false)? else { return .None }
-            .Some(new_draft(target, log, state, op, path, [], .None, .Some((found.file.clone(), found.known.clone())), .Some(base))?)
+            defer finish(state, base.file)
+            .Some(new_draft(target, log, state, op, path, [], .None, .Some(Writer.Like { file: found.file.clone(), known: found.known.clone(), is_same: true }), .Some(base.clone()))?)
         },
         .Draft(id) if set != 0 => copied_draft(target, log, state, op, path, id, true)?,
         _ => .None,
@@ -162,6 +163,7 @@ priv fn connect_readers(state: Shared<Mutex<State>>, set: u64, node: Node) {
     if set == 0 { return }
     let key = place_key(node.file)
     Shared.with_mutex(state) { mut s =>
+        let left: Vec<Opened> = []
         s.files.for_each_mut { _, mut opened =>
             let is_older = match (opened.draft, node.was) {
                 (.None, _) => !opened.key.is_empty(),
@@ -169,10 +171,12 @@ priv fn connect_readers(state: Shared<Mutex<State>>, set: u64, node: Node) {
                 _ => false,
             }
             if is_older && opened.set == set && place_key(opened.file) == key {
+                left.push(opened.clone())
                 opened.draft = node.draft
                 opened.key = ""
             }
         }
+        for opened in left { end_use(mut s, opened) }
     }
 }
 
@@ -191,8 +195,9 @@ priv fn copied_node(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     let id = if there is .Draft(old) && copied_draft(folders.list[i], log, state, op, path, old, false)? is .Some(copy) {
         copy
     } else if there is .File(found) && base_of(folders, log, state, op, path, found, opens)? is .Some(base) {
+        defer finish(state, base.file)
         let known = base.file.known.clone()
-        new_draft(folders.list[i], log, state, op, path, [], .Some(stat_of(file, known)), .Some((file.clone(), known)), .Some(base))?
+        new_draft(folders.list[i], log, state, op, path, [], .Some(stat_of(file, known)), .Some(Writer.Like { file: file.clone(), known, is_same: true }), .Some(base.clone()))?
     } else {
         let (bytes, origin) = content_of(folders, log, state, op, path, there)? ?? whole_file(folders, log, state, set, op, path)?
         new_draft(folders.list[i], log, state, op, path, move bytes, .Some(stat), origin)?
@@ -200,18 +205,20 @@ priv fn copied_node(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     Node { folder: i, path: path.clone(), file: file.clone(), draft: .Some(id), was }
 }
 
-/// What a draft of a large file is made from. Other files are downloaded at once. A program that `opens` the file
+/// What a draft of a large file is made from. The caller ends its use when a draft has it. Other files are downloaded at once. A program that `opens` the file
 /// gets all of it with `fetch: .Whole`, but renaming and copying need none of it.
 priv fn base_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, found: Found, opens: bool) -> Option<Base> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let .Some(part) = folders.checks[found.folder].smallest_part else { return .None }
     if found.known.size <= part || found.known.version is .None { return .None }
-    let is_here = opens && folders.list[found.folder].fetch is .Whole
+    let folder: view Folder = folders.list[found.folder]
+    let is_here = opens && folder.fetch is .Whole
     if !is_here {
-        let file = Opened { folder: found.folder, path: path.clone(), file: found.file.clone(), known: found.known.clone(), key: "" }
-        if folders.list[found.folder].fetch is .Whole && found.sha256 is .Some(sha256) { fix_bytes(mut file, sha256) } else { set_key(mut file, file_key(found.file, found.known)) }
+        let file = Opened { folder: found.folder, path: path.clone(), file: found.file.clone(), known: found.known.clone(), key: "", since: found.since }
+        if folder.fetch is .Whole && found.sha256 is .Some(sha256) { fix_bytes(folder, state, mut file, sha256) } else { set_key(folder, state, mut file, file_key(found.file, found.known)) }
         return .Some(Base { len: found.known.size, file })
     }
     let file = begin(folders, log, state, op, path, found.clone())?
+    errdefer finish(state, file)
     fetch_whole(folders, log, state, op, file)?
     .Some(Base { len: file.known.size, file, is_here })
 }
@@ -339,8 +346,8 @@ priv fn rename_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     }
     let (bytes, origin) = whole_file(folders, log, state, 0, op, from)?
     // Without a version, the old file cannot be deleted afterwards.
-    if origin is .Some((_, known)) && known.version is .None { fail refuse(log, op, from, folder.source, .NoVersion, std.os.EIO) }
-    let was: Option<Seen> = if origin is .Some((_, known)) { .Some(.There(known.clone())) } else { .None }
+    if origin is .Some(old_one) && old_one.known.version is .None { fail refuse(log, op, from, folder.source, .NoVersion, std.os.EIO) }
+    let was: Option<Seen> = if origin is .Some(old_one) { .Some(.There(old_one.known.clone())) } else { .None }
     if place_text(folders, i) is .Some(place) && place_text(folders, j) == .Some(place.clone()) {
         return send_together(folders, log, state, op, [
             Parcel { folder: j, path: to.clone(), file: new, load: .Bytes(bytes), origin: .Some(old.clone()) },

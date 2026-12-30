@@ -21,7 +21,7 @@ priv fn view(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
             if set != 0 { see_draft(state, set, file, id) }
             return .Draft(id)
         },
-        .Known(known) if folder.data is .Newest => return .File(Found { folder: i, file, known: known.clone() }),
+        .Known(known) if folder.data is .Newest => return .File(Found { folder: i, file, known: known.clone(), since: 0 }),
         _ => (),
     }
     let since = number_now(state)
@@ -66,17 +66,17 @@ priv fn there_now(folder: Folder, file: Source.Place) -> Option<Source.Described
 }
 
 /// The whole content of a file, and where it came from if that is the source.
-priv fn whole_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> (Vec<u8>, Option<(Source.Place, Source.Described)>) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn whole_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> (Vec<u8>, Option<Writer.Like>) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     // Otherwise another task has just saved the file, so it is looked up again.
     loop { if content_of(folders, log, state, op, path, view(folders, log, state, set, op, path)?)? is .Some(whole) { return whole } }
 }
 
-priv fn content_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, there: Viewed) -> Option<(Vec<u8>, Option<(Source.Place, Source.Described)>)> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn content_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, there: Viewed) -> Option<(Vec<u8>, Option<Writer.Like>)> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let into = std.bytes.Bytes.new()
-    let origin: Option<(Source.Place, Source.Described)> = match there {
+    let origin: Option<Writer.Like> = match there {
         .File(found) => {
             read_found(folders, log, state, op, path, found.clone(), mut into)?
-            .Some((found.file.clone(), found.known.clone()))
+            .Some(Writer.Like { file: found.file.clone(), known: found.known.clone(), is_same: true })
         },
         .Draft(id) => {
             if read_draft(folders, log, state, op, path, id, 0, std.u64.MAX, 0, mut into)? is .None { return .None }

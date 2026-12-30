@@ -24,6 +24,27 @@ test "a program learns why a file failed, and what failed last" {
     }
 }
 
+priv fn why_not_opened(path: str) -> Option<Cause.Why> needs { std.sys.Fs, Control } {
+    std.sys.Fs.close_quiet(std.sys.Fs.open(path, .ReadWrite) catch { _ => return Control.why(path).map { move cause => cause.why } })
+    .None
+}
+
+test "once a file was opened, it does not count that opening it has failed before" {
+    let server = serving_all([("f", "abc"), ("g", "abc")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        assert why_not_opened("/data/f") is .Some(.ReadOnly)
+        assert kind_of(try std.sys.Fs.remove("/data/f")) is .Some(_)
+        // As SQLite does it.
+        for path in ["/data/f", "/data/g", "/data/f"] { assert why_not_opened(path) is .Some(.ReadOnly) }
+        assert Control.why("/data/f") is .Some(Cause { op: "open", why: .ReadOnly, .. })
+        std.sys.Fs.close(std.sys.Fs.open("/data/f", .Read)?)?
+        assert Control.why("/data/f") is .Some(Cause { op: "remove", .. }) && Control.why("/data/g") is .Some(Cause { op: "open", .. })
+        assert told() == ["open /data/g Why.ReadOnly", "remove /data/f Why.ReadOnly", "open /data/f Why.ReadOnly"]
+        assert why_not_opened("/data/g") is .Some(.ReadOnly)
+    }
+}
+
 test "the path in a file error finds its cause, however it is written" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)

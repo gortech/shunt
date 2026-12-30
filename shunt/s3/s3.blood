@@ -5,7 +5,7 @@ namespace shunt.s3
 pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { shunt.Source, shunt.Writer, http.Client, std.sys.Clock } {
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } {
         if file.source != name { return shunt.Source.describe(file)? }
-        provide { Signed(config) } { s3_describe(s3_url(config, file)?, config.redirects)? }
+        provide { Signed(config) } { s3_describe(config, file)? }
     }
 
     fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
@@ -13,7 +13,7 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
         provide { Signed(config) } {
             let reply = shunt.https.ask_for_file(s3_url(config, file)?, known, range, config.redirects)?
             s3_refusal(reply)?
-            shunt.https.fetched(move reply, known, range)?
+            shunt.https.fetched(as_stored(config, reply), known, range)?
         }
     }
 
@@ -53,7 +53,7 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
         provide { Signed(config) } { s3_limits(config, folder, sample)? }
     }
 
-    fn start_parts(file: shunt.Source.Place, like: Option<(shunt.Source.Place, shunt.Source.Described)>) -> str fails { shunt.Source.Error } {
+    fn start_parts(file: shunt.Source.Place, like: Option<shunt.Writer.Like>) -> str fails { shunt.Source.Error } {
         if file.source != name { return shunt.Writer.start_parts(file, like)? }
         provide { Signed(config) } { s3_start(config, file, like)? }
     }
@@ -86,16 +86,8 @@ priv fn s3_url(config: Config, file: shunt.Source.Place) -> str fails { shunt.So
 
 /// The web address of the bucket, and the name in the whole bucket.
 priv fn s3_place(config: Config, place: shunt.Source.Place) -> (str, str) fails { shunt.Source.Error } {
-    nothing_empty(config)?
-    let address: view str = place.address
-    let path = std.text.strip_prefix(address, "s3://") catch { _ => fail .BadAddress("not an s3:// address: $address") }
-    let folder = std.text.strip_suffix(path, "/") ?? path.clone()
-    let whole = if place.name.is_empty() { folder } else { "$folder/${place.name}" }
-    let (bucket, key) = match try whole.split_once("/") {
-        .Ok(cut) => (cut.before.clone(), cut.after.clone()),
-        .Err(_) => (whole.clone(), ""),
-    }
-    if bucket.is_empty() { fail .BadAddress("no bucket in $address") }
+    check_config(config)?
+    let (bucket, key) = shunt.https.in_bucket(place, "s3://")?
     ("${service(config)}/$bucket", key)
 }
 
@@ -106,11 +98,18 @@ priv fn service(config: Config) -> str {
     }
 }
 
-priv fn s3_describe(url: str, redirects: bool) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
+priv fn s3_describe(config: Config, file: shunt.Source.Place) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
     // A refused HEAD gives no reason. The first byte costs the same, and its reply gives one.
-    let reply = shunt.https.ask_for_byte(url, .None, redirects)?
+    let reply = shunt.https.ask_for_byte(s3_url(config, file)?, .None, config.redirects)?
     s3_refusal(reply)?
-    shunt.https.described_by_byte(reply)?
+    shunt.https.described_by_byte(as_stored(config, reply))?
+}
+
+/// S3 never packs a file for sending. What it says about that is only what somebody has noted, so these are the bytes
+/// of the file. Another server, which a redirect leads to, can have packed it.
+priv fn as_stored(config: Config, move reply: http.ClientResponse) -> http.ClientResponse {
+    if shunt.https.same_server(service(config), reply.url) { reply.headers.remove("Content-Encoding") }
+    reply
 }
 
 /// Fails when an S3 service is busy or refuses a request. Only `NoSuchKey` and `AccessDenied` are about the file.

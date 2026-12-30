@@ -49,7 +49,7 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
 
     // No file here is sent in parts, so these are for other sources.
     fn limits(folder: shunt.Source.Place, sample: Option<(shunt.Source.Place, shunt.Source.Described)>) -> shunt.Writer.Limits fails { shunt.Source.Error } { shunt.Writer.limits(folder, sample)? }
-    fn start_parts(file: shunt.Source.Place, like: Option<(shunt.Source.Place, shunt.Source.Described)>) -> str fails { shunt.Source.Error } { shunt.Writer.start_parts(file, like)? }
+    fn start_parts(file: shunt.Source.Place, like: Option<shunt.Writer.Like>) -> str fails { shunt.Source.Error } { shunt.Writer.start_parts(file, like)? }
     fn send_part(upload: shunt.Writer.Upload, i: u64, content: shunt.Writer.PartContent) -> str fails { shunt.Source.Error } { shunt.Writer.send_part(upload, i, content)? }
     fn finish_parts(upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described fails { shunt.Source.Error } { shunt.Writer.finish_parts(upload, names)? }
     fn drop_parts(upload: shunt.Writer.Upload) fails { shunt.Source.Error } { shunt.Writer.drop_parts(upload)? }
@@ -91,15 +91,7 @@ priv struct Place {
 }
 
 priv fn gcs_place(place: shunt.Source.Place) -> Place fails { shunt.Source.Error } {
-    let address: view str = place.address
-    let path = std.text.strip_prefix(address, "gs://") catch { _ => fail .BadAddress("not a gs:// address: $address") }
-    let folder = std.text.strip_suffix(path, "/") ?? path.clone()
-    let whole = if place.name.is_empty() { folder } else { "$folder/${place.name}" }
-    let (bucket, name) = match try whole.split_once("/") {
-        .Ok(cut) => (cut.before.clone(), cut.after.clone()),
-        .Err(_) => (whole.clone(), ""),
-    }
-    if bucket.is_empty() { fail .BadAddress("no bucket in $address") }
+    let (bucket, name) = shunt.https.in_bucket(place, "gs://")?
     Place { bucket, name }
 }
 

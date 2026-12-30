@@ -241,8 +241,8 @@ test "a private Hugging Face repository is written to, one commit for each set" 
             if Shared.with_mutex(commits, { mut n => n }) == 0 { wrong.push("nothing was sent while $name should be committed") }
         }
         let refused: Vec<(str, shunt.Folder, str, str)> = [
-            ("a tag", shunt.Folder { address: "${folder.address}@v1", ..folder.clone() }, hugging_face("TOKEN"), "is a tag"),
-            ("a branch that is not there", shunt.Folder { address: "${folder.address}@nothing", ..folder.clone() }, hugging_face("TOKEN"), "no branch"),
+            ("a tag", shunt.Folder { address: "${folder.address}@v1", ..folder.clone() }, hugging_face("TOKEN"), "names a tag"),
+            ("a branch that is not there", shunt.Folder { address: "${folder.address}@nothing", ..folder.clone() }, hugging_face("TOKEN"), "does not have the branch"),
             ("a token without permission", folder.clone(), hugging_face("OTHER"), "cannot be changed"),
         ]
         for (what, where, token, want) in refused {

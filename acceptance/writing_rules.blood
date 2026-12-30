@@ -15,6 +15,8 @@ pub enum Trouble {
     Busy(u16)
     /// The change is made, and then the connection breaks.
     LostAnswer
+    /// The same, and there is no connection from then on.
+    LostForGood
     NoConnection
 }
 
@@ -28,7 +30,7 @@ pub const MINE: str = "from this program"
 pub fn broken_writing_rules(source: str, address: str, asks_first: bool, strict: bool = true) -> str needs { World, std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
     let lines: Vec<str> = []
     for which in [shunt.Folder.Data.Newest, .Kept, .Recording("/data.lock")] {
-        for (op, trouble, want, left) in after_changes(asks_first) {
+        for (op, trouble, want, left) in after_changes(asks_first, strict) {
             let name = if op == "add" { "n" } else { "f" }
             World.reset()
             let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), writes: .Delete, strict, data: which.clone(), retries: shunt.Folder.Retries { tries: 2 } }
@@ -36,6 +38,8 @@ pub fn broken_writing_rules(source: str, address: str, asks_first: bool, strict:
             provide { std.sys.MemFs } {
                 provide { shunt.FolderList = shunt.Folders([folder]), shunt.Remote } {
                     if (try std.sys.Fs.exists("/data/$name")) != .Ok(name == "f") { lines.push("$how: it is not found before") }
+                    // Only a file that was read can be remembered wrongly.
+                    let _ = try std.sys.Fs.read("/data/$name")
                     World.cause(trouble)
                     let got = what_happens(op, "/data/$name")
                     if !World.has_happened() { lines.push("$how: this was not in the way") }
@@ -45,8 +49,11 @@ pub fn broken_writing_rules(source: str, address: str, asks_first: bool, strict:
                     if there != left { lines.push("$how: then the server has $there, not $left") }
                     let moved = World.there("new name") ?? "nothing"
                     if op == "rename" && moved != OLD { lines.push("$how: then the server has $moved under the new name, not $OLD") }
-                    let read = std.sys.Fs.read_text("/data/$name") catch { _ => "nothing" }
-                    if want == "done" && read != left { lines.push("$how: then the program reads $read, not $left") }
+                    let read = match try std.sys.Fs.read("/data/$name") {
+                        .Ok(bytes) => std.text.from_utf8_lossy(bytes),
+                        .Err(e) => if e.kind is .NotFound { "nothing" } else { "an error" },
+                    }
+                    if want is "done" | "nobody knows" && read != left { lines.push("$how: then the program reads $read, not $left") }
                 }
             } catch { shunt.Folder.Error { why, .. } => lines.push("$how: $why") }
         }
@@ -54,18 +61,22 @@ pub fn broken_writing_rules(source: str, address: str, asks_first: bool, strict:
     std.text.join(lines, "\n")
 }
 
-priv fn after_changes(asks_first: bool) -> Vec<(str, Trouble, str, str)> {
+priv fn after_changes(asks_first: bool, strict: bool) -> Vec<(str, Trouble, str, str)> {
     let out: Vec<(str, Trouble, str, str)> = [
         ("add", .None, "done", MINE), ("add", .Saved, "Changed", THEIRS), ("add", .LostAnswer, "done", MINE),
         ("replace", .None, "done", MINE), ("replace", .Saved, "Changed", THEIRS), ("replace", .Deleted, "Changed", "nothing"), ("replace", .LostAnswer, "done", MINE),
         ("delete", .None, "done", "nothing"), ("delete", .Saved, "Changed", THEIRS), ("delete", .Deleted, "done", "nothing"), ("delete", .LostAnswer, "done", "nothing"),
         ("rename", .None, "done", "nothing"),
+        ("add", .LostForGood, "nobody knows", MINE), ("replace", .LostForGood, "nobody knows", MINE), ("delete", .LostForGood, "nobody knows", "nothing"),
+        // Where it is one step, the old name is gone, too.
+        ("rename", .LostForGood, "nobody knows", if asks_first { "nothing" } else { OLD }),
     ]
     for (op, left) in [("add", "nothing"), ("replace", OLD), ("delete", OLD)] {
         out.push((op.clone(), .MayNotWrite, "Forbidden", left.clone()))
         out.push((op.clone(), .Refused, "Refused", left.clone()))
-        // For a new name, shunt asks first whether it is a folder, so nothing was sent.
-        out.push((op.clone(), .NoConnection, if op == "add" || asks_first { "Unreachable" } else { "nobody knows" }, left.clone()))
+        // For a new name, shunt asks first whether it is a folder. Where the service does not check before deleting,
+        // shunt looks first. So nothing was sent.
+        out.push((op.clone(), .NoConnection, if op == "add" || asks_first || (op == "delete" && !strict) { "Unreachable" } else { "nobody knows" }, left.clone()))
         for status in [409u16, 429, 500, 503] { out.push((op.clone(), .Busy(status), if asks_first && status >= 500 { "nobody knows" } else { "Busy $status" }, left.clone())) }
     }
     out

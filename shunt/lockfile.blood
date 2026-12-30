@@ -33,21 +33,23 @@ priv fn load_lockfile(path: str, recording: bool) -> Map<str, (Source.Place, Not
 }
 
 /// Adds a note to the lockfile at `path` and returns the one it then has: another recording may
-/// have added a fuller one.
+/// have added a fuller one. `.None` when this one comes too late.
 /// shortcut: every new note rewrites the whole lockfile, batch them if recording gets too slow.
-priv fn add_to_lockfile(path: str, file: Source.Place, note: Note) -> Note needs { std.sys.Fs } fails { LockfileError } {
+priv fn add_to_lockfile(path: str, state: Shared<Mutex<State>>, name: str, file: Source.Place, note: Note, since: u64) -> Option<Note> needs { std.sys.Fs } fails { LockfileError } {
     try {
         let fd = own_lockfile(path)?
         defer std.sys.Fs.close_quiet(move fd)
+        let (is_late, counts) = trust(state, name, file, since)
+        if is_late { return .None }
         let notes = load_lockfile(path, true)?
         let key = place_key(file)
-        if notes.lookup(key) is .Some((_, old)) {
-            if covers(old, note) { return old }
+        if counts && notes.lookup(key) is .Some((_, old)) {
+            if covers(old, note) { return settle(state, name, file, old, since) }
             if !completes(old, note) { fail LockfileError.Differs }
         }
         notes.insert(key, (file.clone(), note.clone()))
         save_lockfile(path, notes)?
-        note.clone()
+        settle(state, name, file, note, since)
     } catch {
         std.sys.IoError { kind, .. } => fail .Unusable("$path: ${kind.message()}"),
         e => fail e,

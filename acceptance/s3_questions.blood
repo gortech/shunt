@@ -139,11 +139,23 @@ priv fn ask_with_help(address: str, open: str, guarded: str) needs { Quiz, Upstr
     for (name, value) in [("Content-Type", "image/png"), ("Cache-Control", "max-age=60"), ("x-amz-meta-note", "two  spaces")] { let _ = try request.headers.set(name, value) }
     let _ = Upstream.answer(request)
     let known = looked(f)
-    let like = shunt.Writer.Change { file: f.clone(), bytes: .Some(std.bytes.of_str("same details")), was: known.clone(), like: .Some((f.clone(), or_never(known))) }
+    let like = shunt.Writer.Change { file: f.clone(), bytes: .Some(std.bytes.of_str("same details")), was: known.clone(), like: .Some(shunt.Writer.Like { file: f.clone(), known: or_never(known), is_same: false }) }
     let details = "image/png, max-age=60, two  spaces"
     let _ = question("replace a file and keep its details", "GET 206 `w` bytes 0-0/12 etag date $details; PUT 200 etag") { => try shunt.Writer.change(like) }
     let _ = question("look at the details that were kept", "GET 206 `s` bytes 0-0/12 etag date $details") { => looked(f) }
     deleted(f, looked(f))
+
+    let packed = http.ClientRequest.put("$open/f").with_bytes_body(std.bytes.of_str("packed bytes"))
+    let _ = try packed.headers.set("Content-Encoding", "gzip")
+    let _ = Upstream.answer(packed)
+    let stored = question("look at a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip") { => looked(f) }
+    let _ = question("read a compressed file", "GET 200 `packed bytes` etag date gzip") { => try shunt.Source.fetch(f, or_never(stored), .None) }
+    let g = at_s3(address, "g")
+    let copy = shunt.Writer.Change { file: g.clone(), bytes: .Some(std.bytes.of_str("packed bytes")), was: .None, like: .Some(shunt.Writer.Like { file: f.clone(), known: or_never(stored), is_same: true }) }
+    let _ = question("copy a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip; PUT 200 etag") { => try shunt.Writer.change(copy) }
+    let _ = question("look at the copy of a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip") { => looked(g) }
+    deleted(f, stored)
+    deleted(g, looked(g))
 
     // Another program adds the file after shunt has looked for the last time.
     let late = at_s3(address, "late")
@@ -197,7 +209,7 @@ priv fn told_by_s3(req: http.ClientRequest, reply: http.StubReply) -> str {
     if http.parse_date(headers.get("Last-Modified") ?? "") is .Some(_) { out.push(" date") }
     if out.starts_with("HEAD") && headers.contains("x-amz-checksum-sha256") { out.push(" sha256 ${headers.get("x-amz-checksum-type") ?? "without a type"}") }
     let details: Vec<str> = []
-    for name in ["Content-Type", "Cache-Control", "x-amz-meta-note"] { if headers.get(name) is .Some(value) && !value.ends_with("octet-stream") && !value.ends_with("xml") { details.push(value) } }
+    for name in ["Content-Type", "Cache-Control", "Content-Encoding", "x-amz-meta-note"] { if headers.get(name) is .Some(value) && !value.ends_with("octet-stream") && !value.ends_with("xml") { details.push(value) } }
     if !details.is_empty() { out.push(" ${std.text.join(details, ", ")}") }
     out
 }

@@ -58,27 +58,92 @@ priv fn keep_dir(folder: Folder, opened: Opened) -> Option<str> {
     }
 }
 
-priv fn copy_kept(state: Shared<Mutex<State>>, dir: Option<str>, entry: Entry, size: u64, from: u64, n: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    if dir is .Some(path) { return copy_stored(path, entry, size, from, n, mut into)? }
-    Shared.with_mutex(state) { mut s =>
-        match s.kept.get_view(entry.key) {
-            .Some(bytes) => {
-                into.push_bytes(bytes.view_of()[from..from + n])
-                true
-            },
-            .None => false,
-        }
+/// One version of a file in memory. It stays as long as it is used or [[is_wanted]].
+priv struct Version {
+    file: Source.Place
+    /// How many open files, reads and drafts use it.
+    uses: u64 = 0
+    /// The notes that can name it, by [[note_key]].
+    notes: Set<str> = Set.new()
+    pieces: Map<str, Vec<u8>> = Map.new()
+}
+
+priv fn start_use(mut s: State, opened: Opened) {
+    if !s.kept.contains(opened.object) { s.kept.insert(opened.object.clone(), Map.new()) }
+    let _ = s.kept.modify(opened.object) { mut versions =>
+        if !versions.contains(opened.key) { versions.insert(opened.key.clone(), Version { file: opened.file.clone() }) }
+        let _ = versions.modify(opened.key) { mut version => version.uses += 1 }
     }
 }
 
-priv fn keep(state: Shared<Mutex<State>>, dir: Option<str>, fetch: Folder.Fetch, entry: Entry, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn end_use(mut s: State, opened: Opened) {
+    if opened.key.is_empty() { return }
+    let _ = s.kept.modify(opened.object) { mut versions => let _ = versions.modify(opened.key) { mut version => version.uses -= 1 } }
+    drop_old(mut s, opened.object)
+}
+
+/// Notes which folder can ask for this version again.
+priv fn opened_in(mut s: State, folder: Folder, opened: Opened) {
+    if !(folder.keep is .Memory) || !reusable(opened) { return }
+    if folder.data is .Newest {
+        let place = place_key(opened.file)
+        // An older answer can come later, even after a change.
+        if !is_late(s, opened.file, opened.since) && !(s.newest.lookup(place) is .Some((since, _)) && since > opened.since) { s.newest.insert(place, (opened.since, opened.key.clone())) }
+        return
+    }
+    let _ = s.kept.modify(opened.object) { mut versions => let _ = versions.modify(opened.key) { mut version => let _ = version.notes.insert(note_key(folder, opened.file)) } }
+}
+
+/// Drops the versions of one file that nobody can ask for any more.
+priv fn drop_old(mut s: State, object: str) {
+    let .Some(versions) = s.kept.get_view(object) else { return }
+    let old: Vec<str> = []
+    for key in versions.keys_view() {
+        if versions.get_view(key) is .Some(version) && version.uses == 0 && (version.pieces.is_empty() || !is_wanted(s, version, key)) { old.push(key.clone()) }
+    }
+    if old.len() == versions.len() {
+        let _ = s.kept.remove(object)
+        return
+    }
+    let _ = s.kept.modify(object) { mut all => for key in old { let _ = all.remove(key) } }
+}
+
+/// Whether a folder would read this version next, or a set of changes would read it again.
+priv fn is_wanted(s: State, version: Version, key: str) -> bool {
+    if s.newest.get_view(place_key(version.file)) is .Some(last) && last.1 == key { return true }
+    for name in version.notes.items_view() {
+        if note_with(s.notes, name) is .Some(.File { known, sha256 }) {
+            if key == file_key(version.file, known) || (sha256 is .Some(sum) && key == bytes_key(version.file, known.size, sum)) { return true }
+        }
+    }
+    for set in s.sets.keys_view() {
+        // Code outside of sets does not go back to what it saw.
+        if set != 0 && s.sets.get_view(set) is .Some(changes) && seen_in(changes, version.file) is .Some(.There(known)) && key == file_key(version.file, known) { return true }
+    }
+    false
+}
+
+priv fn copy_kept(state: Shared<Mutex<State>>, dir: Option<str>, opened: Opened, entry: Entry, size: u64, from: u64, n: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir is .Some(path) { return copy_stored(path, entry, size, from, n, mut into)? }
+    Shared.with_mutex(state) { mut s =>
+        if s.kept.get_view(opened.object) is .Some(versions) && versions.get_view(opened.key) is .Some(version) && version.pieces.get_view(entry.key) is .Some(bytes) {
+            into.push_bytes(bytes.view_of()[from..from + n])
+            true
+        } else { false }
+    }
+}
+
+priv fn keep(state: Shared<Mutex<State>>, dir: Option<str>, fetch: Folder.Fetch, opened: Opened, entry: Entry, move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
     if dir is .Some(path) {
         return match fetch {
             .Whole => store(path, entry, move bytes)?,
             .Pieces => store_piece(path, entry, move bytes)?,
         }
     }
-    Shared.with_mutex(state) { mut s => s.kept.insert(entry.key.clone(), std.mem.take(mut bytes)) }
+    // Another task can have closed the file meanwhile. Then nobody needs the bytes.
+    Shared.with_mutex(state) { mut s =>
+        let _ = s.kept.modify(opened.object) { mut versions => let _ = versions.modify(opened.key) { mut version => version.pieces.insert(entry.key.clone(), std.mem.take(mut bytes)) } }
+    }
 }
 
 priv fn entry_path(dir: str, entry: Entry) -> str { "$dir/${entry.file_name}" }

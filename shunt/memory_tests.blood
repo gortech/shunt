@@ -1,0 +1,289 @@
+namespace shunt
+
+/// The start of each version in memory, and by how many it is used.
+priv fn in_memory(state: Shared<Mutex<State>>) -> str {
+    let out: Vec<str> = []
+    Shared.with_mutex(state) { mut s =>
+        for versions in s.kept.values_view() {
+            for version in versions.values_view() {
+                let start = if version.pieces.values_view().len == 0 { "" } else { std.text.from_utf8_lossy(version.pieces.values_view()[0].view_of()[..2]) }
+                out.push("$start ${version.uses}")
+            }
+        }
+    }
+    out.sort()
+    std.text.join(out, ", ")
+}
+
+/// A file with more than one piece that starts with this text.
+priv fn long(start: str) -> str { "$start${pattern(3 * PIECE)}" }
+
+test "only the newest version of a file stays in memory, and those that are open" {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
+        let server = serving("f", long("00"))
+        defer Shared.release_mutex<Server>(move server)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+            let folders = checked_folders([Folder { fetch, ..data() }])?
+            let first = open_file(folders, log, state, 0, "open", "/data/f", .Read)?
+            assert read_opened(folders, log, state, "read", first)? == std.bytes.of_str(long("00"))
+            for i in 10..30 {
+                change(server, "f", long("$i"), "v$i")
+                assert read_file(folders, log, state, 0, "read", "/data/f")? == std.bytes.of_str(long("$i"))
+                assert in_memory(state) == "00 1, $i 0"
+            }
+            let before = fetches(server).len()
+            assert read_opened(folders, log, state, "read", first)? == std.bytes.of_str(long("00")) && fetches(server).len() == before
+            close_file(log, state, first)?
+            assert in_memory(state) == "29 0"
+            assert read_file(folders, log, state, 0, "read", "/data/f")? == std.bytes.of_str(long("29")) && fetches(server).len() == before
+        }
+    }
+}
+
+test "what a set of changes has seen stays in memory until the set is over" {
+    for is_nested in [false, true] {
+        let server = serving("f", long("00"))
+        defer Shared.release_mutex<Server>(move server)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+            let folders = checked_folders([Folder { fetch: .Pieces, ..open_to(.Replace) }])?
+            let outer = start_in(state, 0)
+            let set = if is_nested { start_in(state, outer) } else { outer }
+            assert read_file(folders, log, state, set, "read", "/data/f")? == std.bytes.of_str(long("00"))
+            change(server, "f", long("11"), "v11")
+            assert read_file(folders, log, state, 0, "read", "/data/f")? == std.bytes.of_str(long("11"))
+            assert in_memory(state) == "00 0, 11 0"
+            let before = fetches(server).len()
+            assert read_file(folders, log, state, set, "read", "/data/f")? == std.bytes.of_str(long("00"))
+            // The set has not made the old version the newest one again.
+            assert in_memory(state) == "00 0, 11 0" && fetches(server).len() == before
+            forget_set(state, set)
+            if is_nested {
+                assert in_memory(state) == "00 0, 11 0"
+                forget_set(state, outer)
+            }
+            assert in_memory(state) == "11 0"
+        }
+    }
+}
+
+test "the file that an unsent change is based on stays in memory until the last draft is gone" {
+    let server = with_large("f", std.bytes.of_str(long("00")))
+    defer Shared.release_mutex<Server>(move server)
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
+        change(server, "f", long("00"), "v00")
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+            let folders = CheckedFolders { checks: [Writer.Checks { replacing: true, deleting: true, smallest_part: .Some(2 * PIECE) }], ..checked_folders([Folder { fetch, ..open_to(.Delete) }])? }
+            let outer = start_in(state, 0)
+            let set = start_in(state, outer)
+            let _ = read_file(folders, log, state, outer, "read", "/data/f")?
+            // A reader that sees the change from then on, and a writer.
+            let reader = open_file(folders, log, state, outer, "open", "/data/f", .Read)?
+            for at in [outer, set] {
+                let fd = open_file(folders, log, state, at, "open", "/data/f", .ReadWrite)?
+                let _ = write_fd(folders, log, state, fd, 0, [65, 65])?
+                close_file(log, state, fd)?
+            }
+            assert in_memory(state) == "00 2"
+            close_file(log, state, reader)?
+            change(server, "f", long("11"), "v11")
+            let _ = read_file(folders, log, state, 0, "read", "/data/f")?
+            assert in_memory(state) == "00 2, 11 0"
+            forget_set(state, set)
+            assert in_memory(state) == "00 1, 11 0"
+            let before = fetches(server).len()
+            assert read_file(folders, log, state, outer, "read", "/data/f")? == std.bytes.of_str("AA${long("00")[2..]}")
+            assert fetches(server).len() == before
+            forget_set(state, outer)
+            assert in_memory(state) == "11 0"
+            let copying = start_in(state, 0)
+            let _ = copy_path(folders, log, state, copying, "/data/f", "/data/g", std.sys.CopyOptions {})?
+            assert in_memory(state) == "11 1"
+            forget_set(state, copying)
+            assert in_memory(state) == "11 0"
+        }
+    }
+}
+
+test "a folder that keeps its version goes on reading it, and a refresh drops it" {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
+        for data_of in [Folder.Data.Kept, .Recording("/data.lock")] {
+            let server = serving("f", long("00"))
+            defer Shared.release_mutex<Server>(move server)
+            let kept = Folder { fetch, data: data_of.clone(), ..open_to(.Replace) }
+            let log = new_log()
+            defer Shared.release_mutex<Log>(move log)
+            let state = new_state()
+            defer Shared.release_mutex<State>(move state)
+            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+                let folders = checked_folders([kept.clone(), Folder { path: "/new", fetch, ..data() }])?
+                assert read_file(folders, log, state, 0, "read", "/data/f")? == std.bytes.of_str(long("00"))
+                change(server, "f", long("11"), "v11")
+                assert read_file(folders, log, state, 0, "read", "/new/f")? == std.bytes.of_str(long("11"))
+                assert in_memory(state) == "00 0, 11 0"
+                let before = requests(server)
+                assert read_file(folders, log, state, 0, "read", "/data/f")? == std.bytes.of_str(long("00")) && requests(server) == before
+                change(server, "f", long("22"), "v22")
+                refresh_name(folders, log, state, "refresh", "/data/f")?
+                assert in_memory(state) == (if fetch is .Whole { "11 0, 22 0" } else { "11 0" })
+                assert read_file(folders, log, state, 0, "read", "/data/f")? == std.bytes.of_str(long("22"))
+                assert in_memory(state) == "11 0, 22 0"
+            }
+        }
+    }
+}
+
+test "what failed leaves nothing in memory" {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
+        for data_of in [Folder.Data.Newest, .Kept, .Recording("/data.lock")] {
+            let server = serving("f", long("00"))
+            defer Shared.release_mutex<Server>(move server)
+            Shared.with_mutex(server) { mut s => s.fails_from = .Some(0) }
+            let log = new_log()
+            defer Shared.release_mutex<Log>(move log)
+            let state = new_state()
+            defer Shared.release_mutex<State>(move state)
+            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+                let folders = checked_folders([Folder { fetch, data: data_of.clone(), ..data() }])?
+                assert (try read_file(folders, log, state, 0, "read", "/data/f")).is_err()
+                assert (try fetch_file(folders, log, state, "fetch_all", "/data/f")).is_err()
+                match try open_file(folders, log, state, 0, "open", "/data/f", .Read) {
+                    .Ok(fd) => {
+                        assert (try read_opened(folders, log, state, "read", fd)).is_err()
+                        close_file(log, state, fd)?
+                    },
+                    .Err(_) => assert fetch is .Whole,
+                }
+                assert in_memory(state) == ""
+            }
+        }
+    }
+}
+
+test "fetched files stay in memory, and are used by nobody" {
+    for fetch in [Folder.Fetch.Whole, .Pieces] {
+        let server = serving("f", long("00"))
+        defer Shared.release_mutex<Server>(move server)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+            let folders = checked_folders([Folder { fetch, ..data() }])?
+            fetch_file(folders, log, state, "fetch_all", "/data/f")?
+            assert in_memory(state) == "00 0"
+        }
+    }
+}
+
+test "a published file and what it was based on leave the memory once there is a newer version" {
+    let server = with_large("f", std.bytes.of_str(long("00")))
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+        let folders = CheckedFolders { checks: [Writer.Checks { replacing: true, deleting: true, smallest_part: .Some(2 * PIECE) }], ..checked_folders([open_to(.Delete)])? }
+        let set = start_in(state, 0)
+        let fd = open_file(folders, log, state, set, "open", "/data/f", .ReadWrite)?
+        let _ = write_fd(folders, log, state, fd, 0, [65, 65])?
+        close_file(log, state, fd)?
+        let all = close_changes(folders, log, state, set)
+        assert in_memory(state) == "00 1" && all.list.len() == 1
+        end_departures(state, all.list)
+        assert in_memory(state) == "00 0"
+        change(server, "f", long("11"), "v11")
+        let _ = read_file(folders, log, state, 0, "read", "/data/f")?
+        assert in_memory(state) == "11 0"
+    }
+}
+
+test "a file that is saved whole replaces the old version in memory" {
+    for data_of in [Folder.Data.Newest, .Kept] {
+        let server = serving("f", "00 old")
+        defer Shared.release_mutex<Server>(move server)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+            let folders = checked_folders([Folder { data: data_of.clone(), ..open_to(.Replace) }])?
+            let _ = read_file(folders, log, state, 0, "read", "/data/f")?
+            send(folders, log, state, "write", Outgoing { folder: 0, path: "/data/f", file: at_far("f"), load: .Bytes(std.bytes.of_str("11 new")) })?
+            let _ = read_file(folders, log, state, 0, "read", "/data/f")?
+            assert in_memory(state) == "11 0" && fetches(server).len() == (if data_of is .Kept { 1 } else { 2 })
+        }
+    }
+}
+
+priv layer FullDisk: std.sys.Fs needs { std.sys.Fs } {
+    fn rename_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOSPC, "") }
+    ..
+}
+
+test "a file that could not be noted does not stay in memory" {
+    let server = serving("f", long("00"))
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    provide { std.sys.MemFs, FullDisk, Folders([]), Source.Scripted(server), std.sys.Clock.Live } {
+        let folders = checked_folders([Folder { data: .Recording("/data.lock"), ..data() }])?
+        assert (try open_file(folders, log, state, 0, "open", "/data/f", .Read)).is_err()
+        assert fetches(server) == ["f"] && in_memory(state) == ""
+    }
+}
+
+test "a deleted file leaves the memory" {
+    let server = serving_all([("a", "00"), ("b", "11")])
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+        let folders = checked_folders([open_to(.Delete)])?
+        for name in ["a", "b"] { let _ = read_file(folders, log, state, 0, "read", "/data/$name")? }
+        assert in_memory(state) == "00 0, 11 0"
+        remove_path(folders, log, state, 0, "remove", "/data/a")?
+        assert in_memory(state) == "11 0"
+        // A set still knows it.
+        let set = start_in(state, 0)
+        let _ = read_file(folders, log, state, set, "read", "/data/b")?
+        remove_path(folders, log, state, 0, "remove", "/data/b")?
+        let _ = read_file(folders, log, state, set, "read", "/data/b")?
+        assert in_memory(state) == "11 0"
+        forget_set(state, set)
+        assert in_memory(state) == ""
+    }
+}
+
+test "an older answer that comes late does not make its version the newest one" {
+    let server = serving("f", long("00"))
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    provide { std.sys.MemFs, Folders([]), Source.Scripted(server), std.sys.Clock.Live } {
+        let folders = checked_folders([data()])?
+        let .File(first) = look(folders, log, state, "open", "/data/f")? else { fail std.NotFound {} }
+        change(server, "f", long("11"), "v11")
+        assert read_file(folders, log, state, 0, "read", "/data/f")? == std.bytes.of_str(long("11"))
+        finish(state, begin(folders, log, state, "open", "/data/f", move first)?)
+        assert in_memory(state) == "11 0"
+    }
+}

@@ -166,6 +166,29 @@ test "small reads in order fetch ahead too, with either kind of position" {
     }
 }
 
+test "small gaps do not stop reading ahead, and larger ones do" {
+    let text = pattern(2_097_152)
+    let server = serving("f", text)
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([in_pieces()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let fd = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        for i in 0u64..32 { assert part(fd, i * PIECE, 61_440)? == text[i * PIECE..i * PIECE + 61_440] }
+        assert fetches(server).len() == 7
+        for (gap, next) in [(PIECE, 2 * PIECE), (PIECE + 1, PIECE)] {
+            let other = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move other)
+            change(server, "f", text, "v$gap")
+            let new = std.sys.Fs.open("/data/f", .Read)?
+            defer std.sys.Fs.close_quiet(move new)
+            Shared.with_mutex(server) { mut s => s.fetches = [] }
+            let _ = part(new, 0, 2 * PIECE)?
+            let _ = part(new, 2 * PIECE + gap, 1)?
+            assert parts_asked(server)[1].len == next
+        }
+    }
+}
+
 test "a read somewhere else, or one that failed, starts again without extra bytes" {
     let text = pattern(2_000_000)
     let server = serving("f", text)

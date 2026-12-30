@@ -23,7 +23,7 @@ priv struct Draft {
     /// The same as before the file was copied here: databases compare it.
     inode: u64
     /// The file at the source that the bytes came from.
-    origin: Option<(Source.Place, Source.Described)>
+    origin: Option<Writer.Like>
     writes: u64 = 0
     /// It has other bytes, or another name, than what the set found.
     is_change: bool
@@ -232,7 +232,7 @@ priv fn pass_on(mut s: State, ended: ChangeSet) {
 }
 
 /// Saves content for a set, without a name yet. A file that is `copied` stays the same until it is changed.
-priv fn new_draft(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, move bytes: Vec<u8>, copied: Option<std.sys.Stat>, origin: Option<(Source.Place, Source.Described)>, base: Option<Base> = .None) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn new_draft(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, move bytes: Vec<u8>, copied: Option<std.sys.Stat>, origin: Option<Writer.Like>, base: Option<Base> = .None) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let id = Shared.with_mutex(state) { mut s => next_number(mut s) }
     let size = if base is .Some(old) { old.len } else { bytes.len() }
     let local: Option<str> = .None
@@ -252,7 +252,10 @@ priv fn new_draft(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<S
     }
     let draft = Draft { local, size, modified, inode, origin: origin.clone(), is_change: copied is .None, base: base.clone() }
     put_pieces(mut draft, 0, bytes)
-    Shared.with_mutex(state) { mut s => s.drafts.insert(id, move draft) }
+    Shared.with_mutex(state) { mut s =>
+        if base is .Some(old) { start_use(mut s, old.file) }
+        s.drafts.insert(id, move draft)
+    }
     id
 }
 
@@ -281,7 +284,12 @@ priv fn copied_draft(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
     let turn = draft_turn(id)
     take_turn(state, turn)
     defer end_turn(state, turn)
-    let .Some(from) = (Shared.with_mutex(state) { mut s => s.drafts.get_view(id).map { move draft => draft.to_owned() } }) else { return .None }
+    let .Some(from) = (Shared.with_mutex(state) { mut s =>
+        let .Some(draft) = s.drafts.get_view(id) else { return Option<Draft>.None }
+        if draft.base is .Some(old) { start_use(mut s, old.file.clone()) }
+        s.drafts.lookup(id)
+    }) else { return .None }
+    defer { if from.base is .Some(old) { finish(state, old.file) } }
     let stat = std.sys.Stat { kind: .File, len: from.size, modified: from.modified, inode: from.inode, nlink: 1 }
     let copy = new_draft(folder, log, state, op, path, [], if is_new { .None } else { .Some(stat) }, from.origin, from.base)?
     errdefer remove_local(Shared.with_mutex(state) { mut s => drop_drafts(mut s, [copy]) })
@@ -442,7 +450,7 @@ priv fn draft_bytes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     std.bytes.Bytes.into_vec(move into)
 }
 
-priv fn origin_of(state: Shared<Mutex<State>>, id: u64) -> Option<(Source.Place, Source.Described)> {
+priv fn origin_of(state: Shared<Mutex<State>>, id: u64) -> Option<Writer.Like> {
     Shared.with_mutex(state) { mut s => s.drafts.get_view(id).and_then { move draft => draft.origin.clone() } }
 }
 
@@ -522,6 +530,7 @@ priv fn touch(mut draft: Draft, now: std.time.Timestamp) {
     draft.modified = now
     draft.writes += 1
     draft.is_change = true
+    if draft.origin is .Some(from) { draft.origin = .Some(Writer.Like { is_same: false, ..from.clone() }) }
 }
 
 /// Forgets a draft without a name that is not open either, and returns the local files to remove.

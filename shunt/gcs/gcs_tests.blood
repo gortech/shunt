@@ -79,9 +79,10 @@ test "an address names a bucket, and a folder in it" {
             assert http.ClientStubCtrl.requests()[0].headers.get("Authorization") == .None
         }
         http.ClientStubCtrl.clear_requests()
-        for address in ["gs://", "gs:///x", "s3://b", "https://storage.googleapis.com/b", "b/csv"] {
-            assert (try shunt.Source.describe(place(address, "f"))) is .Err(.BadAddress(_))
-            assert (try shunt.Source.list(place(address, ""), .None)) is .Err(.BadAddress(_))
+        for address in ["gs://", "gs:///x", "s3://b", "https://storage.googleapis.com/b?sig=s3cret", "b/csv", "gs://bob:s3cret@b/csv", "gs://bob:s3cret@b", "gs://bob:x/s3cret@b/csv"] {
+            for got in [(try shunt.Source.describe(place(address, "f"))).err(), (try shunt.Source.list(place(address, ""), .None)).err()] {
+                assert got is .Some(.BadAddress(text)) && text.contains("address") && !text.contains("s3cret") && !text.contains("bob")
+            }
         }
         assert asked().is_empty()
         for body in ["", "{}", "{\"size\":\"9\"}", "{\"size\":\"many\",\"generation\":\"7\"}"] {

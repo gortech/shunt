@@ -637,3 +637,29 @@ test "changes that this Remote does not know are an error, not a success" {
         assert close_changes(checked_folders([])?, log, state, set).failed.is_empty()
     }
 }
+
+test "a file whose content was changed says so, however it got its name" {
+    for size in [3u64, 3 * TWO] {
+        let cases: Vec<(Vec<Edit>, str)> = [
+            ([.Rename { from: "/data/f", to: "/data/g" }], "g<f"),
+            ([.Copy { from: "/data/f", to: "/data/g" }], "g<f"),
+            ([.Write { path: "/data/f", at: 0, len: 1, byte: 9 }], "f<f, changed"),
+            ([.Rename { from: "/data/f", to: "/data/g" }, .Write { path: "/data/g", at: 0, len: 1, byte: 9 }], "g<f, changed"),
+            ([.Rename { from: "/data/f", to: "/data/g" }, .Cut { path: "/data/g", len: 1 }], "g<f, changed"),
+            ([.Write { path: "/data/f", at: 0, len: 1, byte: 9 }, .Copy { from: "/data/f", to: "/data/g" }], "g<f, changed"),
+            ([.Copy { from: "/data/f", to: "/data/g" }, .Write { path: "/data/f", at: 0, len: 1, byte: 9 }], "g<f"),
+        ]
+        for (edits, want) in cases {
+            for is_nested in [false, true] {
+                let server = with_large("f", numbered(size))
+                defer Shared.release_mutex<Server>(move server)
+                provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+                    let changes = start()
+                    let result = provide { Unsent(changes.inside()) } { if is_nested { try { assert unsent_after(edits)?.is_empty() } } else { try make(edits) } }
+                    assert published(move changes, move result)?.is_empty()
+                    assert Shared.with_mutex(server) { mut s => s.writer.likes.contains(want) }
+                }
+            }
+        }
+    }
+}

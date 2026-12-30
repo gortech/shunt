@@ -15,7 +15,11 @@ priv struct Opened {
     file: Source.Place
     known: Source.Described
     sha256: Option<str> = .None
+    /// Names the version. While there is a key, the version counts as used: see [[set_key]].
     key: str
+    object: str = ""
+    /// The number of the moment before this version was asked for.
+    since: u64 = 0
     version_name: str = ""
     at: u64 = 0
     /// Where the last read ended, and how many bytes were read in order up to there.
@@ -32,8 +36,17 @@ priv struct State {
     files: Map<i32, Opened> = Map.new()
     next_fd: i32 = FIRST_FD
     opens: u64 = 0
-    kept: Map<str, Vec<u8>> = Map.new()
+    /// What is in memory of each file, by [[object_key]], and then of each of its versions, by the version's key.
+    kept: Map<str, Map<str, Version>> = Map.new()
+    /// The version that a folder with `.Newest` opened last, by [[place_key]], and the number of the moment before
+    /// the source was asked about it.
+    newest: Map<str, (u64, str)> = Map.new()
     notes: Map<str, (Source.Place, Note)> = Map.new()
+    /// Names, by [[note_key]], whose stored notes count for nothing, because they could not be removed.
+    /// They have nothing in `notes`.
+    doubts: Set<str> = Set.new()
+    /// How many notes were dropped so far.
+    dropped: u64 = 0
     loaded_lockfiles: Set<str> = Set.new()
     /// The local folders that are marked as in use, each with a lockfile, and the locks on them.
     used: Set<str> = Set.new()
@@ -70,10 +83,11 @@ priv fn piece_size(fetch: Folder.Fetch, known: Source.Described) -> u64 {
 priv fn begin(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, move found: Found) -> Opened needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let folder: view Folder = folders.list[found.folder]
     if folder.fetch is .Pieces && found.known.version is .None { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
-    let opened = Opened { folder: found.folder, path: path.clone(), file: found.file, known: found.known, key: "" }
+    let opened = Opened { folder: found.folder, path: path.clone(), file: found.file, known: found.known, key: "", since: found.since }
+    errdefer finish(state, opened)
     if folder.fetch is .Whole && !(folder.data is .Newest) {
         match found.sha256 {
-            .Some(sha256) => fix_bytes(mut opened, sha256),
+            .Some(sha256) => fix_bytes(folder, state, mut opened, sha256),
             .None => {
                 if folder.data is .Locked(_) { fail refuse(log, op, path, folder.source, .NotLocked, std.os.EACCES) }
                 read_first(folder, log, state, op, mut opened, found.noted)?
@@ -82,8 +96,8 @@ priv fn begin(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mu
         return opened
     }
     // Nothing of an empty file is ever fetched, so there is no better moment to note it.
-    if opened.known.size == 0 || folder.data is .Recording(_) { note_down(folder, log, state, op, path, opened.file, unhashed(opened.known))? }
-    set_key(mut opened, match opened.known.version {
+    if opened.known.size == 0 || folder.data is .Recording(_) { note_down(folder, log, state, op, path, opened.file, unhashed(opened.known), opened.since)? }
+    set_key(folder, state, mut opened, match opened.known.version {
         .Some(_) => file_key(opened.file, opened.known),
         .None => Shared.with_mutex(state) { mut s => { s.opens += 1; "open ${s.opens} " } },
     })
@@ -94,7 +108,7 @@ priv fn begin(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mu
 /// kept first: a note without them could name a version that nobody has any more.
 priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, noted: bool) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let note = fetch_first(folder, log, state, op, mut opened, noted)?
-    note_down(folder, log, state, op, opened.path, opened.file, note)?
+    note_down(folder, log, state, op, opened.path, opened.file, note, opened.since)?
 }
 
 /// Fetches a whole file, keeps it and returns its note. `opened` then has its fingerprint.
@@ -110,27 +124,31 @@ priv fn fetch_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex
 
 /// Keeps all bytes of a file and returns its note. `opened` then has its fingerprint.
 priv fn keep_whole(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, move bytes: Vec<u8>) -> Note needs { std.sys.Fs } fails { std.sys.IoError } {
-    fix_bytes(mut opened, sha256_of(bytes))
+    fix_bytes(folder, state, mut opened, sha256_of(bytes))
     let known = opened.known.clone()
-    if known.size > 0 { keep(state, keep_dir(folder, opened), .Whole, piece_entry(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
+    if known.size > 0 { keep(state, keep_dir(folder, opened), .Whole, opened, piece_entry(opened, piece_size(.Whole, known), 0), move bytes) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) } }
     .File { known, sha256: opened.sha256.clone() }
 }
 
-priv fn fix_bytes(mut opened: Opened, sha256: str) {
-    set_key(mut opened, bytes_key(opened.file, opened.known.size, sha256))
+priv fn fix_bytes(folder: Folder, state: Shared<Mutex<State>>, mut opened: Opened, sha256: str) {
     opened.sha256 = .Some(sha256.clone())
+    set_key(folder, state, mut opened, bytes_key(opened.file, opened.known.size, sha256))
 }
 
-priv fn set_key(mut opened: Opened, key: str) {
+/// From now on, the version counts as used, so its bytes stay in memory. Whoever has `opened` ends that with
+/// [[finish]].
+priv fn set_key(folder: Folder, state: Shared<Mutex<State>>, mut opened: Opened, key: str) {
     opened.version_name = version_name(opened.file, key)
+    opened.object = object_key(opened.file)
     opened.key = key.clone()
+    Shared.with_mutex(state) { mut s =>
+        start_use(mut s, opened)
+        opened_in(mut s, folder, opened)
+    }
 }
 
 priv fn finish(state: Shared<Mutex<State>>, opened: Opened) {
-    if !reusable(opened) {
-        // Only a whole file can be open without a version.
-        Shared.with_mutex(state) { mut s => { let _ = s.kept.remove(piece_entry(opened, piece_size(.Whole, opened.known), 0).key) } }
-    }
+    Shared.with_mutex(state) { mut s => end_use(mut s, opened) }
 }
 
 /// Appends up to `len` bytes from `at` to `into`: fewer only at the end of the file. A failure
@@ -181,12 +199,12 @@ priv fn copy_next(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<S
         while at < stop {
             let next = std.num.min(at + piece, stop)
             let part = if next - at == bytes.len() { std.mem.take(mut bytes) } else { bytes.view_of()[at - start..next - start].to_vec() }
-            keep(state, keep_dir(folder, opened), folder.fetch, piece_entry(opened, piece, at / piece), move part) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) }
+            keep(state, keep_dir(folder, opened), folder.fetch, opened, piece_entry(opened, piece, at / piece), move part) catch { e => fail keep_failed(log, op, opened.path, folder, e.kind) }
             at = next
         }
     }
     // A recording noted the file when it was opened.
-    if folder.fetch is .Pieces && folder.data is .Kept { note_down(folder, log, state, op, opened.path, opened.file, unhashed(opened.known))? }
+    if folder.fetch is .Pieces && folder.data is .Kept { note_down(folder, log, state, op, opened.path, opened.file, unhashed(opened.known), opened.since)? }
     to
 }
 
@@ -194,7 +212,7 @@ priv fn copy_next(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<S
 priv fn copy_piece(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, start: u64, from: u64, n: u64, mut into: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let piece = piece_size(folder.fetch, opened.known)
     let want = std.num.min(piece, opened.known.size - start)
-    copy_kept(state, keep_dir(folder, opened), piece_entry(opened, piece, start / piece), want, from, n, mut into) catch {
+    copy_kept(state, keep_dir(folder, opened), opened, piece_entry(opened, piece, start / piece), want, from, n, mut into) catch {
         e => fail keep_failed(log, op, opened.path, folder, e.kind)
     }
 }
@@ -247,8 +265,9 @@ priv fn note_of(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<Sta
     }
 }
 
-priv fn note_down(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, note: Note) needs { std.sys.Fs } fails { std.sys.IoError } {
-    remember(folder, state, file, note) catch {
+/// `since` is the number of the moment before the source was asked.
+priv fn note_down(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, note: Note, since: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    remember(folder, state, file, note, since) catch {
         std.sys.IoError { kind, .. } => fail keep_failed(log, op, path, folder, kind),
         e => fail lockfile_failed(log, op, path, folder, e),
     }
@@ -342,7 +361,7 @@ priv fn close_file(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32
     finish(state, opened)
 }
 
-/// Reads from an open file. A program that reads in order gets extra bytes fetched, but never more
+/// Reads from an open file. A program that reads in order, with small gaps, gets extra bytes fetched, but never more
 /// than it has read in order so far, so jumping around costs nothing and stopping early wastes little.
 priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let opened = opened_as(log, state, op, fd)?
@@ -350,7 +369,7 @@ priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
     Shared.with_mutex(state) { mut s =>
         let to = at + std.num.min(len, std.u64.saturating_sub(size_of(s, fd), at))
         let _ = s.files.modify(fd) { mut file =>
-            if file.read_to != at { file.in_order = 0 }
+            if at < file.read_to || at - file.read_to > PIECE { file.in_order = 0 }
             extra = file.in_order
             file.in_order += to - at
             file.read_to = to

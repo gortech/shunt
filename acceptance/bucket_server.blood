@@ -151,7 +151,7 @@ priv fn details_in(req: http.ClientRequest) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for entry in req.headers.entries() {
         let name = std.text.ascii_lower_str(entry.name)
-        if name is "content-type" | "cache-control" | "expires" | "content-disposition" | "content-language" || name.starts_with("x-amz-meta-") { out.push((name, std.text.from_utf8_lossy(entry.value))) }
+        if name is "content-type" | "cache-control" | "expires" | "content-disposition" | "content-language" | "content-encoding" || name.starts_with("x-amz-meta-") { out.push((name, std.text.from_utf8_lossy(entry.value))) }
     }
     out
 }

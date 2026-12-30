@@ -32,12 +32,15 @@ These reasons come from the source:
 | `Unreachable` | There was no complete answer, although shunt [tried again](websites.md). | Check the connection, or try later. |
 | `Busy` | The server has too much to do, or a problem of its own, although shunt [tried again](websites.md). | Try later, or set more tries. |
 | `BadReply` | The answer is damaged or something else than a file, such as [a redirect](websites.md). | Look at the text beside it. |
-| `BadAddress` | The folder's address has the wrong form, or the source's `endpoint` or `region_name` is empty. | Correct the address or the setting. |
+| `BadAddress` | The folder's address has the wrong form, the source's `endpoint` is no web address, or its `endpoint` or `region_name` is empty. | Correct the address or the setting. Keys and passwords do not belong in an address. |
 | `CannotList` | A local folder could not hold a name in the listing. | Rename the file. |
 | `NoSource` | No installed source has the name that the folder gives. | Install the source, or correct the name. |
 
 Some servers do not say everything:
 
+- shunt first asks a website about a file with `HEAD`, which does not download it. If the site answers "not found" to that, the
+  file counts as missing, even if the site would send it.
+- If a website refuses `HEAD` and always sends whole files, shunt can only read files of up to 1 MiB there.
 - A website answers "not found" for every file when the address of the folder is wrong, and some do so for
   [a wrong token](websites.md).
 - An S3 bucket that may not be listed calls a deleted file "forbidden". With `forbidden_is_missing: true`, shunt reports
@@ -54,7 +57,7 @@ Besides [the reasons from the source](#when-something-fails), these can come up:
 | `LevelTooLow` | The folder's `writes` does not allow this change. | Allow more, if that is what you want. |
 | `NeedsChanges` | This cannot be sent as one finished file. | Use a set of changes. |
 | `Changed` | Somebody else changed the file after the program saw it. | Read it again and repeat the work. With `.Kept` or `.Recording`, [refresh it](offline.md#getting-new-data) first. |
-| `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Look at the file later, or save it again. |
+| `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Read the file again, and save it only if your change is missing. |
 | `TooLarge` | The service takes a file of this size only in parts, and shunt cannot use parts there. | Use smaller files, or another service. |
 | `BothNames` | A renamed file is there under its new name, and the old one can still be there, too. | Look at the old one. If it is there and nobody has saved it again, delete it. |
 | `OtherSource` | A file cannot be renamed between two sources. | Copy it, and delete the old one only if these are two files. |

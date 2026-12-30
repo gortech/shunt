@@ -115,7 +115,7 @@ pub layer Folders(list: Vec<Folder>): FolderList, Source, Writer fails { Folder.
 
     fn limits(_folder: Source.Place, _sample: Option<(Source.Place, Source.Described)>) -> Writer.Limits fails { Source.Error } { fail .NoSource }
 
-    fn start_parts(_file: Source.Place, _like: Option<(Source.Place, Source.Described)>) -> str fails { Source.Error } { fail .NoSource }
+    fn start_parts(_file: Source.Place, _like: Option<Writer.Like>) -> str fails { Source.Error } { fail .NoSource }
 
     fn send_part(_upload: Writer.Upload, _i: u64, _content: Writer.PartContent) -> str fails { Source.Error } { fail .NoSource }
 

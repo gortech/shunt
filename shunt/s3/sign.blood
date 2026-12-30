@@ -21,8 +21,9 @@ pub struct Keys {
     pub session_token: Option<std.Redacted<str>> = .None
 }
 
-priv fn nothing_empty(config: Config) fails { shunt.Source.Error } {
+priv fn check_config(config: Config) fails { shunt.Source.Error } {
     if config.endpoint == .Some("") { fail .BadAddress("the setting `endpoint` is empty") }
+    if config.endpoint is .Some(url) && !shunt.https.is_plain_address(url) { fail .BadAddress("the setting `endpoint` is no web address such as `https://s3.fr-par.scw.cloud`. It cannot have a user name, a password, `?` or `#`") }
     if config.region_name.is_empty() { fail .BadAddress("the setting `region_name` is empty") }
     let .Some(keys) = config.keys else { return }
     if keys.id.is_empty() { fail .Refused("the access key ID is empty") }

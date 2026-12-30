@@ -20,7 +20,7 @@ priv fn delete(name: str, was: Option<shunt.Source.Described>) -> shunt.Writer.C
 }
 
 priv fn like(change: shunt.Writer.Change, origin: str) -> shunt.Writer.Change {
-    shunt.Writer.Change { like: .Some((place("gs://b/dir", origin), known("3"))), ..change.clone() }
+    shunt.Writer.Change { like: .Some(shunt.Writer.Like { file: place("gs://b/dir", origin), known: known("3"), is_same: true }), ..change.clone() }
 }
 
 priv fn make(change: shunt.Writer.Change) -> Result<Option<shunt.Source.Described>, shunt.Source.Error> needs { shunt.Writer } {
@@ -97,6 +97,17 @@ test "a replaced, renamed or copied file keeps the details" {
         answer(reply(200, [], "{\"contentType\":\"a\\r\\nb\"}"))
         assert make(like(put("new", "hello", .None), "old")) is .Err(.BadReply(_))
         assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "new content does not get what tools have noted about the old one" {
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: details_question("old") }, reply(200, [], "{\"metadata\":{\"owner\":\"ann\",\"mtime\":\"1\",\"goog-reserved-file-mtime\":\"2\"}}")))
+        for (is_same, sent) in [(false, "\"metadata\":{\"owner\":\"ann\"}"), (true, "\"mtime\":\"1\"")] {
+            answer(stored("8"))
+            assert make(shunt.Writer.Change { like: .Some(shunt.Writer.Like { file: place("gs://b/dir", "old"), known: known("3"), is_same }), ..put("new", "hello", .None) }) is .Ok(_)
+            assert uploaded(1).contains(sent) && uploaded(1).contains("goog-reserved") == is_same
+        }
     }
 }
 

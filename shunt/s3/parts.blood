@@ -1,8 +1,10 @@
 namespace shunt.s3
 
-/// Amazon's limits. Other services have the same ones, because programs are written for these.
+/// Amazon's limits. Other services have the same ones, because programs are written for these. Only the number of
+/// parts can be smaller, such as at Scaleway, and nobody can ask for it.
 const SMALLEST_PART: u64 = 5_242_880
 const MOST_PARTS: u64 = 10_000
+const MOST_PARTS_ELSEWHERE: u64 = 1_000
 const ONE_REQUEST: u64 = 5_000_000_000
 
 /// Copying a part and putting a file together bring no content, but the service can need long for them.
@@ -37,7 +39,7 @@ priv fn tested(config: Config, upload: shunt.Writer.Upload, sample: Option<(shun
             _ => .Some(false),
         }
     }
-    .Some(shunt.Writer.PartRules { most: MOST_PARTS, copies })
+    .Some(shunt.Writer.PartRules { most: MOST_PARTS_ELSEWHERE, copies })
 }
 
 /// Whether the service says how large the parts are, and puts no file together if the condition does not hold.
@@ -55,10 +57,10 @@ priv fn refuses_to_finish(config: Config, upload: shunt.Writer.Upload) -> bool n
     false
 }
 
-priv fn s3_start(config: Config, file: shunt.Source.Place, like: Option<(shunt.Source.Place, shunt.Source.Described)>) -> str needs { http.Client } fails { shunt.Source.Error } {
+priv fn s3_start(config: Config, file: shunt.Source.Place, like: Option<shunt.Writer.Like>) -> str needs { http.Client } fails { shunt.Source.Error } {
     let request = http.ClientRequest.post("${s3_url(config, file)?}?uploads=").with_bytes_body([])
     // MinIO refuses to copy parts into an upload that has announced checksums, so none are announced.
-    if like is .Some((origin, known)) { keep_details(config, mut request, origin, known)? }
+    if like is .Some(old) { keep_details(config, mut request, old)? }
     let reply = shunt.https.send_change(move request)?
     s3_refusal(reply)?
     shunt.https.check_change(reply, 200)?
@@ -101,7 +103,7 @@ priv fn s3_send_part(config: Config, upload: shunt.Writer.Upload, i: u64, conten
 
 /// The bucket and the encoded name, as the service wants to have them.
 priv fn copy_source(config: Config, from: shunt.Source.Place) -> str fails { shunt.Source.Error } {
-    std.text.strip_prefix(s3_url(config, from)?, service(config)) catch { _ => fail .BadAddress("not in this service: ${from.address}") }
+    std.text.strip_prefix(s3_url(config, from)?, service(config)) catch { _ => fail .BadAddress("the file to copy from is not in this service") }
 }
 
 /// A service that works long on a request answers 200 first, and can still report an error in the text.
@@ -170,7 +172,7 @@ priv fn s3_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) 
         // shortcut: only the other condition was tested, so a file that is added between this look and the end can be
         // replaced by a service that ignores this one. Test it when that is possible without changing a file.
         if upload.was is .None {
-            match try s3_describe(s3_url(config, upload.file)?, config.redirects) {
+            match try s3_describe(config, upload.file) {
                 .Ok(_) => return ours(config, upload, names)?,
                 .Err(.Missing | .Forbidden) => (),
                 .Err(why) => fail why,
@@ -188,7 +190,7 @@ priv fn s3_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) 
 // shortcut: with a KMS key, the version is not made from MD5 sums, so nobody knows after a lost answer. Compare in
 // another way when such buckets are used.
 priv fn ours(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
-    let now = s3_describe(s3_url(config, upload.file)?, config.redirects) catch { why => fail shunt.https.gone_is_changed(why) }
+    let now = s3_describe(config, upload.file) catch { why => fail shunt.https.gone_is_changed(why) }
     let sums = names.map { name => std.enc.hex_decode_vec(std.text.trim_matches(name, "\"")) ?? [] }
     if now.size == upload.size && now.version == .Some(s3_version(sums)) { now } else { fail .Changed }
 }

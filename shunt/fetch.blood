@@ -37,6 +37,7 @@ priv fn fetch_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
     // The next open would download it again.
     if folder.data is .Newest && found.known.version is .None { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
     let opened = begin(folders, log, state, op, path, move found)?
+    defer finish(state, opened)
     if folder.fetch is .Whole { return fetch_whole(folders, log, state, op, opened)? }
     let into = std.bytes.Bytes.new()
     let at: u64 = 0

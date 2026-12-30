@@ -8,8 +8,8 @@
 - A date alone does not show whether a file changed: some sites give a new one for the same bytes.
 - Each file is checked separately, so files of one dataset can come from different releases. Only a full commit in a
   Hugging Face address prevents that.
-- Websites and S3 rely on the server's strong `ETag`: a change the server does not report goes unnoticed. Compressed
-  replies are refused.
+- Websites and S3 rely on the server's strong `ETag`: a change the server does not report goes unnoticed. A
+  website's compressed replies are refused.
 - Blood's TLS code is unaudited and supports only TLS 1.3. Website tokens, session tokens, gcloud logins, Google tokens
   and Hugging Face tokens are sent over it. An S3 secret and the key in a key file are never sent.
 - Locks in a writable folder work between the parts of one program, not between programs.
