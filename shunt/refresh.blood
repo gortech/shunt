@@ -203,6 +203,8 @@ priv fn with_entry(entries: Vec<Source.Entry>, entry: Source.Entry) -> Vec<Sourc
 priv fn same_version(a: Source.Described, b: Source.Described) -> bool { a.version is .Some(_) && same_bytes(a, b) }
 
 priv fn change_note(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, what: Change) needs { std.sys.Fs } fails { std.sys.IoError, LockfileError } {
+    // Otherwise, a task that loads it later would bring the old notes back.
+    if lockfile_of(folder) is .Some(path) { load_once(folder, state, path)? }
     let key = note_key(folder, file)
     let known = Shared.with_mutex(state) { mut s => note_with(s.notes, key) }
     // Most files did not change, and rewriting a long lockfile for each of them takes a while.
@@ -235,7 +237,10 @@ priv fn put_note(mut s: State, key: str, file: Source.Place, now: Option<Note>) 
             s.notes.insert(key.clone(), (file.clone(), note.clone()))
             let _ = s.doubts.remove(key)
         },
-        .None => { let _ = s.notes.remove(key) },
+        .None => {
+            let _ = s.notes.remove(key)
+            s.dropped += 1
+        },
     }
     drop_old(mut s, object_key(file))
 }
@@ -262,8 +267,8 @@ priv fn change_in_lockfile(path: str, state: Shared<Mutex<State>>, key: str, fil
         let line = place_key(file)
         let there = note_with(notes, line)
         let now = changed(if is_doubtful(state, key) { .None } else { there.clone() }, what)
-        // Rewriting a long lockfile takes a while.
-        if now != there {
+        // Rewriting a long lockfile takes a while. A new one still needs its first line.
+        if now != there || notes.is_empty() {
             match now {
                 .Some(note) => { notes.insert(line, (file.clone(), note.clone())) },
                 .None => { let _ = notes.remove(line) },

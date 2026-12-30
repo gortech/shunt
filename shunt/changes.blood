@@ -213,7 +213,7 @@ priv fn base_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
     let folder: view Folder = folders.list[found.folder]
     let is_here = opens && folder.fetch is .Whole
     if !is_here {
-        let file = Opened { folder: found.folder, path: path.clone(), file: found.file.clone(), known: found.known.clone(), key: "" }
+        let file = Opened { folder: found.folder, path: path.clone(), file: found.file.clone(), known: found.known.clone(), key: "", since: found.since }
         if folder.fetch is .Whole && found.sha256 is .Some(sha256) { fix_bytes(folder, state, mut file, sha256) } else { set_key(folder, state, mut file, file_key(found.file, found.known)) }
         return .Some(Base { len: found.known.size, file })
     }

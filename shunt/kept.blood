@@ -87,8 +87,8 @@ priv fn opened_in(mut s: State, folder: Folder, opened: Opened) {
     if !(folder.keep is .Memory) || !reusable(opened) { return }
     if folder.data is .Newest {
         let place = place_key(opened.file)
-        // An older answer can come later.
-        if !(s.newest.lookup(place) is .Some((since, _)) && since > opened.since) { s.newest.insert(place, (opened.since, opened.key.clone())) }
+        // An older answer can come later, even after a change.
+        if !is_late(s, opened.file, opened.since) && !(s.newest.lookup(place) is .Some((since, _)) && since > opened.since) { s.newest.insert(place, (opened.since, opened.key.clone())) }
         return
     }
     let _ = s.kept.modify(opened.object) { mut versions => let _ = versions.modify(opened.key) { mut version => let _ = version.notes.insert(note_key(folder, opened.file)) } }

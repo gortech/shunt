@@ -45,6 +45,8 @@ priv struct State {
     /// Names, by [[note_key]], whose stored notes count for nothing, because they could not be removed.
     /// They have nothing in `notes`.
     doubts: Set<str> = Set.new()
+    /// How many notes were dropped so far.
+    dropped: u64 = 0
     loaded_lockfiles: Set<str> = Set.new()
     /// The local folders that are marked as in use, each with a lockfile, and the locks on them.
     used: Set<str> = Set.new()

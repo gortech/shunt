@@ -292,7 +292,7 @@ test "an answer that was asked for before a lost change is not noted after it" {
             forget(folder, state, at_far("d/f"))
             for (name, note) in [("d/f", hashed(3, "v1", "one")), ("d/f", .Missing), ("d", .Missing), ("d/", .Listing([])), ("", .Folder), ("/", .Listing([]))] {
                 // A recording must not miss what the program was told about a file.
-                assert is_refused(folder, state, name, note, since) == (folder.data is .Recording(_) && !(note is .Listing(_)))
+                assert is_refused(folder, state, name, note, since) == (folder.data is .Recording(_) && !(note is .Listing(_) | .Folder))
                 assert find_note(folder, state, at_far(name))? is .None
             }
             tell(state, 0, at_far("d/f"), .Missing, since)
@@ -378,5 +378,77 @@ test "a deletion that was never sent leaves everything as it is" {
             assert (try std.sys.Fs.remove("/data/f")).is_err() && why_not("/data/f") is .Some(.Source(.Unreachable(_)))
             assert text_at("/data/f") == "old"
         }
+    }
+}
+
+/// Another task changes the note while this one reads what is stored, just once.
+priv layer NotedMeanwhile(folder: Folder, state: Shared<Mutex<State>>, now: Option<Note>, waiting: Shared<Mutex<bool>>): std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let bytes = std.sys.Fs.read(path)?
+        if path.ends_with(".note") { note_once(folder, state, now, waiting) }
+        bytes
+    }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } {
+        let text = std.sys.Fs.read_text(path)?
+        note_once(folder, state, now, waiting)
+        text
+    }
+    ..
+}
+
+priv fn note_once(folder: Folder, state: Shared<Mutex<State>>, now: Option<Note>, waiting: Shared<Mutex<bool>>) needs { std.sys.Fs } {
+    let is_first = Shared.with_mutex(waiting) { mut w => std.mem.replace(mut w, false) }
+    if is_first { change_note(folder, state, at_far("f"), if now is .Some(note) { .Set(note.clone()) } else { .Drop }) catch { _ => assert false } }
+}
+
+test "a stored note that another task changes while it is read does not come back" {
+    for folder in writable_notes() {
+        // Nothing is stored then.
+        if folder.data is .Kept && folder.keep is .Memory { continue }
+        for now in [Option<Note>.None, .Some(hashed(3, "v2", "two"))] {
+            let old = new_state()
+            defer Shared.release_mutex<State>(move old)
+            let state = new_state()
+            defer Shared.release_mutex<State>(move state)
+            let waiting = Shared.new_mutex<bool>(true)
+            defer Shared.release_mutex<bool>(move waiting)
+            provide { std.sys.MemFs } {
+                remember(folder, old, at_far("f"), hashed(3, "v1", "one"), 0)?
+                provide { NotedMeanwhile(folder, state, now, waiting) } {
+                    let _ = find_note(folder, state, at_far("f"))?
+                    assert find_note(folder, state, at_far("f"))? == now
+                }
+            }
+        }
+    }
+}
+
+test "a new lockfile is complete, even if nothing is noted in it" {
+    let server = serving("f", "old")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([Folder { data: .Recording("/lock"), ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
+        provide { Remote } { std.sys.Fs.remove("/data/f")? }
+        assert std.sys.Fs.read_text("/lock")? == "$LOCKFILE\n"
+    }
+}
+
+test "what a set opens for writing is noted, even after a change of the same file" {
+    let server = with_large("f", numbered(10 * TWO))
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    provide { std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+        let folders = CheckedFolders { checks: [Writer.Checks { replacing: true, deleting: true, smallest_part: .Some(2 * PIECE) }], ..checked_folders([Folder { data: .Kept, ..large_files() }])? }
+        remove_path(folders, log, state, 0, "remove", "/data/f")?
+        change(server, "f", long("55"), "v5")
+        let set = start_in(state, 0)
+        let fd = open_file(folders, log, state, set, "open", "/data/f", .ReadWrite)?
+        let into = std.bytes.Bytes.new()
+        let _ = read_fd(folders, log, state, "read_at", fd, 0, 2, mut into)?
+        close_file(log, state, fd)?
+        forget_set(state, set)
+        assert find_note(folders.list[0], state, at_far("f"))? is .Some(.File { known, .. }) && known.version == .Some("v5")
     }
 }

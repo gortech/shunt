@@ -260,6 +260,14 @@ test "a deleted file leaves the memory" {
         assert in_memory(state) == "00 0, 11 0"
         remove_path(folders, log, state, 0, "remove", "/data/a")?
         assert in_memory(state) == "11 0"
+        // A set still knows it.
+        let set = start_in(state, 0)
+        let _ = read_file(folders, log, state, set, "read", "/data/b")?
+        remove_path(folders, log, state, 0, "remove", "/data/b")?
+        let _ = read_file(folders, log, state, set, "read", "/data/b")?
+        assert in_memory(state) == "11 0"
+        forget_set(state, set)
+        assert in_memory(state) == ""
     }
 }
 

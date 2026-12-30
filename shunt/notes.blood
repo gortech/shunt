@@ -29,30 +29,33 @@ priv fn find_note(folder: Folder, state: Shared<Mutex<State>>, file: Source.Plac
     let lockfile = lockfile_of(folder)
     if lockfile is .Some(path) { load_once(folder, state, path)? }
     let key = note_key(folder, file)
-    let (known, since) = Shared.with_mutex(state) { mut s => (note_with(s.notes, key), s.last_number) }
-    if known is .Some(_) || lockfile is .Some(_) { return known }
-    let .Folder(dir) = folder.keep else { return .None }
-    let .Some(note) = read_note(dir, file)? else { return .None }
-    Shared.with_mutex(state) { mut s =>
-        if s.doubts.contains(key) || is_late(s, file, since) { return Option<Note>.None }
-        // A refresh meanwhile knows better.
-        let newer = note_with(s.notes, key)
-        if newer is .None { s.notes.insert(key.clone(), (file.clone(), note.clone())) }
-        Option<Note>.Some(newer ?? note)
+    loop {
+        let (known, dropped) = Shared.with_mutex(state) { mut s => (note_with(s.notes, key), s.dropped) }
+        if known is .Some(_) || lockfile is .Some(_) { return known }
+        let .Folder(dir) = folder.keep else { return .None }
+        let .Some(note) = read_note(dir, file)? else { return .None }
+        let is_current = Shared.with_mutex(state) { mut s =>
+            // This one can be among them, so it is read again.
+            if s.dropped != dropped { return false }
+            // A refresh meanwhile knows better.
+            if !s.doubts.contains(key) && !s.notes.contains(key) { s.notes.insert(key.clone(), (file.clone(), note.clone())) }
+            true
+        }
+        if is_current { return Shared.with_mutex(state) { mut s => note_with(s.notes, key) } }
     }
 }
 
 priv fn note_with(notes: Map<str, (Source.Place, Note)>, key: str) -> Option<Note> { notes.lookup(key).map { move found => found.1 } }
 
 priv fn load_once(folder: Folder, state: Shared<Mutex<State>>, path: str) needs { std.sys.Fs } fails { LockfileError } {
-    let (loaded, since) = Shared.with_mutex(state) { mut s => (s.loaded_lockfiles.contains(path), s.last_number) }
+    let loaded = Shared.with_mutex(state) { mut s => s.loaded_lockfiles.contains(path) }
     if loaded { return }
     let notes = load_lockfile(path, folder.data is .Recording(_))?
     Shared.with_mutex(state) { mut s =>
         if s.loaded_lockfiles.contains(path) { return }
         for (file, note) in notes.values_view() {
             let key = note_key(folder, file)
-            if !s.doubts.contains(key) && !is_late(s, file, since) { s.notes.insert(key, (file.clone(), note.clone())) }
+            if !s.doubts.contains(key) { s.notes.insert(key, (file.clone(), note.clone())) }
         }
         let _ = s.loaded_lockfiles.insert(path.clone())
     }
@@ -68,7 +71,7 @@ priv fn remember(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place
     }
     // A file open in pieces goes on reading its own version.
     let in_pieces = folder.data is .Kept && note is .File { sha256: .None, .. }
-    let is_fine = if first is .Some(known) { covers(known, note) } else { folder.data is .Kept || note is .Listing(_) }
+    let is_fine = if first is .Some(known) { covers(known, note) } else { folder.data is .Kept || note is .Listing(_) | .Folder }
     if !in_pieces && !is_fine { fail LockfileError.Differs }
 }
 
