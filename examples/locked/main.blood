@@ -1,0 +1,30 @@
+namespace locked
+
+/// Remembers which version was read. Commit it, and everybody gets the same data.
+const LOCKFILE: str = "examples/locked/data.lock"
+
+/// Knows nothing about remote files.
+fn count_lines(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(path)?.lines().len()
+}
+
+fn main() -> u8 fails { std.sys.IoError, shunt.Folder.Error } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+        let recording = std.os.args().contains("record")
+        provide {
+            shunt.Folders([shunt.Folder {
+                path: "/iris", source: "hub", address: "hf://datasets/scikit-learn/iris"
+                data: if recording { .Recording(LOCKFILE) } else { .Locked(LOCKFILE) }
+            }])
+            shunt.hf.Source("hub", shunt.hf.Config {})
+            shunt.Remote
+        } {
+            let lines = count_lines("/iris/Iris.csv") catch {
+                std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("failed: ${shunt.Control.why(path)}"); return 1 }
+                std.Malformed { .. } => { std.sys.Stdio.eprintln("failed: not text"); return 1 }
+            }
+            std.sys.Stdio.write_out("$lines lines\n")?
+            0
+        }
+    }
+}

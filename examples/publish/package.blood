@@ -1,0 +1,11 @@
+/// Splits a public dataset into several files, and publishes them as one commit on Hugging Face.
+Package {
+    name: "publish"
+    entry: "publish.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "shunt", caps: [.Clock, .Fs, .Scheduler] }
+        Dep { name: "shunt.hf", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

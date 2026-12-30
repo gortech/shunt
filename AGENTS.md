@@ -32,6 +32,6 @@ acceptance/outside.sh                   # tests the last commit, so commit first
 - Old data and backward compatibility do not matter. Names, functions, local folders, notes and lockfiles may change in any way. Do not add migrations, transitions, tests with old data, notes about breaking changes, or questions about any of this.
 - Make the smallest change that fully solves the problem. Mark a known limit with `// shortcut: <the limit>, <when to change it>`.
 - Comments say only why, in one line where possible. The code already says what.
-- Write the README in short, plain English, without version numbers or release notes: people install from `main`.
+- Write the README and `docs/` in short, plain English, without version numbers or release notes: people install from `main`. The README shows what shunt is and gets people started. Details go into `docs/`.
 - Commit messages and pull request titles look like `fix: never show what signs a download address`. Do not mention plans or their numbering, because readers cannot see them.
 - Ask before you push, open a pull request, merge or release.

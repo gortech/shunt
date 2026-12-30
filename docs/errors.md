@@ -1,0 +1,68 @@
+# Errors
+
+The examples leave out the function `first_line` and the outer `provide`. Both are in the [README](../README.md#one-function-any-storage).
+
+## When something fails
+
+Code that reads files gets an ordinary file error. shunt knows the reason:
+
+```rust
+let line = first_line("/data/ghcnd-countries.txt") catch {
+    std.sys.IoError { path, .. } => "failed: ${shunt.Control.why(path)}"
+    std.Malformed { .. } => "failed: not text"
+}
+```
+
+If a library does not pass the file error on, `shunt.Control.last_causes(5)` gives the last five causes, the newest
+first. Each one says which operation, path and source, and why.
+
+- Ask inside the `provide` block with `shunt.Remote`. The causes are gone when it ends.
+- A file that was looked for and is not there is among the causes, although nothing may be wrong.
+- `why` can give an older reason: shunt does not see every failure, such as a file that is not valid text.
+- shunt remembers the last 1,000 causes.
+
+These reasons come from the source:
+
+| Reason | What it means | What helps |
+|---|---|---|
+| `Missing` | The server says that there is no such file. The program sees "not found". | Check the name. |
+| `Forbidden` | The key is good, but may not read this file. | Ask for access. |
+| `Refused` | The server refuses the key, or does not know the bucket or repository. Or the key is empty, such as from an environment variable that is not set. | Correct the settings. |
+| `Changed` | The file was replaced or deleted after shunt saw it. | Open it again. With `.Kept` or `.Recording`, [refresh it](offline.md#getting-new-data) first. With `.Locked`, refresh it while recording. |
+| `Unreachable` | There was no complete answer, although shunt [tried again](websites.md). | Check the connection, or try later. |
+| `Busy` | The server has too much to do, or a problem of its own, although shunt [tried again](websites.md). | Try later, or set more tries. |
+| `BadReply` | The answer is damaged or something else than a file, such as [a redirect](websites.md). | Look at the text beside it. |
+| `BadAddress` | The folder's address has the wrong form, or the source's `endpoint` or `region_name` is empty. | Correct the address or the setting. |
+| `CannotList` | A local folder could not hold a name in the listing. | Rename the file. |
+| `NoSource` | No installed source has the name that the folder gives. | Install the source, or correct the name. |
+
+Some servers do not say everything:
+
+- A website answers "not found" for every file when the address of the folder is wrong, and some do so for
+  [a wrong token](websites.md).
+- An S3 bucket that may not be listed calls a deleted file "forbidden". With `forbidden_is_missing: true`, shunt reports
+  a missing file, or a changed one if the file went away while shunt was reading it.
+- Hugging Face refuses whole repositories and never single files, so `forbidden_is_missing` does nothing there.
+
+## When a change fails
+
+Besides [the reasons from the source](#when-something-fails), these can come up:
+
+| Reason | What it means | What helps |
+|---|---|---|
+| `ReadOnly` | The folder has no `writes`. | Set it, if the program may change files there. |
+| `LevelTooLow` | The folder's `writes` does not allow this change. | Allow more, if that is what you want. |
+| `NeedsChanges` | This cannot be sent as one finished file. | Use a set of changes. |
+| `Changed` | Somebody else changed the file after the program saw it. | Read it again and repeat the work. With `.Kept` or `.Recording`, [refresh it](offline.md#getting-new-data) first. |
+| `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Look at the file later, or save it again. |
+| `TooLarge` | The service takes a file of this size only in parts, and shunt cannot use parts there. | Use smaller files, or another service. |
+| `BothNames` | A renamed file is there under its new name, and the old one can still be there, too. | Look at the old one. If it is there and nobody has saved it again, delete it. |
+| `OtherSource` | A file cannot be renamed between two sources. | Copy it, and delete the old one only if these are two files. |
+| `StillOpen` | A changed file was still open for writing, so nothing was sent. | Close it before publishing. |
+| `Held` | The file was not sent, because another one that belongs to it or must come first did not arrive. Or files swapped their names, which only Hugging Face can do safely, within one repository. | Look at the reason of the other file. Swap names in two sets. |
+| `SetIsOver` | The set was already published or discarded. | Start a new one. |
+| `Exists` | A file or folder with this name is in the way. | Choose another name. |
+| `NoVersion` | The source gives no version, so shunt could not notice other changes. | Delete the file there and add it again. |
+
+If two parts of a program read a file at different times, only the later version counts. The part that read the older one
+can then replace the newer one.
