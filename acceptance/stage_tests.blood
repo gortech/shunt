@@ -1,0 +1,157 @@
+namespace acceptance
+
+priv fn new_stage(kind: str) -> Shared<Mutex<Stage>> { Shared.new_mutex<Stage>(Stage { kind: kind.clone(), bucket: Bucket { smallest_part: SMALL_PART } }) }
+
+/// Saves files in a set through two source names for one bucket, and tells every request and every version.
+priv fn published(count: u64, mishaps: Vec<Mishap>) -> Vec<str> needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } fails { shunt.Folder.Error } {
+    let stage = new_stage("s3")
+    defer Shared.release_mutex<Stage>(move stage)
+    let folders: Vec<shunt.Folder> = []
+    for source in ["one", "two"] { folders.push(shunt.Folder { path: "/$source", source: source.clone(), address: "s3://b", writes: .Delete, listing: true }) }
+    provide { std.sys.MemFs, Staged(stage) } {
+        provide { ToUpstream, shunt.Folders(folders), shunt.s3.Source("one", amazon()), shunt.s3.Source("two", amazon()), SmallParts, shunt.Remote } {
+            let changes = shunt.start()
+            provide { shunt.Unsent(changes.inside()) } {
+                let _ = try std.sys.Fs.write("/one/large", numbers(700_000))
+                for i in 1..count { let _ = try std.sys.write_text("/${if i % 2 == 0 { "one" } else { "two" }}/$i", "text $i") }
+            }
+            Shared.with_mutex(stage) { mut s => begin_step(mut s, mishaps.clone()) }
+            let _ = try shunt.publish(move changes)
+        }
+    }
+    Shared.with_mutex(stage) { mut s =>
+        let out = s.asked.map { asked => "${asked.moment} ${asked.what} ${asked.fates}" }
+        for (name, all) in s.versions.entries() { for one in all { out.push("$name: ${one.maker} ${one.since} ${if one.bytes is .Some(bytes) { bytes.len() } else { 0 }}") } }
+        out
+    }
+}
+
+test "a set is always published in the same order" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            let few = published(3, [])?
+            assert few.any { line => line.starts_with("large: Maker.Shunt ") && line.ends_with(" 700000") }
+            assert few == published(3, [])?
+            // More than are sent at a time.
+            let many = published(40, [])?
+            assert many.len() > 80
+            assert many == published(40, [])?
+        }
+    }
+}
+
+test "the witness knows who has saved a file" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            let told = published(3, [Mishap { at: 1, trick: .Other { name: "9", content: .Some(Content { number: 1, size: 2 }) } }])?
+            assert told.any { line => line.starts_with("9: Maker.Other") && line.ends_with(" 2") }
+            assert told.any { line => line.starts_with("1: Maker.Shunt") }
+        }
+    }
+}
+
+priv fn at_bucket(odd: Odd) -> Shared<Mutex<Stage>> { Shared.new_mutex<Stage>(Stage { kind: "s3", bucket: Bucket { smallest_part: SMALL_PART, most_parts: 16, page: 2, odd } }) }
+
+priv fn there(stage: Shared<Mutex<Stage>>, name: str) -> Option<Vec<u8>> { Shared.with_mutex(stage) { mut s => if s.versions.lookup(name) is .Some(all) { all[all.len() - 1].bytes.clone() } else { .None } } }
+
+test "a service that ignores the condition of a delete is noticed at the start, unless that is allowed" {
+    for strict in [true, false] {
+        let stage = at_bucket(.DeletesAnyVersion)
+        defer Shared.release_mutex<Stage>(move stage)
+        Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "f", .Some([1])) }
+        provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
+            let started = try {
+                provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete, strict }]), shunt.s3.Source("s3", elsewhere()), SmallParts, shunt.Remote } {
+                    std.sys.Fs.remove("/data/f") catch { _ => assert false }
+                }
+            }
+            assert started.is_ok() == !strict
+            assert there(stage, "f").is_none() == !strict
+        }
+    }
+}
+
+test "an upload is over when its condition does not hold, and shunt says what happened" {
+    let stage = at_bucket(.EndsRefusedUploads)
+    defer Shared.release_mutex<Stage>(move stage)
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
+        provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete }]), shunt.s3.Source("s3", elsewhere()), SmallParts, shunt.Remote } {
+            std.sys.Fs.write("/data/f", numbers(600_000))?
+            Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "f", .Some([1])) }
+            assert (try std.sys.Fs.write("/data/f", numbers(600_001))).is_err()
+            assert shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.Changed), .. })
+            assert there(stage, "f") == .Some([1])
+            assert Shared.with_mutex(stage) { mut s => s.bucket.uploads.is_empty() }
+        }
+    }
+}
+
+test "a file never has more parts than the service takes" {
+    let stage = at_bucket(.Nothing)
+    defer Shared.release_mutex<Stage>(move stage)
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
+        provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete }]), shunt.s3.Source("s3", elsewhere()), SmallParts, shunt.Remote } {
+            // 17 parts of the smallest size.
+            std.sys.Fs.write("/data/f", numbers(16 * SMALL_PART + 1))?
+            assert there(stage, "f") == .Some(numbers(16 * SMALL_PART + 1))
+        }
+        let shop = shunt.Source.Place { source: "s3", address: "s3://b", name: "g" }
+        provide { ToUpstream, shunt.Folders([]), shunt.s3.Source("s3", elsewhere()) } {
+            let upload = shunt.Writer.Upload { file: shop.clone(), key: shunt.Writer.start_parts(shop, .None)?, size: 17, part: 1, was: .None }
+            assert (try shunt.Writer.send_part(upload, 15, .Bytes([1]))).is_ok()
+            assert (try shunt.Writer.send_part(upload, 16, .Bytes([1]))).is_err()
+        }
+    }
+}
+
+test "a listing in small pages is complete" {
+    let names = ["a", "b", "c", "d", "e"]
+    for (kind, address) in [("s3", "s3://b"), ("google", "gs://b"), ("hub", "hf://datasets/o/n")] {
+        let stage = Shared.new_mutex<Stage>(Stage { kind: kind.clone(), bucket: Bucket { page: 2 }, hub: Hub { page: 2 } })
+        defer Shared.release_mutex<Stage>(move stage)
+        for name in names { Shared.with_mutex(stage) { mut s => changed_by_other(mut s, name, .Some([1])) } }
+        provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
+            provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: kind.clone(), address: address.clone(), listing: true }]), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("google", from_token("t")), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
+                let found = std.sys.Fs.list("/data")?.map { entry => entry.name.clone() }
+                found.sort()
+                assert found == ["a", "b", "c", "d", "e"]
+                assert Shared.with_mutex(stage) { mut s => s.asked.filter({ one => one.what.contains("list-type=2") || one.what.contains("/o?") || one.what.contains("/tree/") }).len() } >= 3
+            }
+        }
+    }
+}
+
+test "a website with odd answers to HEAD is still read in full" {
+    for (refuses_head, says_zero) in [(false, false), (true, false), (false, true)] {
+        for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
+            let stage = Shared.new_mutex<Stage>(Stage { kind: "site", site: Website { refuses_head, says_zero } })
+            defer Shared.release_mutex<Stage>(move stage)
+            Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "a b", .Some(numbers(70_000))) }
+            provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
+                provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "web", address: "https://h.test", fetch: fetch.clone() }]), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
+                    assert std.sys.Fs.read("/data/a b")? == numbers(70_000)
+                    Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "a b", .Some([1, 2])) }
+                    assert std.sys.Fs.read("/data/a b")? == [1, 2]
+                    Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "a b", .None) }
+                    assert !std.sys.Fs.exists("/data/a b")?
+                }
+            }
+        }
+    }
+}
+
+test "a file that another program has compressed is read and replaced on S3" {
+    let stage = Shared.new_mutex<Stage>(Stage { kind: "s3", packs: true })
+    defer Shared.release_mutex<Stage>(move stage)
+    Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "f", .Some([1, 2, 3])) }
+    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
+        provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete }]), shunt.s3.Source("s3", amazon()), shunt.Remote } {
+            assert Shared.with_mutex(stage) { mut s => s.bucket.files.get("f")?.details } == [("content-encoding", "gzip")]
+            assert std.sys.Fs.read("/data/f")? == [1, 2, 3]
+            std.sys.Fs.write("/data/f", [4])?
+            assert there(stage, "f") == .Some([4])
+        }
+    }
+}

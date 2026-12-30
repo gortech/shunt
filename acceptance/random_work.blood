@@ -1,0 +1,177 @@
+namespace acceptance
+
+// Stories that nobody has thought of. A number always gives the same one.
+
+/// The habits that a kind of server can have.
+pub fn habits_of(kind: str) -> Vec<Habit> {
+    match kind {
+        "s3" => [.Usual, .Elsewhere, .NoParts, .NoCopies, .CopiesAnyVersion, .CopiesWholeFiles, .FinishesAnyway, .ReplacesNewFiles, .DeletesAnyVersion, .EndsRefusedUploads, .Packs],
+        "google" => [.Usual, .KeepsOld],
+        "hub" => [.Usual, .AllLarge],
+        _ => [.Usual, .RefusesHead, .SaysZero],
+    }
+}
+
+/// A few names for many steps, so that the steps meet.
+const NAMES: [str; 6] = ["a", "b", "dir/a", "dir/b", "dir/sub/c", "e f"]
+
+priv struct Drawing {
+    r: std.rand.Rng
+    folders: Vec<Story.Folder>
+    /// The highest number of a content so far.
+    last: u64 = 0
+    is_large: bool = false
+    depth: u64 = 0
+}
+
+priv fn one_in(mut d: Drawing, n: u64) -> bool { std.rand.Rng.below(mut d.r, n) == 0 }
+
+priv fn number_below(mut d: Drawing, n: u64) -> u64 { std.rand.Rng.below(mut d.r, n) }
+
+priv fn drawn_content(mut d: Drawing) -> Content {
+    // Now and then somebody saves what was there before.
+    let number = if d.last > 0 && one_in(mut d, 6) { 1 + number_below(mut d, d.last) } else {
+        d.last += 1
+        d.last
+    }
+    // The size follows from the number, so that the same number is the same content.
+    let sizes: [u64; 4] = [70_000, 530_000, 600_001, 9]
+    Content { number, size: if number % 23 == 0 { 0 } else if d.is_large { sizes[number % 4] } else { 1 + number % 12 } }
+}
+
+priv fn drawn_path(mut d: Drawing) -> str { "${d.folders[number_below(mut d, d.folders.len())].path}/${NAMES[number_below(mut d, NAMES.len())]}" }
+
+priv fn drawn_folders(mut d: Drawing, kind: str) -> Vec<Story.Folder> {
+    let (address, two_sources) = (address_of(kind), kind != "site")
+    let top = if one_in(mut d, 2) { address.clone() } else { "$address/d" }
+    let out: Vec<Story.Folder> = []
+    for path in if one_in(mut d, 3) { ["/one", "/two", "/three"].to_vec() } else { ["/one", "/two"].to_vec() } {
+        let folder = Story.Folder {
+            path: path.clone(), source: kind.clone()
+            // The same place, another way to write it, or a folder in it.
+            address: match number_below(mut d, 6) { 0 => "$top/", 1 => "$top/dir", _ => top.clone() }
+            in_pieces: one_in(mut d, 2), on_disk: one_in(mut d, 4), tries: 1 + number_below(mut d, 3).to_u32()
+            data: match number_below(mut d, 6) { 0 | 1 => .Kept, 2 => .Recording, _ => .Newest }
+            writes: .Nothing, listing: false
+        }
+        if two_sources {
+            if one_in(mut d, 3) { folder.source = "$kind too" }
+            folder.writes = match number_below(mut d, 12) { 0 => .Nothing, 1 => .Add, 2 => .Replace, _ => .Delete }
+            folder.strict = !one_in(mut d, 3)
+            folder.listing = !one_in(mut d, 5)
+        }
+        out.push(folder)
+    }
+    // shortcut: what a folder that keeps its answers shows after a change through another folder of the same source is
+    // not said anywhere, so nobody can judge it. Mix them when the manual says it.
+    for i in 0..out.len() {
+        for k in 0..out.len() { if kind != "site" && k != i && out[k].source == out[i].source { out[i].data = .Newest } }
+    }
+    out
+}
+
+priv fn drawn_act(mut d: Drawing, kind: str) -> Act {
+    let path = drawn_path(mut d)
+    let reads = kind == "site"
+    match number_below(mut d, if reads { 24 } else if d.depth == 0 { 46 } else { 56 }) {
+        n if n < 5 => .Read { path },
+        n if n < 7 => .Look { path },
+        n if n < 9 => .Measure { path },
+        n if n < 11 => .Open { path, number: number_below(mut d, 3) },
+        n if n < 16 => .Piece { number: number_below(mut d, 3), at: number_below(mut d, 8) * if d.is_large { 70_000 } else { 1 }, len: 1 + number_below(mut d, 9) * if d.is_large { 30_000 } else { 1 } },
+        n if n < 17 => .Close { number: number_below(mut d, 3) },
+        n if n < 24 => .Meanwhile { name: name_at_server(mut d, path), content: if one_in(mut d, 3) { .None } else { .Some(drawn_content(mut d)) } },
+        n if n < 27 => .List { path: if one_in(mut d, 2) { "/one" } else { "/two/dir" } },
+        n if n < 34 => .Save { path, content: drawn_content(mut d) },
+        n if n < 37 => .Copy { from: path, to: drawn_path(mut d) },
+        n if n < 40 => .Rename { from: path, to: drawn_path(mut d) },
+        n if n < 43 => .Delete { path },
+        n if n < 46 => {
+            d.depth += 1
+            .Start
+        },
+        n if n < 49 => {
+            d.depth -= 1
+            .Publish
+        },
+        n if n < 50 => {
+            d.depth -= 1
+            .Discard
+        },
+        n if n < 54 => .Patch { path, at: number_below(mut d, 12) * if d.is_large { 40_000 } else { 1 }, content: small(drawn_content(mut d).number) },
+        _ => .DeleteFolder { path: if one_in(mut d, 2) { "/one/dir" } else { "/two/dir/sub" } },
+    }
+}
+
+/// What the server calls the file at a path. Mostly it is that one, so that the other program is in the way.
+priv fn name_at_server(mut d: Drawing, path: str) -> str { placed(d.folders, if one_in(mut d, 4) || path.len() <= 6 { drawn_path(mut d) } else { path.clone() }).1 }
+
+priv fn drawn_mishaps(mut d: Drawing, act: Act) -> Vec<Mishap> {
+    let out: Vec<Mishap> = []
+    if !one_in(mut d, 3) { return out }
+    let paths = paths_of(act)
+    for _ in 0..1 + number_below(mut d, 2) {
+        let path = if paths.is_empty() { drawn_path(mut d) } else { paths[number_below(mut d, paths.len())].clone() }
+        let trick: Trick = match number_below(mut d, 8) {
+            0 => .NeverArrives
+            1 => .LosesAnswer
+            2 => .CutsAnswer
+            3 => .Busy
+            _ => .Other { name: name_at_server(mut d, path), content: if one_in(mut d, 3) { .None } else { .Some(drawn_content(mut d)) } }
+        }
+        out.push(Mishap { at: number_below(mut d, if act is .Publish { 10 } else if changes_something(act) { 8 } else { 5 }), for_good: !(trick is .Other { .. }) && one_in(mut d, 4), trick })
+    }
+    out
+}
+
+pub fn random_story(kind: str, seed: u64) -> Story {
+    let d = Drawing { r: std.rand.seeded(seed), folders: [] }
+    let habits = habits_of(kind)
+    let habit = habits[number_below(mut d, habits.len())]
+    d.is_large = kind is "s3" | "hub" && one_in(mut d, 10)
+    d.folders = drawn_folders(mut d, kind)
+    let files: Vec<(str, Content)> = []
+    for name in NAMES { if !one_in(mut d, 3) { files.push((placed(d.folders, "/one/$name").1, drawn_content(mut d))) } }
+    let steps: Vec<Step> = []
+    for _ in 0..30 {
+        let act = drawn_act(mut d, kind)
+        steps.push(Step { act: act.clone(), mishaps: if act is .Meanwhile { .. } { [] } else { drawn_mishaps(mut d, act) } })
+    }
+    Story { kind: kind.clone(), folders: d.folders.clone(), habit, files, steps }
+}
+
+/// Runs the stories with these numbers, until this many have failed.
+pub fn random_work(kind: str, first: u64, count: u64, most: u64) -> Tally needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
+    let tally = Tally {}
+    for seed in first..first + count {
+        if tally.messages.len() >= most { break }
+        let story = random_story(kind, seed)
+        let ending = add_run(mut tally, story, "")
+        if !ending.breaches.is_empty() {
+            let small = shrunk(story)
+            let how = "Repeat it with: blood test \"acceptance.a random story at $kind breaks no rule\" --seed $seed\nThis is what is left of it when all that is not needed is taken away."
+            tally.messages[tally.messages.len() - 1] = message_for(small, told_to_the_end(small), how)
+        }
+        // Most habits of a service show only when a file goes there in parts.
+        let is_shown = if story.habit is .NoParts | .NoCopies | .CopiesAnyVersion | .CopiesWholeFiles | .FinishesAnyway | .EndsRefusedUploads { ending.past.any { past => past.scene.asked.any { one => one.what.contains("uploads") } } } else { ending.requests.any { one => one > 0 } }
+        if is_shown { add_to(mut tally.counts, "${story.habit}", 1) }
+    }
+    tally
+}
+
+/// What should have happened in many stories, and has not. Without this, stories that do nothing would look fine.
+pub fn not_tried(kind: str, counts: Map<str, u64>) -> Vec<str> {
+    let expected: Vec<str> = []
+    for rule in [Rule.RightVersion, Rule.RightNames, Rule.TrueReason] { expected.push("$rule") }
+    let ops = ["read", "look", "measure", "open"].to_vec()
+    for habit in habits_of(kind) { expected.push("$habit") }
+    if kind != "site" {
+        for rule in [Rule.NothingOverwritten, Rule.Arrived, Rule.NothingGone] { expected.push("$rule") }
+        ops.append_cloned(["list", "save", "copy", "rename", "delete", "patch", "delete folder", "publish"])
+        for op in ["start", "discard"] { expected.push("$op worked") }
+    }
+    for op in ops { for fate in [Fate.AfterOther, .NeverArrived, .AnswerLost, .AnswerCut, .WasBusy] { expected.push("$fate: $op") } }
+    ops.push("piece")
+    for op in ops { for how in ["worked", "failed"] { expected.push("$op $how") } }
+    expected.filter { what => (counts.lookup(what) ?? 0) == 0 }
+}

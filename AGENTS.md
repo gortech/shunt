@@ -8,6 +8,7 @@ blood test shunt/https -k "signed"      # one package, only tests with this text
 blood test --skip-tag live --skip-tag bucket --skip-tag google --skip-tag huggingface --skip-tag s3    # before every commit
 blood test acceptance --tag live        # after a change to a source, needs internet
 acceptance/local.sh                     # after a change to S3 or Hugging Face, needs Docker and uv
+blood test "acceptance.a random story at s3 breaks no rule" --seed 42    # one random story again, as docs/development.md says
 acceptance/keys_test.sh                 # after a change to the scripts for real services
 acceptance/outside.sh                   # tests the last commit, so commit first
 ```
@@ -23,6 +24,7 @@ acceptance/outside.sh                   # tests the last commit, so commit first
 - `shunt` is the core and knows no service. `shunt.s3`, `shunt.gcs` and `shunt.hf` may use `shunt.https`, but never each other, so that a program installs only what it needs.
 - Every source follows the same rules. A new source or a new failure also goes into `acceptance/source_rules_tests.blood`.
 - A new kind of request to a service also goes into its list of questions, such as `acceptance/s3_questions.blood`, with the answer of the real service.
+- A new operation, trouble or habit of a service also goes into the random stories: `acceptance/stories.blood` (a trouble: `acceptance/stage.blood`) and `acceptance/random_work.blood`.
 - Every request that changes something at a source carries a condition, or somebody else's change is lost without a word. Where a service ignores it, shunt refuses, or the user has turned `strict` off.
 - A folder is read-only unless its `writes` says otherwise.
 - shunt does not know file formats. Ask before changing that.

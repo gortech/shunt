@@ -1,0 +1,223 @@
+namespace acceptance
+
+// Where a story takes place: a fake server, what goes wrong on the way to it, and a witness that writes down what
+// really happened there.
+
+@derive(Copy, Eq, Show)
+pub enum Maker {
+    Shunt
+    /// Another program, which needs no permission and no condition.
+    Other
+}
+
+/// What a file was from one moment on, until its next version.
+@derive(Eq, Show)
+pub struct Version {
+    /// Without it, the file was gone.
+    pub bytes: Option<Vec<u8>>
+    pub maker: Maker
+    pub since: u64
+    /// Marked as compressed, so that programs read something else than these bytes.
+    pub is_packed: bool = false
+}
+
+/// What goes wrong with one request.
+@derive(Eq, Show)
+pub enum Trick {
+    NeverArrives
+    /// The server does what it was asked, and nobody hears of it.
+    LosesAnswer
+    CutsAnswer
+    Busy
+    /// Just before, another program saves this file, or deletes it.
+    Other { name: str, content: Option<Content> }
+}
+
+/// A trick for the request with this number in a step, counted from 0, or for all from there on.
+@derive(Eq, Show)
+pub struct Mishap {
+    pub at: u64
+    pub for_good: bool = false
+    pub trick: Trick
+}
+
+/// What became of a request. Without any of these, or with only the first, it was answered.
+@derive(Copy, Eq, Show)
+pub enum Fate {
+    /// Another program had acted just before.
+    AfterOther
+    NeverArrived
+    AnswerLost
+    AnswerCut
+    WasBusy
+}
+
+/// A request of shunt.
+@derive(Eq, Show)
+pub struct Asked {
+    pub moment: u64
+    pub what: str
+    pub is_change: bool
+    /// The files that it names, as the server calls them.
+    pub about: Vec<str>
+    pub fates: Vec<Fate>
+}
+
+pub struct Stage {
+    /// `s3`, `google`, `hub` or `site`.
+    pub kind: str
+    pub bucket: Bucket = Bucket {}
+    pub hub: Hub = Hub {}
+    pub site: Website = Website {}
+    /// The other program compresses what it saves, and says so. Only S3 keeps that.
+    pub packs: bool = false
+    /// Every request and every change by the other program is one moment.
+    pub moment: u64 = 0
+    /// All versions of every file, the oldest first.
+    pub versions: Map<str, Vec<Version>> = Map.new()
+    pub asked: Vec<Asked> = []
+    /// For the requests from number `first` in `asked` on.
+    pub mishaps: Vec<Mishap> = []
+    pub first: u64 = 0
+    /// What the server calls the newest version of each file, to see what a request has changed.
+    priv marks: Map<str, u64> = Map.new()
+}
+
+/// Begins a step with these mishaps.
+pub fn begin_step(mut s: Stage, move mishaps: Vec<Mishap>) {
+    s.mishaps = move mishaps
+    s.first = s.asked.len()
+}
+
+/// Another program saves this file, or deletes it.
+pub fn changed_by_other(mut s: Stage, name: str, bytes: Option<Vec<u8>>) {
+    s.moment += 1
+    match s.kind {
+        "hub" => commit_to(mut s.hub, "by another program", [(name.clone(), bytes.clone(), if bytes is .Some(all) { all.len() >= HUB_LARGE } else { false })]),
+        "site" => publish_on(mut s.site, name, bytes),
+        _ => if bytes is .Some(all) {
+            save(mut s.bucket, name, all)
+            if s.packs { let _ = s.bucket.files.modify(name) { mut file => file.details = [("content-encoding", "gzip")] } }
+        } else {
+            put_away(mut s.bucket, name)
+            let _ = s.bucket.files.remove(name)
+        },
+    }
+    witness(mut s, .Other)
+}
+
+/// Writes down what is different at the server since the last time. It looks at the files themselves, so it also sees
+/// what nobody expected.
+priv fn witness(mut s: Stage, maker: Maker) {
+    let now: Map<str, u64> = Map.new()
+    match s.kind {
+        "hub" => { let _ = s.hub.history[s.hub.history.len() - 1].for_each { name, file => now.insert(name.clone(), file.commit) } },
+        "site" => s.site.files.for_each { name, file => now.insert(name.clone(), file.version) },
+        _ => s.bucket.files.for_each { name, file => now.insert(name.clone(), file.version) },
+    }
+    for (name, mark) in now.entries() {
+        if s.marks.lookup(name) == .Some(mark) { continue }
+        let bytes = match s.kind {
+            "hub" => s.hub.history[s.hub.history.len() - 1].lookup(name).map { move file => file.bytes },
+            "site" => s.site.files.lookup(name).map { move file => file.bytes },
+            _ => s.bucket.files.lookup(name).map { move file => file.bytes },
+        }
+        s.versions.push_entry(name.clone(), Version { bytes, maker, since: s.moment, is_packed: s.bucket.files.lookup(name) is .Some(file) && file.details.any({ one => one.0 == "content-encoding" }) })
+    }
+    for name in s.marks.keys() { if !now.contains(name) { s.versions.push_entry(name.clone(), Version { bytes: .None, maker, since: s.moment }) } }
+    s.marks = now
+}
+
+/// The fake server of a [[Stage]], with its mishaps.
+pub layer Staged(stage: Shared<Mutex<Stage>>): Upstream {
+    fn answer(req: http.ClientRequest) -> http.StubReply { Shared.with_mutex(stage) { mut s => answer_on_stage(mut s, req) } }
+}
+
+priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply {
+    let n = s.asked.len() - s.first
+    let now = s.mishaps.filter { mishap => mishap.at == n || (mishap.for_good && n > mishap.at) }
+    let fates: Vec<Fate> = []
+    for mishap in now {
+        if mishap.trick is .Other { name, content } {
+            changed_by_other(mut s, name, bytes_of_any(content))
+            fates.push(.AfterOther)
+        }
+    }
+    s.moment += 1
+    let is_change = is_change(s.kind, req)
+    let reply: Option<http.StubReply> = .None
+    if now.any({ mishap => mishap.trick is .NeverArrives }) {
+        fates.push(.NeverArrived)
+        reply = .Some(cut_off())
+    } else if now.any({ mishap => mishap.trick is .Busy }) {
+        fates.push(.WasBusy)
+        reply = .Some(said(503, [], ""))
+    }
+    let is_answered = reply is .None
+    let told = if reply is .Some(refusal) { refusal.clone() } else { answer_of_server(mut s, req) }
+    witness(mut s, .Shunt)
+    if is_answered {
+        if now.any({ mishap => mishap.trick is .LosesAnswer }) {
+            fates.push(.AnswerLost)
+            told = cut_off()
+        } else if now.any({ mishap => mishap.trick is .CutsAnswer }) {
+            fates.push(.AnswerCut)
+            told = .BodyErr { status: 200, kind: .BodyRead { detail: "cut" } }
+        }
+    }
+    s.asked.push(Asked { moment: s.moment, what: in_brief(req), is_change, about: names_in(s.kind, req), fates })
+    told
+}
+
+priv fn answer_of_server(mut s: Stage, req: http.ClientRequest) -> http.StubReply {
+    match s.kind {
+        "hub" => from_hub(mut s.hub, req),
+        "site" => from_website(s.site, req),
+        _ => answer_of_bucket(mut s.bucket, req),
+    }
+}
+
+/// The files that a request names.
+priv fn names_in(kind: str, req: http.ClientRequest) -> Vec<str> {
+    let path = req.url.split("?")[0].clone()
+    match kind {
+        "s3" => if req.url.contains("?list-type=2") { [] } else { [decoded_url(std.text.join(path.split("/")[4..].to_vec(), "/"))] },
+        "google" => if req.url.contains("/o/") { [google_name(req.url)] } else if uploaded(body_of(req)) is .Some((name, _)) { [name] } else { [] },
+        "site" => [decoded_url(std.text.join(path.split("/")[3..].to_vec(), "/"))],
+        _ => names_for_hub(path, req),
+    }
+}
+
+priv fn names_for_hub(path: str, req: http.ClientRequest) -> Vec<str> {
+    if path.contains("/resolve/") { return [decoded_url(std.text.join(path.split("/resolve/")[1].split("/")[1..].to_vec(), "/"))] }
+    if path.contains("/paths-info/") { return (std.json.decode<HubPaths>(text_of(req)) catch { _ => return [] }).paths }
+    if !path.contains("/commit/") { return [] }
+    let out: Vec<str> = []
+    for line in text_of(req).split("\n") { if (try std.json.decode<HubLine>(line)) is .Ok(one) && one.key != "header" { out.push(one.value.path.clone()) } }
+    out
+}
+
+/// Without the server, and without what signs the request.
+priv fn in_brief(req: http.ClientRequest) -> str { "${http.method_name(req.method)} ${std.text.join(req.url.split("/")[3..].to_vec(), "/")}" }
+
+/// Parts of 64 KiB, so that a file in parts can be small. 16 parts stand for the 1,000 that other services than Amazon
+/// allow, and 160 for its 10,000.
+pub const SMALL_PART: u64 = 65_536
+
+pub layer SmallParts: shunt.Writer needs { shunt.Writer } {
+    fn checks(folder: shunt.Source.Place, level: shunt.Folder.Level) -> shunt.Writer.Checks fails { shunt.Source.Error } {
+        let checks = shunt.Writer.checks(folder, level)?
+        if checks.smallest_part is .Some(_) { checks.smallest_part = .Some(SMALL_PART) }
+        checks
+    }
+    fn limits(folder: shunt.Source.Place, sample: Option<(shunt.Source.Place, shunt.Source.Described)>) -> shunt.Writer.Limits fails { shunt.Source.Error } {
+        let limits = shunt.Writer.limits(folder, sample)?
+        if limits.parts is .Some(rules) { limits.parts = .Some(shunt.Writer.PartRules { most: rules.most * 16 / 1_000, ..rules.clone() }) }
+        limits
+    }
+    ..
+}
+
+/// The tasks of a story run in `Tasks.Deterministic`, one after another, so that a number always gives the same run.
+/// But Blood takes its slow test engine for that, unless the test has also used the pool.
+pub fn use_fast_engine() needs { std.tasks.Tasks } { std.tasks.for_n_unordered(1, 1) { _ => () } }
