@@ -4,6 +4,7 @@
 
 ```
 blood check                             # first: it finds most mistakes in seconds
+blood lint                              # before every commit, a warning fails the tests on GitHub
 blood test shunt/https -k "signed"      # one package, only tests with this text in their name
 blood test --skip-tag live --skip-tag bucket --skip-tag google --skip-tag huggingface --skip-tag s3    # before every commit
 blood test acceptance --tag live        # after a change to a source, needs internet

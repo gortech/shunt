@@ -32,6 +32,7 @@ test "ordinary work breaks no rule" {
                         let story = Story { kind: kind.clone(), folders: both(kind, Story.Folder { path: "", source: "", address: "", data, in_pieces }), files: [("a", small(1)), ("dir/b", small(2))], steps: steps(a_long_day(kind)) }
                         let ending = told_to_the_end(story, false)
                         if !ending.breaches.is_empty() { std.test.fail_msg(message_for(story, ending, "")) }
+                        assert ending.past.len() >= story.steps.len()
                     }
                 }
             }

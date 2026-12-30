@@ -603,9 +603,9 @@ test "publishing beside tasks that still save sends no empty and no temporary fi
             }
         }
     }
-    Shared.with_mutex(server) { mut s =>
-        for (name, content) in s.files.entries() { assert content.len() == 5 && !name.contains("tmp") }
-    }
+    let files = Shared.with_mutex(server) { mut s => s.files.clone() }
+    assert files.len() > 0
+    for (name, content) in files.entries() { assert content.len() == 5 && !name.contains("tmp") }
 }
 
 priv fn save_many(inside: Inside, round: u64, task: u64) needs { std.sys.Fs, Control, SetFiles } {
