@@ -295,6 +295,31 @@ test "a file that an inner set has made and deleted can be made again" {
     }
 }
 
+test "a file can hide a folder with its name from a remembered listing" {
+    let hiding = ("dir", versions([(3, 2, false), (5, GONE, false)]))
+    for (others, want) in [([hiding].to_vec(), ""), ([], "0 Rule.RightNames")] {
+        let history = [("dir/a", versions([(1, 1, false)])), ("b", versions([(1, 1, false)]))].to_vec()
+        history.append_cloned(others)
+        assert broken(two_folders(Story.Folder { data: .Recording, ..plain() }), history, [Moment { from: 6, to: 7, act: .List { path: "/one" }, told: .Names(["b"]) }]) == want
+    }
+}
+
+test "after a delete that worked in a set, the program knows that the file was there" {
+    let delete = Moment { from: 4, to: 6, act: .DeleteFolder { path: "/one/a" }, told: .Done, asked: [answered(6, "a")] }
+    let nothing = Moment { from: 4, to: 6, act: .Look { path: "/one/b" }, told: .IsThere(false), asked: [answered(6, "b")] }
+    for (first, want) in [(delete, ""), (nothing, "6 Rule.NothingOverwritten")] {
+        assert broken(two_folders(plain()), [("a", versions([(5, 2, false), (9, GONE, true)]))], [
+            Moment { from: 1, to: 2, act: .Look { path: "/one/a" }, told: .IsThere(false), asked: [answered(2, "a")] }
+            Moment { from: 2, to: 2, act: .Start, told: .Done }
+            Moment { from: 2, to: 2, act: .Start, told: .Done }
+            first.clone()
+            Moment { from: 6, to: 6, act: .Discard, told: .Done }
+            Moment { from: 6, to: 7, act: .Delete { path: "/one/a" }, told: .Done }
+            Moment { from: 7, to: 9, act: .Publish, told: .Done, asked: [sent(9, "a", [])] }
+        ]) == want
+    }
+}
+
 test "a file that is called missing after a refused delete in a set stays missing for the program" {
     let missing = Moment { from: 5, to: 6, act: .Look { path: "/one/a" }, told: .IsThere(false), asked: [answered(6, "a")] }
     let other = Moment { from: 5, to: 6, act: .Look { path: "/one/b" }, told: .IsThere(false), asked: [answered(6, "b")] }

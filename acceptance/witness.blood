@@ -421,7 +421,11 @@ priv fn check_names(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: st
         let entry = if parts.len() > 1 { "${parts[0]}/" } else { parts[0].clone() }
         let (can_miss, can_exist) = may_be(m, h, scene, i, name)
         // A folder that keeps its answers looks for new folders only when it is asked to.
-        if parts.len() > 1 && keeps_answers(m.folders[i]) { can_miss = can_miss || during(h, name, m.levels[0].started, scene.to).any { one => !is_there_at(h, name, one) } }
+        // A file with the name of the folder can have hidden it then.
+        if parts.len() > 1 && keeps_answers(m.folders[i]) {
+            let hiding = "$start${parts[0]}"
+            can_miss = can_miss || during(h, name, m.levels[0].started, scene.to).any({ one => !is_there_at(h, name, one) }) || during(h, hiding, m.levels[0].started, scene.to).any({ one => is_there_at(h, hiding, one) })
+        }
         let (must, can) = entries.lookup(entry) ?? (false, false)
         // On a disk, a folder stays when its last file is deleted, and in a set as well.
         let stays = parts.len() > 1 && (m.levels.len() > 1 || keeps_answers(m.folders[i]))
@@ -786,14 +790,14 @@ priv fn keep_unsent(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u
 }
 
 /// What the set finds now is what it relies on, whatever the program had seen before the set.
-priv fn settle(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name: str) {
+priv fn settle(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name: str, is_silent: bool) {
     let key = by_source(m, i, name)
     for at in 1..m.levels.len() { if m.levels[at].seen.contains(key) { return } }
     if !scene.asked.any({ one => one.about.contains(name) }) { return }
     let versions = during(h, name, scene.from, scene.to)
     versions.append_cloned(allowed(m, h, scene, i, name).versions)
     if versions.all({ one => !is_there_at(h, name, one) }) { return }
-    m.levels[m.levels.len() - 1].seen.insert(key, Known { versions, moment: scene.to, is_silent: true })
+    m.levels[m.levels.len() - 1].seen.insert(key, Known { versions, moment: scene.to, is_silent })
 }
 
 /// A set deletes what it finds in a folder. What comes or goes meanwhile may be among it.
@@ -819,7 +823,8 @@ priv fn delete_below(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, pat
         found.push((name.clone(), can_miss))
     }
     for (name, can_miss) in found {
-        if !has_failed { settle(mut m, h, scene, i, name) } else { note_met_of(mut m, h, scene, i, name) }
+        // A delete that worked says that there was something with this name.
+        if !has_failed { settle(mut m, h, scene, i, name, name != folder) } else { note_met_of(mut m, h, scene, i, name) }
         let top = m.levels.len() - 1
         let folders = m.levels[top].through.lookup(name) ?? []
         if folders.is_empty() || (!has_failed && !folders.contains(i)) { m.levels[top].through.push_entry(name.clone(), i) }
