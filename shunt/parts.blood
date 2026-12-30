@@ -99,6 +99,12 @@ priv fn is_touched(state: Shared<Mutex<State>>, load: Load, base: Base, range: S
     }
 }
 
+/// What shunt knows of a file can be out of date, so before that counts, the source has to say that it is still so.
+priv fn check_is_there(folder: Folder, file: Source.Place, known: Source.Described) needs { std.sys.Clock, Source } fails { Cause.Why } {
+    let now = there_now(folder, file) catch { failure => fail unsent(failure) }
+    if !is_as_before(now, .Some(known.clone())) { fail .Source(.Changed) }
+}
+
 /// Whether the file at the source has this content already. It looks no further than the first difference.
 /// `known` is as long as the content.
 priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, folder: Folder, op: str, path: str, load: Load, upload: Writer.Upload, known: Source.Described) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
@@ -108,6 +114,7 @@ priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, f
             let range = upload.range(i)
             if is_touched(state, load, old, range) && base_bytes(folders, state, op, old, range)? != Option<Vec<u8>>.Some(bytes_at(folders, state, op, path, load, range)?) { return false }
         }
+        check_is_there(folder, upload.file, known)?
         return true
     }
     // Copying it costs little, and comparing would download it. Where nothing may be replaced, the answer counts.
@@ -115,7 +122,10 @@ priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, f
     if base is .None {
         let sums = [std.crypto.md5(bytes_at(folders, state, op, path, load, upload.range(i))?).to_vec() for i in 0..upload.count()]
         let version = Writer.version_of_parts(upload.file.source, sums) catch { failure => fail unsent(failure) }
-        if version is .Some(_) && version == known.version { return true }
+        if version is .Some(_) && version == known.version {
+            check_is_there(folder, upload.file, known)?
+            return true
+        }
     }
     for i in 0..upload.count() {
         let range = upload.range(i)

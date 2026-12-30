@@ -101,6 +101,51 @@ test "a large file with the same content is not sent" {
     }
 }
 
+test "a large file that was saved before is only called unchanged if the source still has it" {
+    for in_set in [false, true] {
+        for (theirs, answer) in [(Option<str>.None, Option<Source.Error>.None), (.Some("theirs"), .None), (.None, .Some(.Unreachable("no route")))] {
+            let server = with_large("f", [])
+            defer Shared.release_mutex<Server>(move server)
+            writing(server) { mut w => w.tells_version = true }
+            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+                let save: Vec<Edit> = [.New { path: "/data/new", bytes: numbered(9 * TWO) }]
+                make(save)?
+                let asked = (requests(server), steps(server).len())
+                make(save)?
+                assert (requests(server), steps(server).len()) == (asked.0 + 1, asked.1)
+                if answer is .None { elsewhere(server, "new", theirs) } else { break_with(server, answer) }
+                let failed: Vec<str> = if in_set { unsent_after(save)? } else {
+                    assert (try make(save)).is_err()
+                    ["/data/new: ${reason(why_not("/data/new") ?? .Exists)}"].to_vec()
+                }
+                assert failed == ["/data/new: ${if answer is .None { "changed" } else { reason(.Source(.Unreachable("no route"))) }}"]
+                assert steps(server).len() == asked.1
+                break_with(server, .None)
+                if answer is .None { assert at_source(server, "new") == theirs }
+            }
+        }
+    }
+}
+
+test "a set that writes the same bytes into a large file does not miss that others have replaced it" {
+    let old = numbered(20 * TWO)
+    let server = with_large("f", old)
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } {
+            try {
+                // From now on, shunt needs nothing more from the source to compare it.
+                let _ = std.sys.Fs.read("/data/f")?
+                make([.Write { path: "/data/f", at: 5, len: 1, byte: old[5] }])?
+            }
+        }
+        elsewhere(server, "f", .Some("theirs"))
+        assert published(move changes, move result)? == ["/data/f: changed"]
+        assert at_source(server, "f") == .Some("theirs")
+    }
+}
+
 test "whatever a set does to a large file, the source gets the same bytes" {
     let ways: Vec<(Folder.Keep, Folder.Fetch, Option<bool>)> = [(.Memory, .Pieces, .Some(true)), (.Memory, .Pieces, .Some(false)), (.Folder("/kept"), .Pieces, .Some(true)), (.Folder("/kept"), .Whole, .Some(true)), (.Folder("/kept"), .Whole, .None)]
     for (keep, fetch, copies) in ways {

@@ -26,11 +26,6 @@ pub fn known_problems() -> Vec<Problem> {
     let (one, two) = (Content { number: 1, size: 6 }, Content { number: 2, size: 6 })
     [
         Problem {
-            name: "a large file that the program has saved before is not sent again, even when it is not there anymore"
-            story: Story { kind: "s3", folders: twice_at_s3("s3://b/d", "s3"), steps: [Step { act: .Save { path: "/one/a", content: large } }, Step { act: .Meanwhile { name: "d/a", content: .None } }, Step { act: .Save { path: "/one/a", content: large } }] }
-            at: 2, rules: [.Arrived], found: .Before(sends_nothing)
-        }
-        Problem {
             name: "a version counts as seen although its content never arrived"
             story: Story {
                 kind: "s3", folders: twice_at_s3("s3://b/d", "s3"), files: [("d/a", one)]
@@ -182,27 +177,6 @@ priv fn is_unclear_for_nothing(scene: Scene, told: Told, _breaches: Vec<Breach>)
 }
 
 priv fn names_only_original(_scene: Scene, _told: Told, breaches: Vec<Breach>) -> bool { breaches.all { one => one.text.ends_with(NAMES_ORIGINAL) } }
-
-priv fn sends_nothing(m: Memory, h: Map<str, Vec<Version>>, now: u64, act: Act) -> bool {
-    if m.kind != "s3" || (act is .Publish && m.levels.len() > 2) || (!(act is .Publish) && m.levels.len() > 1) { return false }
-    let sent: Vec<(str, Vec<Option<Vec<u8>>>)> = []
-    if act is .Publish {
-        for made in [m.levels[1].unsent.clone(), m.levels[1].maybe.clone()] { for (name, contents) in made.entries() { sent.push((name.clone(), contents.clone())) } }
-    } else {
-        for one in wanted_by(m, h, Scene { from: now, to: now, asked: [] }, act) { sent.push((placed(m.folders, one.path).1, one.contents.clone())) }
-    }
-    for (name, contents) in sent {
-        let there = content_at(h, name, at_moment(h, name, now))
-        for i in 0..m.folders.len() {
-            let .Some(known) = seen_through(m, h, i, name) else { continue }
-            for seen in known.versions {
-                let content = content_at(h, name, seen)
-                if content is .Some(bytes) && bytes.len() > SMALL_PART && contents.contains(content) && content != there { return true }
-            }
-        }
-    }
-    false
-}
 
 /// Whether the step needs one of these files, or a folder above one.
 priv fn touches(m: Memory, act: Act, noted: Set<str>) -> bool {
