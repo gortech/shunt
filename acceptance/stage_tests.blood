@@ -20,7 +20,7 @@ priv fn published(count: u64, mishaps: Vec<Mishap>) -> Vec<str> needs { NoNetwor
         }
     }
     Shared.with_mutex(stage) { mut s =>
-        let out = s.asked.map { asked => "${asked.moment} ${asked.what} ${asked.tricks}" }
+        let out = s.asked.map { asked => "${asked.moment} ${asked.what} ${asked.fates}" }
         for (name, all) in s.versions.entries() { for one in all { out.push("$name: ${one.maker} ${one.since} ${if one.bytes is .Some(bytes) { bytes.len() } else { 0 }}") } }
         out
     }

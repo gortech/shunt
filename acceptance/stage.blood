@@ -39,13 +39,26 @@ pub struct Mishap {
     pub trick: Trick
 }
 
-/// A request of shunt, and what happened to it.
+/// What became of a request. Without any of these, it was answered.
+@derive(Copy, Eq, Show)
+pub enum Fate {
+    /// Another program had acted just before.
+    AfterOther
+    NeverArrived
+    AnswerLost
+    AnswerCut
+    WasBusy
+}
+
+/// A request of shunt.
 @derive(Eq, Show)
 pub struct Asked {
     pub moment: u64
     pub what: str
     pub is_change: bool
-    pub tricks: Vec<str>
+    /// The files that it names, as the server calls them.
+    pub about: Vec<str>
+    pub fates: Vec<Fate>
 }
 
 pub struct Stage {
@@ -121,21 +134,21 @@ pub layer Staged(stage: Shared<Mutex<Stage>>): Upstream {
 priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply {
     let n = s.asked.len() - s.first
     let now = s.mishaps.filter { mishap => mishap.at == n || (mishap.for_good && n > mishap.at) }
-    let tricks: Vec<str> = []
+    let fates: Vec<Fate> = []
     for mishap in now {
         if mishap.trick is .Other { name, bytes } {
             changed_by_other(mut s, name, bytes)
-            tricks.push("after another program")
+            fates.push(.AfterOther)
         }
     }
     s.moment += 1
     let is_change = is_change(s.kind, req)
     let reply: Option<http.StubReply> = .None
     if now.any({ mishap => mishap.trick is .NeverArrives }) {
-        tricks.push("never arrived")
+        fates.push(.NeverArrived)
         reply = .Some(cut_off())
     } else if now.any({ mishap => mishap.trick is .Busy }) {
-        tricks.push("busy")
+        fates.push(.WasBusy)
         reply = .Some(said(503, [], ""))
     }
     let is_answered = reply is .None
@@ -143,14 +156,14 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
     witness(mut s, .Shunt)
     if is_answered {
         if now.any({ mishap => mishap.trick is .LosesAnswer }) {
-            tricks.push("answer lost")
+            fates.push(.AnswerLost)
             told = cut_off()
         } else if now.any({ mishap => mishap.trick is .CutsAnswer }) {
-            tricks.push("answer cut")
+            fates.push(.AnswerCut)
             told = .BodyErr { status: 200, kind: .BodyRead { detail: "cut" } }
         }
     }
-    s.asked.push(Asked { moment: s.moment, what: in_brief(req), is_change, tricks })
+    s.asked.push(Asked { moment: s.moment, what: in_brief(req), is_change, about: names_in(s.kind, req), fates })
     told
 }
 
@@ -160,6 +173,26 @@ priv fn answer_of_server(mut s: Stage, req: http.ClientRequest) -> http.StubRepl
         "site" => from_website(s.site, req),
         _ => answer_of_bucket(mut s.bucket, req),
     }
+}
+
+/// The files that a request names.
+priv fn names_in(kind: str, req: http.ClientRequest) -> Vec<str> {
+    let path = req.url.split("?")[0].clone()
+    match kind {
+        "s3" => if req.url.contains("?list-type=2") { [] } else { [decoded_url(std.text.join(path.split("/")[4..].to_vec(), "/"))] },
+        "google" => if req.url.contains("/o/") { [google_name(req.url)] } else if uploaded(body_of(req)) is .Some((name, _)) { [name] } else { [] },
+        "site" => [decoded_url(std.text.join(path.split("/")[3..].to_vec(), "/"))],
+        _ => names_for_hub(path, req),
+    }
+}
+
+priv fn names_for_hub(path: str, req: http.ClientRequest) -> Vec<str> {
+    if path.contains("/resolve/") { return [decoded_url(std.text.join(path.split("/resolve/")[1].split("/")[1..].to_vec(), "/"))] }
+    if path.contains("/paths-info/") { return (std.json.decode<HubPaths>(text_of(req)) catch { _ => return [] }).paths }
+    if !path.contains("/commit/") { return [] }
+    let out: Vec<str> = []
+    for line in text_of(req).split("\n") { if (try std.json.decode<HubLine>(line)) is .Ok(one) && one.key != "header" { out.push(one.value.path.clone()) } }
+    out
 }
 
 /// Without the server, and without what signs the request.

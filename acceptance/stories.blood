@@ -1,0 +1,94 @@
+namespace acceptance
+
+// A story is what a program does, step by step, and what goes wrong meanwhile. It is written down completely before it
+// runs, so a story that fails can be copied from the message into a test.
+
+/// The bytes of a file, short enough to be read in a message. Two with the same number and size are the same.
+@derive(Copy, Eq, Show)
+pub struct Content {
+    pub number: u64
+    pub size: u64
+}
+
+pub fn bytes_of(content: Content) -> Vec<u8> {
+    let word = std.bytes.of_str("${content.number}.")
+    let out = Vec.with_capacity<u8>(content.size)
+    for i in 0..content.size { out.push(word[i % word.len()]) }
+    out
+}
+
+/// What a program does in one step. A path begins with the path of a folder of the story.
+@derive(Eq, Show)
+pub enum Act {
+    Read { path: str }
+    /// Looks whether the file is there.
+    Look { path: str }
+    /// Asks how large the file is.
+    Measure { path: str }
+    List { path: str }
+    /// Opens a file for reading. Later steps read from it by its number.
+    Open { path: str, number: u64 }
+    Piece { number: u64, at: u64, len: u64 }
+    Close { number: u64 }
+    Save { path: str, content: Content }
+    Copy { from: str, to: str }
+    Rename { from: str, to: str }
+    Delete { path: str }
+    /// Starts a set of changes, inside of the one that is open. The next steps belong to it.
+    Start
+    /// Only in a set: writes in the middle of a file.
+    Patch { path: str, at: u64, content: Content }
+    /// Only in a set.
+    DeleteFolder { path: str }
+    Publish
+    Discard
+    /// Only another program does something: it saves this file, or deletes it.
+    Meanwhile { name: str, content: Option<Content> }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Keeping {
+    Newest
+    Kept
+    Recording
+    Locked
+}
+
+/// A folder of a story. Everything else is as shunt has it.
+@derive(Eq, Show)
+pub struct Story.Folder {
+    pub path: str
+    pub source: str
+    pub address: str
+    pub in_pieces: bool = false
+    pub on_disk: bool = false
+    pub data: Keeping = .Newest
+    pub writes: shunt.Folder.Level = .Delete
+    pub strict: bool = true
+    pub listing: bool = true
+    pub tries: u32 = 3
+}
+
+pub fn Story.Folder.for_shunt(folder: Story.Folder) -> shunt.Folder {
+    shunt.Folder {
+        path: folder.path.clone(), source: folder.source.clone(), address: folder.address.clone()
+        fetch: if folder.in_pieces { .Pieces } else { .Whole }
+        keep: if folder.on_disk { .Folder("/kept${folder.path}") } else { .Memory }
+        data: match folder.data { .Newest => .Newest, .Kept => .Kept, .Recording => .Recording("/data.lock"), .Locked => .Locked("/data.lock") }
+        writes: folder.writes, strict: folder.strict, listing: folder.listing, retries: shunt.Folder.Retries { tries: folder.tries }
+    }
+}
+
+/// What the program got.
+@derive(Eq, Show)
+pub enum Told {
+    Done
+    Bytes(Vec<u8>)
+    Size(u64)
+    /// The path is a folder.
+    IsFolder
+    IsThere(bool)
+    /// A folder ends with `/`.
+    Names(Vec<str>)
+    Failed { is_missing: bool, causes: Vec<shunt.Cause> }
+}

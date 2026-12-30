@@ -1,0 +1,268 @@
+namespace acceptance
+
+// The rules by themselves, with records written by hand. A content is a number here, and a file that is gone has none.
+
+const GONE: u64 = 0
+
+priv fn content(number: u64) -> Content { Content { number, size: 5 } }
+
+priv fn bytes_or_none(number: u64) -> Option<Vec<u8>> { if number == GONE { .None } else { .Some(bytes_of(content(number))) } }
+
+/// The versions of one file: when each came, what it was, and whether shunt has made it.
+priv fn versions(all: Vec<(u64, u64, bool)>) -> Vec<Version> { all.map { one => Version { since: one.0, bytes: bytes_or_none(one.1), maker: if one.2 { .Shunt } else { .Other } } } }
+
+priv fn answered(moment: u64, name: str) -> Asked { Asked { moment, what: "", is_change: false, about: [name.clone()], fates: [] } }
+
+priv fn sent(moment: u64, name: str, fates: Vec<Fate>) -> Asked { Asked { moment, what: "", is_change: true, about: [name.clone()], fates: fates.clone() } }
+
+priv fn failed(path: str, why: shunt.Cause.Why) -> Told { .Failed { is_missing: false, causes: [shunt.Cause { op: "op", path: path.clone(), source: .None, why: why.clone() }] } }
+
+priv fn told_that_it_is_missing() -> Told { .Failed { is_missing: true, causes: [] } }
+
+priv fn read_as(number: u64) -> Told { .Bytes(bytes_of(content(number))) }
+
+/// Two folders with two source names for one bucket.
+priv fn two_folders(like: Story.Folder) -> Memory {
+    Memory { kind: "s3", folders: [Story.Folder { path: "/one", source: "one", ..like.clone() }, Story.Folder { path: "/two", source: "two", ..like.clone() }] }
+}
+
+priv fn plain() -> Story.Folder { Story.Folder { path: "", source: "", address: "s3://b" } }
+
+priv struct Moment {
+    from: u64
+    to: u64
+    act: Act
+    told: Told
+    asked: Vec<Asked> = []
+}
+
+/// The number of each step that breaks a rule, with the rules.
+priv fn broken(move m: Memory, history: Vec<(str, Vec<Version>)>, steps: Vec<Moment>) -> str {
+    let h: Map<str, Vec<Version>> = Map.new()
+    for (name, all) in history { h.insert(name.clone(), all.clone()) }
+    let out: Vec<str> = []
+    for i in 0..steps.len() {
+        let step: view Moment = steps[i]
+        for one in judged(mut m, h, Scene { from: step.from, to: step.to, asked: step.asked.clone() }, step.act, step.told) { out.push("$i ${one.rule}") }
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn saving(path: str, number: u64) -> Act { .Save { path: path.clone(), content: content(number) } }
+
+priv fn reading(path: str) -> Act { .Read { path: path.clone() } }
+
+test "after a lost answer, an error and success are both right, but the other program's file must stay" {
+    let lost = [sent(2, "a", [.AnswerLost])].to_vec()
+    let changed = failed("/one/a", .Source(.Changed))
+    let others_stays = [("a", versions([(1, 1, false), (2, 2, true), (3, 3, false)]))].to_vec()
+    assert broken(two_folders(plain()), others_stays, [Moment { from: 1, to: 4, act: saving("/one/a", 2), told: changed.clone(), asked: lost.clone() }]) == ""
+    assert broken(two_folders(plain()), others_stays, [Moment { from: 1, to: 4, act: saving("/one/a", 2), told: .Done, asked: lost.clone() }]) == ""
+    let others_is_lost = [("a", versions([(1, 1, false), (3, 3, false), (4, 2, true)]))].to_vec()
+    let asked = [answered(2, "a"), sent(4, "a", [.AfterOther])].to_vec()
+    for told in [changed, Told.Done] { assert broken(two_folders(plain()), others_is_lost, [Moment { from: 1, to: 4, act: saving("/one/a", 2), told: told.clone(), asked: asked.clone() }]) == "0 Rule.NothingOverwritten" }
+}
+
+/// A save that failed for this reason, while nobody else did anything.
+priv fn save_failing(why: shunt.Cause.Why, fates: Vec<Fate>) -> str {
+    broken(two_folders(plain()), [("a", versions([(1, 1, false)]))], [Moment { from: 1, to: 5, act: saving("/one/a", 2), told: failed("/one/a", why), asked: [answered(2, "a"), sent(3, "a", fates)] }])
+}
+
+test "an error needs something that explains it" {
+    assert save_failing(.Source(.Changed), []) == "0 Rule.TrueReason"
+    assert save_failing(.Source(.Unreachable("")), []) == "0 Rule.TrueReason"
+    assert save_failing(.Source(.Unreachable("")), [.NeverArrived]) == ""
+    assert save_failing(.Source(.Busy("")), [.NeverArrived]) == "0 Rule.TrueReason"
+    // A server that was busy all the time says nothing about the change either.
+    assert save_failing(.MayHaveArrived(.Busy("")), [.WasBusy]) == ""
+    assert save_failing(.MayHaveArrived(.Unreachable("")), []) == "0 Rule.TrueReason"
+    assert save_failing(.Source(.Forbidden), [.NeverArrived]) == "0 Rule.TrueReason"
+    assert broken(two_folders(plain()), [("a", versions([(1, 1, false)]))], [Moment { from: 1, to: 5, act: saving("/one/a", 2), told: .Failed { is_missing: false, causes: [] } }]) == "0 Rule.TrueReason"
+}
+
+test "only a missing file is called missing" {
+    let there = [("a", versions([(1, 1, false)]))].to_vec()
+    assert broken(two_folders(plain()), there, [Moment { from: 1, to: 3, act: reading("/one/a"), told: told_that_it_is_missing() }]) == "0 Rule.RightNames"
+    assert broken(two_folders(plain()), there, [Moment { from: 1, to: 3, act: reading("/one/a"), told: failed("/one/a", .Source(.Unreachable(""))), asked: [Asked { fates: [.AnswerLost], ..answered(2, "a") }] }]) == ""
+    assert broken(two_folders(plain()), there, [Moment { from: 1, to: 3, act: .Look { path: "/one/a" }, told: .IsThere(false) }]) == "0 Rule.RightNames"
+    assert broken(two_folders(plain()), there, [Moment { from: 1, to: 3, act: .Look { path: "/one/b" }, told: .IsThere(true) }]) == "0 Rule.RightNames"
+    let gone = [("a", versions([(1, 1, false), (2, GONE, false)]))].to_vec()
+    assert broken(two_folders(plain()), gone, [Moment { from: 1, to: 3, act: reading("/one/a"), told: told_that_it_is_missing() }]) == ""
+}
+
+priv fn read_twice(second: u64) -> Vec<Moment> { [Moment { from: 1, to: 3, act: reading("/one/a"), told: read_as(1) }, Moment { from: 5, to: 6, act: reading("/one/a"), told: read_as(second) }].to_vec() }
+
+priv fn read_after_own(number: u64) -> Vec<Moment> {
+    [
+        Moment { from: 1, to: 3, act: reading("/one/a"), told: read_as(1) }
+        Moment { from: 3, to: 5, act: saving("/one/a", 2), told: .Done, asked: [sent(4, "a", [])] }
+        Moment { from: 5, to: 6, act: reading("/one/a"), told: read_as(number) }
+    ].to_vec()
+}
+
+test "a read gives the version that the folder promises" {
+    let replaced = [("a", versions([(1, 1, false), (4, 2, false)]))].to_vec()
+    assert broken(two_folders(plain()), replaced, read_twice(1)) == "1 Rule.RightVersion"
+    assert broken(two_folders(plain()), replaced, read_twice(2)) == ""
+    let kept = Story.Folder { data: .Kept, ..plain() }
+    assert broken(two_folders(kept), replaced, read_twice(1)) == ""
+    assert broken(two_folders(kept), replaced, read_twice(2)) == "1 Rule.RightVersion"
+    // The other folder has not read anything yet.
+    assert broken(two_folders(kept), replaced, [Moment { from: 1, to: 3, act: reading("/one/a"), told: read_as(1) }, Moment { from: 5, to: 6, act: reading("/two/a"), told: read_as(2) }]) == ""
+    let own = [("a", versions([(1, 1, false), (4, 2, true)]))].to_vec()
+    assert broken(two_folders(kept), own, read_after_own(2)) == ""
+    assert broken(two_folders(kept), own, read_after_own(1)) == "2 Rule.RightVersion"
+}
+
+priv fn pieces(second: str) -> Vec<Moment> {
+    [
+        Moment { from: 1, to: 2, act: .Open { path: "/one/a", number: 7 }, told: .Done }
+        Moment { from: 2, to: 3, act: .Piece { number: 7, at: 0, len: 2 }, told: .Bytes(std.bytes.of_str("11")) }
+        Moment { from: 4, to: 5, act: .Piece { number: 7, at: 3, len: 2 }, told: .Bytes(std.bytes.of_str(second)) }
+    ].to_vec()
+}
+
+test "an open file stays the same" {
+    let replaced = [("a", versions([(1, 11, false), (4, 22, false)]))].to_vec()
+    assert broken(two_folders(plain()), replaced, pieces("11")) == ""
+    assert broken(two_folders(plain()), replaced, pieces("22")) == "2 Rule.RightVersion"
+}
+
+priv fn read_and_save(told: Told) -> Vec<Moment> { [Moment { from: 1, to: 3, act: reading("/one/a"), told: read_as(1) }, Moment { from: 5, to: 7, act: saving("/one/a", 2), told: told.clone(), asked: [sent(6, "a", [])] }].to_vec() }
+
+priv fn save_twice(told: Told, history: Vec<(u64, u64, bool)>) -> str {
+    broken(two_folders(plain()), [("a", versions(history))], [
+        Moment { from: 0, to: 3, act: saving("/one/a", 1), told: .Done, asked: [answered(1, "a"), sent(2, "a", [])] }
+        Moment { from: 4, to: 6, act: saving("/one/a", 2), told: told.clone(), asked: [sent(5, "a", [])] }
+    ])
+}
+
+test "a change needs to have seen what it replaces" {
+    let deleted = [("a", versions([(1, 1, false), (4, GONE, false), (6, 2, true)]))].to_vec()
+    assert broken(two_folders(plain()), deleted, read_and_save(.Done)) == "1 Rule.NothingOverwritten"
+    let stays_deleted = [("a", versions([(1, 1, false), (4, GONE, false)]))].to_vec()
+    assert broken(two_folders(plain()), stays_deleted, read_and_save(failed("/one/a", .Source(.Changed)))) == ""
+    // A read that failed has shown nothing.
+    let replaced = [("a", versions([(1, 1, false), (4, 3, false), (8, 2, true)]))].to_vec()
+    assert broken(two_folders(plain()), replaced, [
+        Moment { from: 1, to: 3, act: reading("/one/a"), told: read_as(1) }
+        Moment { from: 5, to: 6, act: reading("/one/a"), told: failed("/one/a", .Source(.Unreachable(""))), asked: [answered(5, "a"), Asked { fates: [.AnswerCut], ..answered(6, "a") }] }
+        Moment { from: 6, to: 8, act: saving("/one/a", 2), told: .Done, asked: [sent(8, "a", [])] }
+    ]) == "2 Rule.NothingOverwritten"
+    // What the program has saved itself, it has seen.
+    assert save_twice(.Done, [(2, 1, true), (4, 3, false), (5, 2, true)]) == "1 Rule.NothingOverwritten"
+    assert save_twice(failed("/one/a", .Source(.Changed)), [(2, 1, true), (4, 3, false)]) == ""
+}
+
+test "a delete can cost a change only where the manual says so" {
+    for (strict, odd, want) in [(false, Odd.DeletesAnyVersion, ""), (true, .DeletesAnyVersion, "1 Rule.NothingOverwritten"), (false, .Nothing, "1 Rule.NothingOverwritten")] {
+        let m = two_folders(Story.Folder { strict, ..plain() })
+        m.odd = odd
+        let history = [("a", versions([(1, 1, false), (5, 2, false), (6, GONE, true)]))].to_vec()
+        assert broken(move m, history, [Moment { from: 1, to: 3, act: reading("/one/a"), told: read_as(1) }, Moment { from: 3, to: 6, act: .Delete { path: "/one/a" }, told: .Done, asked: [answered(4, "a"), sent(6, "a", [.AfterOther])] }]) == want
+    }
+}
+
+test "what is said to have arrived is there, and nothing else is written" {
+    let empty: Vec<(str, Vec<Version>)> = []
+    assert broken(two_folders(plain()), empty, [Moment { from: 1, to: 3, act: saving("/one/a", 1), told: .Done }]) == "0 Rule.Arrived"
+    // Another program has saved the same.
+    assert broken(two_folders(plain()), [("a", versions([(2, 1, false)]))], [Moment { from: 1, to: 3, act: saving("/one/a", 1), told: .Done, asked: [sent(1, "a", [.NeverArrived])] }]) == ""
+    // A save that failed has left something else.
+    assert broken(two_folders(plain()), [("a", versions([(2, 9, true)]))], [Moment { from: 1, to: 3, act: saving("/one/a", 1), told: failed("/one/a", .Source(.Unreachable(""))), asked: [sent(2, "a", [.AnswerLost])] }]) == "0 Rule.Arrived"
+    assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (2, GONE, true)]))], [Moment { from: 1, to: 3, act: reading("/one/a"), told: read_as(1) }]) == "0 Rule.NothingGone"
+    // A copy is a whole version of the original.
+    for (number, want) in [(1u64, ""), (9, "0 Rule.Arrived, 0 Rule.Arrived")] { assert broken(two_folders(plain()), [("a", versions([(1, 1, false)])), ("b", versions([(3, number, true)]))], [Moment { from: 1, to: 4, act: .Copy { from: "/one/a", to: "/two/b" }, told: .Done }]) == want }
+}
+
+priv fn in_a_set(steps: Vec<Moment>) -> Vec<Moment> {
+    let out = [Moment { from: 1, to: 1, act: .Start, told: .Done }].to_vec()
+    out.append_cloned(steps)
+    out
+}
+
+test "a set sends what it holds, and only then" {
+    let saves = [Moment { from: 1, to: 2, act: saving("/one/a", 1), told: .Done }, Moment { from: 2, to: 2, act: saving("/one/b", 2), told: .Done }, Moment { from: 2, to: 2, act: reading("/one/a"), told: read_as(1) }].to_vec()
+    let discarded = in_a_set(saves)
+    discarded.push(Moment { from: 2, to: 5, act: .Discard, told: .Done })
+    assert broken(two_folders(plain()), [], discarded) == ""
+    assert broken(two_folders(plain()), [("a", versions([(4, 1, true)]))], discarded) == "4 Rule.Arrived"
+    let published = in_a_set(saves)
+    published.push(Moment { from: 2, to: 5, act: .Publish, told: .Done })
+    assert broken(two_folders(plain()), [("a", versions([(4, 1, true)])), ("b", versions([(5, 2, true)]))], published) == ""
+    assert broken(two_folders(plain()), [("a", versions([(4, 1, true)]))], published) == "4 Rule.Arrived"
+    let one_failed = in_a_set(saves)
+    one_failed.push(Moment { from: 2, to: 5, act: .Publish, told: failed("/one/b", .Source(.Unreachable(""))), asked: [sent(5, "b", [.NeverArrived])] })
+    assert broken(two_folders(plain()), [("a", versions([(4, 1, true)]))], one_failed) == ""
+}
+
+test "a set relies on what it has seen first" {
+    for (told, history, want) in [
+        (failed("/one/a", .Source(.Changed)), versions([(1, 1, false), (3, 3, false)]), "")
+        (.Done, versions([(1, 1, false), (3, 3, false), (5, 2, true)]), "4 Rule.NothingOverwritten")
+    ] {
+        assert broken(two_folders(plain()), [("a", history.clone())], in_a_set([
+            Moment { from: 1, to: 2, act: reading("/one/a"), told: read_as(1) }
+            Moment { from: 3, to: 4, act: reading("/one/a"), told: read_as(1) }
+            Moment { from: 4, to: 4, act: saving("/one/a", 2), told: .Done }
+            Moment { from: 4, to: 6, act: .Publish, told: told.clone(), asked: [sent(5, "a", [])] }
+        ])) == want
+    }
+}
+
+priv fn renamed(a: Vec<(u64, u64, bool)>, b: Vec<(u64, u64, bool)>, told: Told) -> str {
+    broken(two_folders(plain()), [("a", versions(a)), ("b", versions(b))], [Moment { from: 1, to: 5, act: .Rename { from: "/one/a", to: "/one/b" }, told: told.clone(), asked: [answered(2, "a"), sent(3, "b", []), sent(5, "a", [.AnswerLost])] }])
+}
+
+test "a renamed file never disappears" {
+    let unclear = failed("/one/a", .BothNames(.Unreachable("")))
+    assert renamed([(1, 1, false), (5, GONE, true)], [(3, 1, true)], .Done) == ""
+    assert renamed([(1, 1, false)], [(3, 1, true)], unclear) == ""
+    assert renamed([(1, 1, false), (5, GONE, true)], [], .Done).contains("Rule.NothingGone")
+    // Another program has deleted the new file before shunt has deleted the old one.
+    assert renamed([(1, 1, false), (5, GONE, true)], [(3, 1, true), (4, GONE, false)], .Done) == ""
+}
+
+test "in a set, the old content is safe before something else takes its name" {
+    let steps = in_a_set([
+        Moment { from: 1, to: 2, act: .Rename { from: "/one/a", to: "/one/b" }, told: .Done, asked: [answered(2, "a")] }
+        Moment { from: 2, to: 2, act: saving("/one/a", 2), told: .Done }
+        Moment { from: 2, to: 6, act: .Publish, told: .Failed { is_missing: false, causes: [
+            shunt.Cause { op: "publish", path: "/one/b", source: .None, why: .Source(.Unreachable("")) }
+            shunt.Cause { op: "publish", path: "/one/a", source: .None, why: .Held("") }
+        ] }, asked: [sent(4, "a", []), sent(5, "b", [.NeverArrived])] }
+    ])
+    assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (4, 2, true)]))], steps) == "3 Rule.NothingGone"
+    assert broken(two_folders(plain()), [("a", versions([(1, 1, false)]))], steps) == ""
+}
+
+test "a listing is complete, and shows nothing that is gone" {
+    let history = [("dir/a", versions([(1, 1, false)])), ("dir/b", versions([(1, 1, false), (2, GONE, false)])), ("dir/c", versions([(4, 1, false)])), ("dir/sub/x", versions([(1, 1, false)])), ("other", versions([(1, 1, false)]))].to_vec()
+    for (names, want) in [("a sub/", ""), ("a c sub/", ""), ("sub/", "0 Rule.RightNames"), ("a", "0 Rule.RightNames"), ("a b sub/", "0 Rule.RightNames")] {
+        assert broken(two_folders(plain()), history, [Moment { from: 3, to: 5, act: .List { path: "/one/dir" }, told: .Names(names.split(" ")) }]) == want
+    }
+}
+
+test "what the program does through one folder, the other one may take for somebody else's change" {
+    for (told, history) in [(failed("/one/a", .Source(.Changed)), versions([(1, 1, false), (4, 2, true)])), (.Done, versions([(1, 1, false), (4, 2, true), (5, 3, true)]))] {
+        assert broken(two_folders(plain()), [("a", history.clone())], [
+            Moment { from: 1, to: 2, act: reading("/one/a"), told: read_as(1) }
+            Moment { from: 2, to: 4, act: saving("/two/a", 2), told: .Done, asked: [answered(3, "a"), sent(4, "a", [])] }
+            Moment { from: 4, to: 6, act: saving("/one/a", 3), told: told.clone(), asked: [sent(5, "a", [])] }
+        ]) == ""
+    }
+    // The same when only the other folder has shown the newest version.
+    assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (3, 2, false)]))], [
+        Moment { from: 1, to: 2, act: reading("/one/a"), told: read_as(1) }
+        Moment { from: 3, to: 4, act: reading("/two/a"), told: read_as(2) }
+        Moment { from: 4, to: 6, act: saving("/one/a", 3), told: failed("/one/a", .Source(.Changed)), asked: [sent(5, "a", [])] }
+    ]) == ""
+}
+
+test "an unsure change explains a later error only until the program has looked" {
+    let history = [("a", versions([(1, 1, false), (3, 2, true)]))].to_vec()
+    let unsure = Moment { from: 1, to: 4, act: saving("/one/a", 2), told: failed("/one/a", .MayHaveArrived(.Unreachable(""))), asked: [answered(2, "a"), sent(3, "a", [.AnswerLost])] }
+    let changed = Moment { from: 5, to: 6, act: saving("/one/a", 3), told: failed("/one/a", .Source(.Changed)), asked: [sent(6, "a", [])] }
+    assert broken(two_folders(plain()), history, [unsure.clone(), changed.clone()]) == ""
+    assert broken(two_folders(plain()), history, [unsure, Moment { from: 4, to: 5, act: reading("/one/a"), told: read_as(2) }, changed]) == "2 Rule.TrueReason"
+}

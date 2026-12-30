@@ -1,0 +1,113 @@
+namespace acceptance
+
+// Whether the reason that shunt gives for an error is true. Every reason has a line here, so a new one does not compile
+// before somebody has said what must have happened.
+
+/// Every error needs a reason, and each reason something that explains it.
+priv fn check_causes(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, causes: Vec<shunt.Cause>, mut wrong: Vec<Breach>) {
+    if causes.is_empty() { wrong.push(Breach { rule: .TrueReason, text: "an error without a reason" }) }
+    for cause in causes {
+        let is_other_failed = causes.any { one => !(one.why is .Held(_)) }
+        if !explains(m, h, scene, act, cause.path, cause.why, is_other_failed) { wrong.push(Breach { rule: .TrueReason, text: "${cause.op} ${cause.path}: ${cause.why}, but nothing has happened that explains this" }) }
+    }
+}
+
+/// The paths that an error can be about.
+priv fn paths_of(act: Act) -> Vec<str> {
+    match act {
+        .Read { path } | .Look { path } | .Measure { path } | .List { path } | .Open { path, .. } | .Save { path, .. } | .Delete { path } | .Patch { path, .. } | .DeleteFolder { path } => [path.clone()],
+        .Copy { from, to } | .Rename { from, to } => [from.clone(), to.clone()],
+        .Piece { .. } | .Close { .. } | .Start | .Publish | .Discard | .Meanwhile { .. } => [],
+    }
+}
+
+priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, path: str, why: shunt.Cause.Why, is_other_failed: bool) -> bool {
+    let paths = paths_of(act)
+    if paths.is_empty() && !path.is_empty() { paths.push(path.clone()) }
+    let level: Option<shunt.Folder.Level> = if path.is_empty() { .None } else { .Some(m.folders[placed(m.folders, path).0].writes) }
+    match why {
+        .Source(failure) => explains_failure(m, h, scene, act, paths, failure),
+        // The change was sent, and nobody knows more.
+        .MayHaveArrived(failure) => scene.asked.any { one => one.is_change && one.fates.any { fate => fate != .AfterOther } } && explains_failure(m, h, scene, act, paths, failure),
+        .BothNames(failure) => act is .Rename { to, .. } && during(h, placed(m.folders, to).1, scene.from, scene.to).any { i => content_at(h, placed(m.folders, to).1, i) is .Some(_) } && explains_failure(m, h, scene, act, paths, failure),
+        .Exists => paths.any { one => is_in_the_way(m, h, scene, one) },
+        .NotSupported => paths.any({ one => is_in_the_way(m, h, scene, one) }) || (act is .Copy { from, to } && placed(m.folders, from).1 == placed(m.folders, to).1) || (act is .List { path } && !m.folders[placed(m.folders, path).0].listing),
+        .NeedsChanges => m.levels.len() == 1 && paths.any { one => is_in_the_way(m, h, scene, one) },
+        .ReadOnly => level == .Some(.Nothing),
+        .LevelTooLow => match level {
+            .Some(.Nothing) => true,
+            // Where files may only be added, another one is in the way.
+            .Some(.Add) => true,
+            .Some(.Replace) => act is .Delete { .. } | .Rename { .. } | .DeleteFolder { .. } | .Publish,
+            _ => false,
+        },
+        .OtherSource => act is .Rename { from, to } && m.folders[placed(m.folders, from).0].source != m.folders[placed(m.folders, to).0].source,
+        .Held(_) => act is .Publish && (is_other_failed || has_swapped(m)),
+        .NotLocked => m.folders.any { folder => folder.data is .Locked },
+        // No story does anything that could lead to these.
+        .NotListed | .SetIsOver | .StillOpen | .NotOpen | .TooLarge { .. } | .NoVersion | .Keep(_) | .Lockfile(_) => false,
+    }
+}
+
+priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, paths: Vec<str>, failure: shunt.Source.Error) -> bool {
+    match failure {
+        .Missing => paths.any { path => may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).0 },
+        .Changed => if act is .Piece { .. } { true } else { paths.any { path => is_different(m, h, scene, path) } },
+        .Unreachable(_) => has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut]),
+        // At Hugging Face, a commit by anybody else comes first.
+        .Busy(_) => has_met(scene, [.WasBusy]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),
+        .BadReply(_) => has_met(scene, [.AnswerCut]),
+        .CannotList(_) => paths.any { path => is_in_the_way(m, h, scene, path) },
+        .Forbidden | .Refused(_) | .BadAddress(_) | .NoSource => false,
+    }
+}
+
+priv fn has_met(scene: Scene, fates: Vec<Fate>) -> bool { scene.asked.any { one => one.fates.any { fate => fates.contains(fate) } } }
+
+/// Whether a file is not as this folder has shown it, or as the set has seen it, or changes just now.
+priv fn is_different(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: str) -> bool {
+    let (i, name) = placed(m.folders, path)
+    let names = [name.clone()].to_vec()
+    // A copy fails when its original changes, and the error is about the copy.
+    for level in m.levels { if level.origins.lookup(name) is .Some(from) { names.push(from) } }
+    if keeps_answers(m.folders[i]) { for other in h.keys_view() { if name.is_empty() || other.starts_with("$name/") || name.starts_with("$other/") { names.push(other.clone()) } } }
+    let start = if m.levels.len() > 1 { m.levels[1].started } else if keeps_answers(m.folders[i]) { 0u64 } else { scene.from }
+    for one in names {
+        if m.unsure.contains(one) { return true }
+        let now = during(h, one, start, scene.to)
+        if now.len() > 1 { return true }
+        for k in 0..m.folders.len() {
+            for known in [m.shown.get_view(by_folder(k, one)), m.kept.get_view(by_folder(k, one))] {
+                let .Some(known) = known else { continue }
+                for there in now { if known.versions.any({ seen => !is_same_version(m.kind, h, one, seen, there) }) { return true } }
+            }
+        }
+    }
+    // What is below a folder has changed.
+    act_below(h, name, start, scene.to)
+}
+
+priv fn act_below(h: Map<str, Vec<Version>>, folder: str, from: u64, to: u64) -> bool {
+    for name in h.keys_view() { if (folder.is_empty() || name.starts_with("$folder/")) && during(h, name, from, to).len() > 1 { return true } }
+    false
+}
+
+/// A file and a folder with the same name, now or before, at the server or in a set.
+priv fn is_in_the_way(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: str) -> bool {
+    let (_, name) = placed(m.folders, path)
+    if name.is_empty() { return true }
+    let _ = scene
+    let all = h.keys()
+    for level in m.levels { all.append_move(level.unsent.keys()) }
+    all.any { other => other.starts_with("$name/") || name.starts_with("$other/") }
+}
+
+/// Whether the path is or was a folder, so that it can be there without being a file.
+priv fn is_folder_somewhere(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: str) -> bool { is_in_the_way(m, h, scene, path) }
+
+/// Files that swapped their names have no order in which none of them is lost.
+priv fn has_swapped(m: Memory) -> bool {
+    if m.levels.len() < 2 { return false }
+    let targets = m.levels[1].moves.map { one => one.1.clone() }
+    m.levels[1].moves.any { one => targets.contains(one.0) }
+}
