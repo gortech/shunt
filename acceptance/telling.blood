@@ -98,11 +98,18 @@ priv fn run_program(mut t: Telling, stage: Shared<Mutex<Stage>>) needs { NoNetwo
     if started is .Err(why) { did_not_start(mut t, why) }
 }
 
-/// What a folder has recorded, the next start of the program reads again, and may get nothing else.
+/// What a folder has recorded, the next start of the program reads again, and may get nothing else. A set can read what
+/// it has made itself, which is not recorded.
 priv fn read_again_locked(mut t: Telling) {
     let again: Vec<Step> = []
-    for step in t.story.steps {
-        if step.act is .Read { path } && t.memory.folders[placed(t.memory.folders, path).0].data is .Recording && !again.any({ one => one.act == step.act }) { again.push(Step { act: step.act.clone() }) }
+    let depth: u64 = 0
+    for past in t.ending.past {
+        match past.act {
+            .Start => depth += 1,
+            .Publish | .Discard => depth -= 1,
+            .Read { path } => if depth == 0 && past.told is .Bytes(_) && t.memory.folders[placed(t.memory.folders, path).0].data is .Recording && !again.any({ one => one.act == past.act }) { again.push(Step { act: past.act.clone() }) },
+            _ => (),
+        }
     }
     let locked = t.story.folders.map { folder => if folder.data is .Recording { Story.Folder { data: .Locked, writes: .Nothing, ..folder.clone() } } else { folder.clone() } }
     t.story.folders = locked.clone()

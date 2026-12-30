@@ -65,7 +65,7 @@ priv fn drawn_folders(mut d: Drawing, kind: str) -> Vec<Story.Folder> {
     // shortcut: what a folder that keeps its answers shows after a change through another folder of the same source is
     // not said anywhere, so nobody can judge it. Mix them when the manual says it.
     for i in 0..out.len() {
-        for k in 0..out.len() { if k != i && out[k].source == out[i].source { out[i].data = .Newest } }
+        for k in 0..out.len() { if kind != "site" && k != i && out[k].source == out[i].source { out[i].data = .Newest } }
     }
     out
 }
@@ -119,7 +119,7 @@ priv fn drawn_mishaps(mut d: Drawing, act: Act) -> Vec<Mishap> {
             3 => .Busy
             _ => .Other { name: name_at_server(mut d, path), content: if one_in(mut d, 3) { .None } else { .Some(drawn_content(mut d)) } }
         }
-        out.push(Mishap { at: number_below(mut d, if act is .Publish { 10 } else { 5 }), for_good: !(trick is .Other { .. }) && one_in(mut d, 4), trick })
+        out.push(Mishap { at: number_below(mut d, if act is .Publish { 10 } else if changes_something(act) { 8 } else { 5 }), for_good: !(trick is .Other { .. }) && one_in(mut d, 4), trick })
     }
     out
 }
@@ -128,7 +128,7 @@ pub fn random_story(kind: str, seed: u64) -> Story {
     let d = Drawing { r: std.rand.seeded(seed), folders: [] }
     let habits = habits_of(kind)
     let habit = habits[number_below(mut d, habits.len())]
-    d.is_large = kind == "s3" && one_in(mut d, 10)
+    d.is_large = kind is "s3" | "hub" && one_in(mut d, 10)
     d.folders = drawn_folders(mut d, kind)
     let files: Vec<(str, Content)> = []
     for name in NAMES { if !one_in(mut d, 3) { files.push((placed(d.folders, "/one/$name").1, drawn_content(mut d))) } }
@@ -152,7 +152,9 @@ pub fn random_work(kind: str, first: u64, count: u64, most: u64) -> Tally needs 
             let how = "Repeat it with: blood test \"acceptance.a random story at $kind breaks no rule\" --seed $seed\nThis is what is left of it when all that is not needed is taken away."
             tally.messages[tally.messages.len() - 1] = message_for(small, told_to_the_end(small), how)
         }
-        if ending.requests.any({ one => one > 0 }) { add_to(mut tally.counts, "${story.habit}", 1) }
+        // Most habits of a service show only when a file goes there in parts.
+        let is_shown = if story.habit is .NoParts | .NoCopies | .CopiesAnyVersion | .CopiesWholeFiles | .FinishesAnyway | .EndsRefusedUploads { ending.past.any { past => past.scene.asked.any { one => one.what.contains("uploads") } } } else { ending.requests.any { one => one > 0 } }
+        if is_shown { add_to(mut tally.counts, "${story.habit}", 1) }
     }
     tally
 }

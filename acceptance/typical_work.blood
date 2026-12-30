@@ -37,6 +37,7 @@ priv fn writing_work() -> Vec<(str, Vec<Act>)> {
         ("replace a file after reading it", [.Read { path: "/one/a" }, .Save { path: "/one/a", content: new }, .Read { path: "/one/a" }])
         ("replace a file without reading it", [.Save { path: "/one/a", content: new }, .Save { path: "/one/a", content: other }])
         ("save the same again", [.Read { path: "/one/a" }, .Save { path: "/one/a", content: Content { number: 1, size: 6 } }, .Read { path: "/one/a" }])
+        ("try again after somebody else's change", [.Read { path: "/one/a" }, .Meanwhile { name: "a", content: .Some(other) }, .Save { path: "/one/a", content: new }, .Save { path: "/one/a", content: new }, .Read { path: "/one/a" }])
         ("delete a file", [.Delete { path: "/one/a" }, .Look { path: "/one/a" }, .List { path: "/one" }])
         ("copy a file", [.Copy { from: "/one/a", to: "/one/new" }, .Read { path: "/one/new" }])
         ("copy a file over another one", [.Copy { from: "/one/a", to: "/one/dir/b" }, .Read { path: "/one/dir/b" }])
@@ -89,7 +90,10 @@ pub fn done_in_all_ways(kind: str, most: u64) -> Tally needs { NoNetwork, std.ta
     for (name, story) in typical_work(kind) {
         let plain = add_run(mut tally, story, "\"$name\" at $kind")
         // This one says itself what goes wrong.
-        if story.steps.any({ step => !step.mishaps.is_empty() }) { continue }
+        if story.steps.any({ step => !step.mishaps.is_empty() }) {
+            if counted(plain, "a mishap for no request") > 0 { tally.messages.push("\"$name\" at $kind: what should go wrong does not happen anymore") }
+            continue
+        }
         for tries in [2u32, 1] {
             let tried = story.clone()
             for i in 0..tried.folders.len() { tried.folders[i].tries = tries }

@@ -74,6 +74,8 @@ priv struct Handle {
     folder: u64
     /// More than one when it is renamed in a set while it is open.
     names: Vec<str>
+    /// Where its bytes come from, when a set has renamed it before.
+    originals: Vec<str>
     contents: Vec<Vec<u8>>
 }
 
@@ -106,6 +108,8 @@ pub struct Memory {
     priv looked: Map<str, Vec<u64>> = Map.new()
     /// Files that a delete has not found, which is all that the program knows of them.
     priv not_deleted: Set<str> = Set.new()
+    /// Files that a listing has shown as missing, before a set that has made them was given up.
+    priv forgotten: Set<str> = Set.new()
 }
 
 /// One step, as the server saw it: what was there at `from`, and all that came until `to`.
@@ -252,7 +256,6 @@ priv fn may_replace(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act
     for path in paths_of(act) { if placed(m.folders, path).1 == name { through = .Some(placed(m.folders, path).0) } }
     let is_new = if through is .Some(i) { if seen_through(m, h, i, name) is .Some(known) { known.is_open } else { true } } else { false }
     if out.is_empty() || is_new { out.append_move(looks_at(h, scene, name)) }
-    if m.unclear.contains(name) { out.append_move(all_met(m, h, scene, name)) }
     out
 }
 
@@ -377,6 +380,8 @@ pub fn in_label(bytes: Vec<u8>) -> str {
 priv fn told_missing(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: str, keeps: Keeps, mut wrong: Vec<Breach>) {
     let (i, name) = placed(m.folders, path)
     if !may_be(m, h, scene, i, name).0 { wrong.push(Breach { rule: .RightNames, text: "$path is called missing, but it was there" }) }
+    // "A file stays as it was when you first read it."
+    if keeps is .Yes && keeps_answers(m.folders[i]) && m.levels.len() == 1 && !m.unsure.contains(name) && m.kept.lookup(by_keeper(m, i, name)) is .Some(first) && !first.is_open && !first.versions.is_empty() && first.versions.all({ one => is_there_at(h, name, one) }) { wrong.push(Breach { rule: .RightNames, text: "$path is called missing, but its folder keeps it" }) }
     let gone: Vec<u64> = []
     for one in during(h, name, shown_from(m, scene, i, name), scene.to) { if !is_there_at(h, name, one) { gone.push(one) } }
     let may = allowed(m, h, scene, i, name)
@@ -470,21 +475,40 @@ priv fn check_changes(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: A
                 continue
             }
             let before = if i == 0 { NOT_YET } else { i - 1 }
+            let is_there = before != NOT_YET && all[before].bytes is .Some(_)
+            let through: Vec<u64> = if act is .Publish { m.levels[1].through.lookup(name) ?? [] } else { paths_of(act).map({ path => placed(m.folders, path) }).filter({ place => place.1 == name }).map({ place => place.0 }) }
+            if !through.is_empty() && !through.any({ k => may_write(m.folders[k].writes, one.bytes is .Some(_), is_there) }) { wrong.push(Breach { rule: .NothingGone, text: "$name was changed, although its folder does not allow that" }) }
+            // "One that is copied within its source keeps its content type" and the like.
+            let from: Option<str> = if act is .Copy { from, to } | .Rename { from, to } && m.folders[placed(m.folders, from).0].source == m.folders[placed(m.folders, to).0].source && placed(m.folders, to).1 == name { .Some(placed(m.folders, from).1) } else { .None }
+            check_packed(h, one, from, name, mut wrong)
             if before == NOT_YET || all[before].maker is .Shunt || all[before].bytes == one.bytes { continue }
             let known = may_replace(m, h, scene, act, name)
             let is_known = known.any { seen => is_same_version(m.kind, h, name, seen, before) }
             // A renamed file is read again, so what counts is that its content has moved.
             let has_moved = if act is .Rename { to, .. } { one.bytes is .None && during(h, placed(m.folders, to).1, scene.from, scene.to).any({ i => content_at(h, placed(m.folders, to).1, i) == all[before].bytes }) } else { false }
-            if is_known || has_moved || is_known_limit(m, scene, name, all[before].since, one.bytes is .None, known.any { seen => !is_there_at(h, name, seen) }) { continue }
+            if is_known || has_moved || is_known_limit(m, scene, name, all[before].since, one, known.any { seen => !is_there_at(h, name, seen) }) { continue }
             wrong.push(Breach { rule: .NothingOverwritten, text: if all[before].bytes is .Some(bytes) { "$name had ${in_label(bytes)} from another program, and it is lost" } else { "another program had deleted $name, and it is back" } })
         }
     }
 }
 
-/// What the manual says can get lost.
-priv fn is_known_limit(m: Memory, scene: Scene, name: str, since: u64, is_delete: bool, was_missing: bool) -> bool {
+/// What a folder lets the program do.
+priv fn may_write(writes: shunt.Folder.Level, saves: bool, is_there: bool) -> bool { match writes { .Delete => true, .Replace => saves, .Add => saves && !is_there, .Nothing => false } }
+
+/// Only bytes that were compressed may be called so, and a copy of them must be.
+priv fn check_packed(h: Map<str, Vec<Version>>, one: Version, from: Option<str>, name: str, mut wrong: Vec<Breach>) {
+    if one.bytes is .None { return }
+    let same: Vec<bool> = []
+    for other in h.keys_view() { if (from is .None || (from is .Some(own) && own == other)) && h.get_view(other) is .Some(all) { for old in all { if old.since < one.since && old.bytes == one.bytes { same.push(old.is_packed) } } } }
+    if if one.is_packed { !same.contains(true) } else { from is .Some(_) && !same.is_empty() && !same.contains(false) } { wrong.push(Breach { rule: .RightVersion, text: "$name ${if one.is_packed { "is" } else { "is not" }} marked as compressed, and that is wrong" }) }
+}
+
+/// What the manual says can get lost, when another program is faster than shunt after it has looked for the last time.
+priv fn is_known_limit(m: Memory, scene: Scene, name: str, since: u64, one: Version, was_missing: bool) -> bool {
+    let looks = scene.asked.filter({ asked => is_look_at(asked, name) }).map { asked => asked.moment }
+    if !looks.any({ moment => moment < since }) || looks.any({ moment => moment > since && moment < one.since }) { return false }
     // "With `strict: false`, [..] If somebody saves the file in the short moment between the two, their change is lost."
-    if is_delete && m.odd is .DeletesAnyVersion && m.folders.any({ folder => !folder.strict }) { return first_look(scene, name) is .Some(moment) && moment < since }
+    if one.bytes is .None && m.odd is .DeletesAnyVersion && m.folders.any({ folder => !folder.strict }) { return true }
     // "The test cannot show whether a service checks that a new file is not there yet."
     m.odd is .ReplacesNewFiles && was_missing
 }
@@ -520,6 +544,7 @@ priv fn note_change(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u
             m.kept.insert(key, old)
         }
     }
+    let _ = m.forgotten.remove(by_source(m, i, name))
     let _ = m.unsure.remove(name)
 }
 
@@ -603,6 +628,7 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
     defer note_met(mut m, h, scene, act, told)
     for path in paths_of(act) {
         let key = by_source(m, placed(m.folders, path).0, placed(m.folders, path).1)
+        if !(told is .Failed { is_missing: false, .. }) { let _ = m.forgotten.remove(key) }
         if act is .Delete { .. } && told is .Failed { is_missing: true, .. } { let _ = m.not_deleted.insert(key) } else if !(told is .Failed { is_missing: false, .. }) { let _ = m.not_deleted.remove(key) }
     }
     // A read that failed shows nothing, and makes nothing unclear.
@@ -615,7 +641,9 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
     if top == 0 { for one in wanted { names.insert(placed(m.folders, one.path).1.clone(), one.contents.clone()) } }
     check_changes(m, h, scene, act, names, mut wrong)
     if told is .Failed { is_missing, causes } {
+        if is_missing { check_missing(m, h, scene, act, mut wrong) }
         if is_missing { for path in read_by(act) { told_missing(mut m, h, scene, path, if act is .Delete { .. } { .No } else { .Yes }, mut wrong) } } else { check_causes(m, h, scene, act, causes, mut wrong) }
+        if top == 0 && act is .Rename { from, to } && !wanted.is_empty() { check_renamed(h, scene.from, scene.to, placed(m.folders, from).1, placed(m.folders, to).1, mut wrong) }
         // This error says that the new file is there.
         if top == 0 && act is .Rename { to, .. } && causes.any({ cause => cause.why is .BothNames(_) }) {
             for one in wanted { if one.path == to { note_change(mut m, h, scene, placed(m.folders, to).0, placed(m.folders, to).1, one.contents) } }
@@ -632,6 +660,7 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
         },
         .Measure { path } => match told {
             .Size(size) => { let _ = see(mut m, h, scene, path, .Size(size), records(m, path), mut wrong) },
+            .IsFolder if !is_folder_somewhere(m, h, path) => wrong.push(Breach { rule: .RightNames, text: "$path is called a folder" }),
             _ => (),
         },
         .Look { path } => match told {
@@ -658,7 +687,7 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
             // Of a file in pieces, `.Kept` keeps the version when the first piece is read.
             let keeps: Keeps = if m.folders[placed(m.folders, path).0].in_pieces && m.folders[placed(m.folders, path).0].data is .Kept { .Maybe } else { .Yes }
             let contents = see(mut m, h, scene, path, .There, keeps, mut wrong)
-            m.handles.insert(number, Handle { folder: placed(m.folders, path).0, names: [placed(m.folders, path).1], contents })
+            m.handles.insert(number, Handle { folder: placed(m.folders, path).0, names: [placed(m.folders, path).1], originals: originals_of(m, placed(m.folders, path).1), contents })
         },
         .Piece { number, at, len } => if told is .Bytes(bytes) { check_piece(mut m, number, at, len, bytes, mut wrong) },
         .Close { number } => { let _ = m.handles.remove(number) },
@@ -698,6 +727,14 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
     for i in 1..m.levels.len() { m.levels[i].moves = m.levels[i].moves.filter { pair => !wanted.any { one => placed(m.folders, one.path).1 == pair.1 } } }
     if renamed is .Some(old) && act is .Rename { to, .. } && !wanted.is_empty() { m.levels[top].moves.push((old, placed(m.folders, to).1)) }
     wrong
+}
+
+/// These need no file, or a whole folder, so that hardly anything can be missing.
+priv fn check_missing(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, mut wrong: Vec<Breach>) {
+    if act is .Save { .. } | .Piece { .. } { wrong.push(Breach { rule: .RightNames, text: "$act says that something is missing" }) }
+    let .List { path } | .DeleteFolder { path } = act else { return }
+    let (i, folder) = placed(m.folders, path)
+    for name in h.keys_view() { if (folder.is_empty() || name.starts_with("$folder/")) && !may_be(m, h, scene, i, name).0 { wrong.push(Breach { rule: .RightNames, text: "$path is called missing, but $name is there" }) } }
 }
 
 /// The paths that a step has to find.
@@ -752,11 +789,7 @@ priv fn delete_below(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, pat
     for level in m.levels { for name in level.unsent.keys_view() { let _ = all.insert(name.clone()) } }
     // If a file has the name of the folder, it can be all that is deleted.
     let is_file = has_failed || may_be(m, h, scene, i, folder).1
-    if is_file {
-        if !has_failed { settle(mut m, h, scene, i, folder) }
-        add_maybe(mut m, folder, .None)
-    }
-    let found: Vec<(str, bool)> = []
+    let found: Vec<(str, bool)> = if is_file { [(folder.clone(), true)].to_vec() } else { [] }
     for name in all.items() {
         if !name.starts_with("$folder/") { continue }
         let (can_miss, can_exist) = may_be(m, h, scene, i, name)
@@ -773,7 +806,8 @@ priv fn delete_below(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, pat
     for (name, can_miss) in found {
         if !has_failed { settle(mut m, h, scene, i, name) } else { note_met_of(mut m, h, scene, i, name) }
         let top = m.levels.len() - 1
-        if !m.levels[top].through.contains(name) { m.levels[top].through.insert(name.clone(), [i]) }
+        let folders = m.levels[top].through.lookup(name) ?? []
+        if folders.is_empty() || (!has_failed && !folders.contains(i)) { m.levels[top].through.push_entry(name.clone(), i) }
         if can_miss { add_maybe(mut m, name, .None) } else { keep_unsent(mut m, h, scene, i, name, [.None]) }
     }
 }
@@ -811,9 +845,9 @@ priv fn check_piece(mut m: Memory, number: u64, at: u64, len: u64, bytes: Vec<u8
         let start = std.num.min(at, one.len())
         if one[start..std.num.min(start + len, one.len())] == bytes.view_of() { left.push(one.clone()) }
     }
-    let (folder, names) = (handle.folder, handle.names.clone())
+    let (folder, names, originals) = (handle.folder, handle.names.clone(), handle.originals.clone())
     if left.is_empty() { wrong.push(Breach { rule: .RightVersion, text: "the open file ${names[0]} gives ${bytes.len()} bytes at $at that do not fit what it gave before" }) }
-    m.handles.insert(number, Handle { folder, names, contents: left })
+    m.handles.insert(number, Handle { folder, names, originals, contents: left })
 }
 
 /// The changes of a set go to the one around it, or nowhere. What the program has seen stays.
@@ -821,6 +855,7 @@ priv fn end_level(mut m: Memory, h: Map<str, Vec<Version>>, is_published: bool) 
     let Level { seen, listed, unsent, maybe, moves, origins, through, .. } = m.levels.pop() catch { _ => return }
     let top = m.levels.len() - 1
     for (key, one) in listed.into_entries() {
+        if m.levels[top].listed.lookup(key) is .Some(old) { for name in one.unclear { if !old.names.contains(name) { let _ = m.forgotten.insert(if key.ends_with(" ") { "$key$name" } else { "$key/$name" }) } } }
         let is_newer = match m.levels[top].listed.lookup(key) { .Some(old) => top == 0 && old.moment < one.moment, .None => true }
         if is_newer { m.levels[top].listed.insert(key.clone(), one.clone()) }
     }
@@ -867,6 +902,18 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
             let names_original = originals_of(m, name).any { from => from != name && not_arrived.contains(from) }
             wrong.push(Breach { rule: .Arrived, text: "$name did not arrive, and publishing ${if names_original { NAMES_ORIGINAL } else { "does not say so" }}" })
         }
+    }
+    let sent = h.keys().filter { name => !name.contains(".shunt-check") && (h.lookup(name) ?? []).any { one => is_from_shunt_in(one, scene) } }
+    if m.kind == "hub" {
+        // "All files arrive in one commit, or none of them does."
+        let sources: Set<str> = Set.new()
+        for folders in through.values_view() { for k in folders { let _ = sources.insert(m.folders[k].source.clone()) } }
+        let moments: Set<u64> = Set.new()
+        for name in sent { for one in h.lookup(name) ?? [] { if is_from_shunt_in(one, scene) { let _ = moments.insert(one.since) } } }
+        if !sources.is_empty() && moments.len() > sources.len() { wrong.push(Breach { rule: .Arrived, text: "one set came in ${moments.len()} commits" }) }
+    } else if failed.any({ cause => wanted.lookup(placed(m.folders, cause.path).1) is .Some(contents) && !contents.contains(.None) }) {
+        // "Files are deleted last, and only if everything else has arrived."
+        for name in sent { if (h.lookup(name) ?? []).any({ one => is_from_shunt_in(one, scene) && one.bytes is .None }) { wrong.push(Breach { rule: .NothingGone, text: "$name was deleted, although something else did not arrive" }) } }
     }
     if told is .Failed { .. } {
         if failed.is_empty() { wrong.push(Breach { rule: .TrueReason, text: "publishing failed without a reason" }) }

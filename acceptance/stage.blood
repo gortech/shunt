@@ -17,6 +17,8 @@ pub struct Version {
     pub bytes: Option<Vec<u8>>
     pub maker: Maker
     pub since: u64
+    /// Marked as compressed, so that programs read something else than these bytes.
+    pub is_packed: bool = false
 }
 
 /// What goes wrong with one request.
@@ -120,7 +122,7 @@ priv fn witness(mut s: Stage, maker: Maker) {
             "site" => s.site.files.lookup(name).map { move file => file.bytes },
             _ => s.bucket.files.lookup(name).map { move file => file.bytes },
         }
-        s.versions.push_entry(name.clone(), Version { bytes, maker, since: s.moment })
+        s.versions.push_entry(name.clone(), Version { bytes, maker, since: s.moment, is_packed: s.bucket.files.lookup(name) is .Some(file) && file.details.any({ one => one.0 == "content-encoding" }) })
     }
     for name in s.marks.keys() { if !now.contains(name) { s.versions.push_entry(name.clone(), Version { bytes: .None, maker, since: s.moment }) } }
     s.marks = now

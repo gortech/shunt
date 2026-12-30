@@ -28,7 +28,7 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
     match why {
         .Source(failure) => explains_failure(m, h, scene, act, paths, failure),
         // The change was sent, and nobody has said what became of it.
-        .MayHaveArrived(failure) => (is_unsure(scene) || m.odd is .CopiesWholeFiles | .FinishesAnyway) && explains_failure(m, h, scene, act, paths, failure),
+        .MayHaveArrived(failure) => (is_unsure(scene) || m.odd is .CopiesWholeFiles | .FinishesAnyway) && ((failure is .Unreachable(_) && has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut])) || explains_failure(m, h, scene, act, paths, failure)),
         .BothNames(failure) => act is .Rename { to, .. } && during(h, placed(m.folders, to).1, scene.from, scene.to).any { i => is_there_at(h, placed(m.folders, to).1, i) } && explains_failure(m, h, scene, act, paths, failure),
         .Exists => paths.any { one => is_in_the_way(m, h, one) },
         .NotSupported => paths.any({ one => is_in_the_way(m, h, one) }) || (act is .Copy { from, to } && placed(m.folders, from).1 == placed(m.folders, to).1) || (act is .List { path } && (!m.folders[placed(m.folders, path).0].listing || may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).1)),
@@ -36,14 +36,18 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
         .ReadOnly => level == .Some(.Nothing),
         .LevelTooLow => match level {
             .Some(.Nothing) => true,
-            // Where files may only be added, another one is in the way.
-            .Some(.Add) => true,
+            // Where files may only be added, another one is in the way, also one that shunt has met earlier.
+            .Some(.Add) => act is .Delete { .. } | .Rename { .. } | .DeleteFolder { .. } | .Publish || may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).1 || (seen_through(m, h, placed(m.folders, path).0, placed(m.folders, path).1) is .Some(known) && known.versions.any({ one => is_there_at(h, placed(m.folders, path).1, one) })) || all_met(m, h, scene, placed(m.folders, path).1).any({ one => is_there_at(h, placed(m.folders, path).1, one) }),
             .Some(.Replace) => act is .Delete { .. } | .Rename { .. } | .DeleteFolder { .. } | .Publish,
             _ => false,
         },
         .OtherSource => act is .Rename { from, to } && m.folders[placed(m.folders, from).0].source != m.folders[placed(m.folders, to).0].source,
         .Held(_) => act is .Publish && (is_other_failed || has_swapped(m)),
-        .NotLocked => m.folders.any { folder => folder.data is .Locked },
+        // What the program has changed itself was recorded only if it was read again.
+        .NotLocked => paths.any { one =>
+            let (i, name) = placed(m.folders, one)
+            m.folders[i].data is .Locked && !(m.kept.lookup(by_keeper(m, i, name)) is .Some(known) && !known.is_open && !m.own.contains(by_folder(i, name)))
+        },
         // Without one, nothing was recorded.
         .Lockfile(_) => m.folders.any { folder => folder.data is .Locked },
         // No story does anything that could lead to these.
@@ -54,8 +58,9 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
 priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, paths: Vec<str>, failure: shunt.Source.Error) -> bool {
     match failure {
         .Missing => paths.any { path => may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).0 },
-        .Changed => if act is .Piece { .. } { true } else { paths.any { path => is_different(m, h, scene, path) } },
-        .Unreachable(_) => has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut]),
+        .Changed => if act is .Piece { number, .. } { m.handles.get_view(number) is .Some(handle) && has_left(m, h, scene, handle) } else { paths.any { path => is_different(m, h, scene, path) } },
+        // shunt tries again. A busy server uses up the same tries, and at Hugging Face a commit by anybody else.
+        .Unreachable(_) => has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut]) && (act is .Piece { .. } || paths.any { path => scene.asked.filter({ one => one.fates.any { fate => fate != .AfterOther || m.kind == "hub" } }).len() >= m.folders[placed(m.folders, path).0].tries.to_u64() }),
         // At Hugging Face, a commit by anybody else comes first.
         .Busy(_) => has_met(scene, [.WasBusy]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),
         .BadReply(_) => m.odd is .CopiesWholeFiles | .FinishesAnyway || has_met(scene, [.AnswerCut]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),
@@ -63,6 +68,9 @@ priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act
         .Forbidden | .Refused(_) | .BadAddress(_) | .NoSource => false,
     }
 }
+
+/// Whether there is another version than the one that an open file began with. Hugging Face still has every old one.
+priv fn has_left(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, handle: Handle) -> bool { m.kind != "hub" && handle.originals.any { name => during(h, name, m.levels[0].started, scene.to).len() > 1 } }
 
 priv fn is_unsure(scene: Scene) -> bool { scene.asked.any({ one => one.is_change }) && scene.asked.any({ one => one.fates.any { fate => fate != .AfterOther } }) }
 
@@ -77,7 +85,7 @@ priv fn is_different(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: s
     let start = if m.levels.len() > 1 { m.levels[1].started } else if keeps_answers(m.folders[i]) { m.levels[0].started } else { scene.from }
     for one in names {
         if m.unsure.contains(one) || m.unclear.contains(one) { return true }
-        let now = during(h, one, start, scene.to)
+        let now = by_others(h, scene, one, start)
         if now.len() > 1 { return true }
         for k in 0..m.folders.len() {
             for known in [m.shown.lookup(by_folder(k, one)), m.kept.lookup(by_keeper(m, k, one)), m.met.lookup(by_folder(k, one)), seen_through(m, h, k, one)] {
@@ -88,13 +96,11 @@ priv fn is_different(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: s
         }
     }
     // What is below a folder has changed.
-    act_below(h, name, start, scene.to)
+    h.keys().any { other => (name.is_empty() || other.starts_with("$name/")) && by_others(h, scene, other, start).len() > 1 }
 }
 
-priv fn act_below(h: Map<str, Vec<Version>>, folder: str, from: u64, to: u64) -> bool {
-    for name in h.keys_view() { if (folder.is_empty() || name.starts_with("$folder/")) && during(h, name, from, to).len() > 1 { return true } }
-    false
-}
+/// Without what shunt itself has just saved.
+priv fn by_others(h: Map<str, Vec<Version>>, scene: Scene, name: str, from: u64) -> Vec<u64> { during(h, name, from, scene.to).filter { i => i == NOT_YET || !((h.get_view(name) is .Some(all)) && is_from_shunt_in(all[i], scene)) } }
 
 /// A file and a folder with the same name, now or before, at the server or in a set.
 priv fn is_in_the_way(m: Memory, h: Map<str, Vec<Version>>, path: str) -> bool {

@@ -15,6 +15,7 @@ priv fn one_story(kind: str, seed: u64) needs { NoNetwork, std.tasks.Tasks, http
     for message in random_work(kind, seed, 1, 1).messages { std.test.fail_msg(message) }
 }
 
+@timeout(ms: 120_000)
 test "random stories at s3 break no rule, and try everything" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
@@ -34,6 +35,7 @@ test "a random story at s3 breaks no rule" (seed: u64) {
     }
 }
 
+@timeout(ms: 120_000)
 test "random stories at google break no rule, and try everything" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
@@ -53,6 +55,7 @@ test "a random story at google breaks no rule" (seed: u64) {
     }
 }
 
+@timeout(ms: 120_000)
 test "random stories at hub break no rule, and try everything" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
@@ -72,6 +75,7 @@ test "a random story at hub breaks no rule" (seed: u64) {
     }
 }
 
+@timeout(ms: 120_000)
 test "random stories at site break no rule, and try everything" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()

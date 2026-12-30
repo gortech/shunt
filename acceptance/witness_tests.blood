@@ -26,7 +26,7 @@ priv fn two_folders(like: Story.Folder) -> Memory {
     new_memory("s3", [Story.Folder { path: "/one", source: "one", ..like.clone() }, Story.Folder { path: "/two", source: "two", ..like.clone() }], .Nothing, 1)
 }
 
-priv fn plain() -> Story.Folder { Story.Folder { path: "", source: "", address: "s3://b" } }
+priv fn plain() -> Story.Folder { Story.Folder { path: "", source: "", address: "s3://b", tries: 1 } }
 
 priv struct Moment {
     from: u64
@@ -275,4 +275,120 @@ test "after a success, a file is judged as strictly as before" {
     let met = Moment { from: 7, to: 9, act: reading("/one/a"), told: failed("/one/a", .Source(.Unreachable(""))), asked: [answered(8, "a"), Asked { fates: [.AnswerCut], ..answered(9, "a") }] }
     let last = Moment { from: 9, to: 10, act: saving("/one/a", 9), told: .Done, asked: [sent(10, "a", [])] }
     assert broken(two_folders(plain()), history, [unclear, clear, met, last]) == "3 Rule.NothingOverwritten"
+}
+
+/// What the rules say to one step, when nobody has done anything before.
+priv fn judged_alone(like: Story.Folder, history: Vec<(str, Vec<Version>)>, act: Act, told: Told, asked: Vec<Asked>) -> str { broken(two_folders(like), history, [Moment { from: 1, to: 9, act: act.clone(), told: told.clone(), asked: asked.clone() }]) }
+
+test "a failed change is no permission to replace what the program has not seen" {
+    let history = [("a", versions([(1, 1, false), (4, 3, false), (8, 2, true)]))].to_vec()
+    assert broken(two_folders(plain()), history, [
+        Moment { from: 1, to: 3, act: reading("/one/a"), told: read_as(1) }
+        Moment { from: 4, to: 6, act: saving("/one/a", 2), told: failed("/one/a", .Source(.Changed)), asked: [sent(5, "a", []), answered(6, "a")] }
+        Moment { from: 6, to: 8, act: saving("/one/a", 2), told: .Done, asked: [sent(8, "a", [])] }
+    ]) == "2 Rule.NothingOverwritten"
+}
+
+test "the reason of an error is the one that the manual gives" {
+    let there = [("a", versions([(1, 1, false)]))].to_vec()
+    // One lost request is no reason when shunt may try three times.
+    let lost = failed("/one/a", .Source(.Unreachable("")))
+    let cut = Asked { fates: [.AnswerCut], ..answered(2, "a") }
+    assert judged_alone(Story.Folder { tries: 3, ..plain() }, there, reading("/one/a"), lost, [cut.clone()]) == "0 Rule.TrueReason"
+    assert judged_alone(Story.Folder { tries: 3, ..plain() }, there, reading("/one/a"), lost, [cut.clone(), cut.clone(), cut]) == ""
+    // The only change was shunt's own, and the answer was lost.
+    let own = [("a", versions([(1, 1, false), (3, 2, true)]))].to_vec()
+    assert broken(two_folders(plain()), own, [Moment { from: 1, to: 2, act: reading("/one/a"), told: read_as(1) }, Moment { from: 2, to: 5, act: saving("/one/a", 2), told: failed("/one/a", .Source(.Changed)), asked: [sent(3, "a", [.AnswerLost]), answered(4, "a")] }]) == "1 Rule.TrueReason"
+    // Files may be added, and this one is new.
+    let adds = Story.Folder { writes: .Add, ..plain() }
+    assert judged_alone(adds, there, saving("/one/b", 2), failed("/one/b", .LevelTooLow), []) == "0 Rule.TrueReason"
+    assert judged_alone(adds, there, saving("/one/a", 2), failed("/one/a", .LevelTooLow), []) == ""
+    let piece = Moment { from: 2, to: 3, act: .Piece { number: 7, at: 0, len: 2 }, told: failed("/one/a", .Source(.Changed)) }
+    assert broken(two_folders(plain()), there, [Moment { from: 1, to: 2, act: .Open { path: "/one/a", number: 7 }, told: .Done }, piece]) == "1 Rule.TrueReason"
+}
+
+test "a locked run finds what was recorded" {
+    let missing = failed("/one/a", .NotLocked)
+    let recorded = two_folders(Story.Folder { data: .Recording, ..plain() })
+    let there = [("a", versions([(1, 1, false)]))].to_vec()
+    let h: Map<str, Vec<Version>> = Map.new()
+    for (name, all) in there { h.insert(name.clone(), all.clone()) }
+    assert judged(mut recorded, h, Scene { from: 1, to: 3, asked: [answered(2, "a")] }, reading("/one/a"), read_as(1)).is_empty()
+    recorded.folders = recorded.folders.map { folder => Story.Folder { data: .Locked, ..folder.clone() } }
+    assert broken(move recorded, there, [Moment { from: 3, to: 4, act: reading("/one/a"), told: missing.clone() }]) == "0 Rule.TrueReason"
+    assert judged_alone(Story.Folder { data: .Locked, ..plain() }, there, reading("/one/a"), missing, []) == ""
+}
+
+test "nothing is changed where its folder does not allow that" {
+    let replaced = versions([(1, 1, false), (3, 2, true)])
+    for (writes, history, act, want) in [
+        (shunt.Folder.Level.Nothing, versions([(3, 2, true)]), saving("/one/a", 2), "0 Rule.NothingGone")
+        (.Add, versions([(3, 2, true)]), saving("/one/a", 2), "")
+        (.Add, replaced.clone(), saving("/one/a", 2), "0 Rule.NothingGone")
+        (.Replace, replaced, saving("/one/a", 2), "")
+        (.Replace, versions([(1, 1, false), (3, GONE, true)]), .Delete { path: "/one/a" }, "0 Rule.NothingGone")
+        (.Delete, versions([(1, 1, false), (3, GONE, true)]), .Delete { path: "/one/a" }, "")
+    ] { assert judged_alone(Story.Folder { writes, ..plain() }, [("a", history.clone())], act.clone(), .Done, [answered(2, "a"), sent(3, "a", [])]) == want }
+}
+
+test "nothing is called missing that cannot be" {
+    let there = [("dir/a", versions([(1, 1, false)]))].to_vec()
+    let missing = told_that_it_is_missing()
+    assert judged_alone(plain(), there, saving("/one/b", 2), missing, []) == "0 Rule.RightNames"
+    assert judged_alone(plain(), there, .List { path: "/one/dir" }, missing, []) == "0 Rule.RightNames"
+    assert judged_alone(plain(), there, .List { path: "/one/other" }, missing, []) == ""
+    assert judged_alone(plain(), there, .Measure { path: "/one/dir/a" }, .IsFolder, []) == "0 Rule.RightNames"
+    assert judged_alone(plain(), there, .Measure { path: "/one/dir" }, .IsFolder, []) == ""
+    // A folder that keeps a file still has it when the server does not.
+    let gone = [("a", versions([(1, 1, false), (4, GONE, false)]))].to_vec()
+    for (data, want) in [(Keeping.Kept, "1 Rule.RightNames"), (.Newest, "")] { assert broken(two_folders(Story.Folder { data, ..plain() }), gone, [Moment { from: 1, to: 2, act: reading("/one/a"), told: read_as(1), asked: [answered(2, "a")] }, Moment { from: 5, to: 7, act: reading("/one/a"), told: missing.clone(), asked: [answered(6, "a")] }]) == want }
+}
+
+test "a set deletes last, and Hugging Face gets it in one piece" {
+    let steps = in_a_set([
+        Moment { from: 1, to: 2, act: saving("/one/new", 2), told: .Done, asked: [answered(2, "new")] }
+        Moment { from: 2, to: 3, act: .Delete { path: "/one/a" }, told: .Done, asked: [answered(3, "a")] }
+        Moment { from: 3, to: 6, act: .Publish, told: failed("/one/new", .Source(.Unreachable(""))), asked: [sent(4, "new", [.NeverArrived]), sent(5, "a", [])] }
+    ])
+    assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (5, GONE, true)]))], steps) == "3 Rule.NothingGone"
+    let saves = in_a_set([
+        Moment { from: 1, to: 2, act: saving("/one/a", 1), told: .Done, asked: [answered(2, "a")] }
+        Moment { from: 2, to: 3, act: saving("/one/b", 2), told: .Done, asked: [answered(3, "b")] }
+        Moment { from: 3, to: 6, act: .Publish, told: .Done }
+    ])
+    for (second, want) in [(4u64, ""), (5, "3 Rule.Arrived")] {
+        let m = two_folders(plain())
+        m.kind = "hub"
+        assert broken(move m, [("a", versions([(4, 1, true)])), ("b", versions([(second, 2, true)]))], saves) == want
+    }
+}
+
+test "a rename that fails keeps the content, too" {
+    let lost = failed("/one/a", .Source(.Unreachable("")))
+    assert renamed([(1, 1, false), (5, GONE, true)], [], lost) == "0 Rule.NothingGone"
+    assert renamed([(1, 1, false)], [], lost) == ""
+}
+
+test "a change can only be lost after the last look" {
+    for (looks, want) in [([3u64].to_vec(), ""), ([3u64, 5].to_vec(), "1 Rule.NothingOverwritten"), ([5u64].to_vec(), "1 Rule.NothingOverwritten")] {
+        let m = two_folders(Story.Folder { strict: false, ..plain() })
+        m.odd = .DeletesAnyVersion
+        let asked = looks.map { moment => answered(moment, "a") }
+        asked.push(sent(6, "a", []))
+        let history = [("a", versions([(1, 1, false), (4, 2, false), (6, GONE, true)]))].to_vec()
+        let steps = [Moment { from: 1, to: 2, act: reading("/one/a"), told: read_as(1) }, Moment { from: 2, to: 6, act: .Delete { path: "/one/a" }, told: .Done, asked }].to_vec()
+        assert broken(move m, history, steps) == want
+    }
+}
+
+test "only what is compressed is called so" {
+    let packed = Version { is_packed: true, ..versions([(1, 1, false)])[0].clone() }
+    for (is_packed, number, act, want) in [
+        (true, 2u64, saving("/one/b", 2), "0 Rule.RightVersion")
+        (false, 2, saving("/one/b", 2), "")
+        (true, 1, .Copy { from: "/one/a", to: "/one/b" }, "")
+        (false, 1, .Copy { from: "/one/a", to: "/one/b" }, "0 Rule.RightVersion")
+        // Another source does not get to know it.
+        (false, 1, .Copy { from: "/one/a", to: "/two/b" }, "")
+    ] { assert judged_alone(plain(), [("a", [packed.clone()].to_vec()), ("b", [Version { is_packed, ..versions([(3, number, true)])[0].clone() }].to_vec())], act.clone(), .Done, [sent(3, "b", [])]) == want }
 }

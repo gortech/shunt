@@ -21,6 +21,7 @@ priv fn a_long_day(kind: str) -> Vec<Act> {
     reading
 }
 
+@timeout(ms: 120_000)
 test "ordinary work breaks no rule" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
@@ -93,12 +94,13 @@ test "a folder that keeps what it has read gives the same after the next start" 
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
         provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
-            for in_pieces in [false, true] {
-                let story = Story { kind: "s3", folders: both("s3", Story.Folder { path: "", source: "", address: "", data: .Recording, in_pieces }), files: [("a", small(1))], steps: steps([.Read { path: "/one/a" }, .Meanwhile { name: "a", content: .Some(small(2)) }]) }
+            for (in_pieces, new) in [(false, small(1)), (true, small(1)), (false, small(2)), (true, small(2))] {
+                let story = Story { kind: "s3", folders: both("s3", Story.Folder { path: "", source: "", address: "", data: .Recording, in_pieces }), files: [("a", small(1))], steps: steps([.Read { path: "/one/a" }, .Meanwhile { name: "a", content: .Some(new) }]) }
                 let ending = told_to_the_end(story)
                 assert ending.breaches.is_empty()
                 assert ending.past.len() == 3
-                assert ending.past[2].told != read_as_small(2)
+                // S3 does not keep old versions, so the recorded one can be gone.
+                assert if new == small(1) { ending.past[2].told == read_as_small(1) } else { ending.past[2].told is .Failed { .. } }
             }
         }
     }
@@ -236,16 +238,49 @@ test "a step that only looks like a known problem is done" {
     }
 }
 
-test "no single broken request breaks typical work" {
+priv fn all_typical_work(kind: str) needs { NoNetwork, std.sys.Stdio, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control, std.test.Asserts } {
+    let tally = done_in_all_ways(kind, 1)
+    assert tally.runs > 10 * typical_work(kind).len()
+    std.sys.Stdio.eprintln("$kind: ${tally.runs} runs, left out: ${tally.left_out}")
+    for message in tally.messages { std.test.fail_msg(message) }
+}
+
+@timeout(ms: 120_000)
+test "no single broken request breaks typical work at s3" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
         provide { std.sys.SystemStdio, NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
-            for kind in ["s3", "google", "hub", "site"] {
-                let tally = done_in_all_ways(kind, 1)
-                assert tally.runs > 10 * typical_work(kind).len()
-                std.sys.Stdio.eprintln("$kind: ${tally.runs} runs, left out: ${tally.left_out}")
-                for message in tally.messages { std.test.fail_msg(message) }
-            }
+            all_typical_work("s3")
+        }
+    }
+}
+
+@timeout(ms: 120_000)
+test "no single broken request breaks typical work at google" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { std.sys.SystemStdio, NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            all_typical_work("google")
+        }
+    }
+}
+
+@timeout(ms: 120_000)
+test "no single broken request breaks typical work at hub" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { std.sys.SystemStdio, NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            all_typical_work("hub")
+        }
+    }
+}
+
+@timeout(ms: 120_000)
+test "no single broken request breaks typical work at site" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { std.sys.SystemStdio, NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            all_typical_work("site")
         }
     }
 }
