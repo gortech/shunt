@@ -1,0 +1,153 @@
+namespace shunt
+
+// What counts as seen, so that a change does not replace what the program knows nothing about.
+
+/// Does these steps with the file `f`, and says how the last one ended.
+priv fn after_steps(fetch: Folder.Fetch, steps: str) -> str needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, Folder.Error } {
+    let server = with_large("f", numbered(3 * TWO))
+    defer Shared.release_mutex<Server>(move server)
+    provide { Folders([Folder { fetch, retries: Folder.Retries { tries: 1 }, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+        let said = ""
+        let files: Vec<i32> = []
+        let sets: Vec<u64> = [0]
+        for step in steps.split(", ") {
+            let before = Shared.with_mutex(server) { mut s => s.writer.moves }
+            let set = sets[sets.len() - 1]
+            let result: Result<(), std.sys.IoError> = try {
+                match step {
+                    "read" => { let _ = reader_of(set, "/data/f")? },
+                    "look" => { let _ = SetFiles.exists_in(set, "exists", "/data/f")? },
+                    "open" => files.push(SetFiles.open_in(set, "open", "/data/f", .Read)?),
+                    "change" => files.push(SetFiles.open_in(set, "open", "/data/f", .ReadWrite)?),
+                    "piece of 1" => piece_of(files[0], files.len())?,
+                    "piece of 2" => piece_of(files[1], files.len() + 1)?,
+                    "edit" => write_into(files[files.len() - 1])?,
+                    "close" => {
+                        for raw in files { std.sys.Fs.close(std.os.from_raw(raw))? }
+                        files = []
+                    },
+                    "save" => SetFiles.write_in(set, "write", "/data/f", bytes("mine, number $before"))?,
+                    "rename" => SetFiles.rename_in(set, "rename", "/data/f", "/data/g")?,
+                    "rename to itself" => SetFiles.rename_in(set, "rename", "/data/f", "/data/f")?,
+                    "theirs" => Shared.with_mutex(server) { mut s => set_file(mut s, "f", .Some(numbered(3 * TWO + 1))) },
+                    "gone" => elsewhere(server, "f", .None),
+                    // From now on, no bytes arrive.
+                    "cut" => Shared.with_mutex(server) { mut s => s.fails_from = .Some(0) },
+                    "whole" => Shared.with_mutex(server) { mut s => s.fails_from = .None },
+                    "start" => sets.push(if set == 0 { Control.start_set() } else { SetFiles.start_inside(set) }),
+                    "give up" => SetFiles.discard_set(sets.pop() ?? 0),
+                    "publish" => (),
+                    _ => assert false,
+                }
+            }
+            said = if result.is_ok() { "arrived" } else { reason(why_not("/data/f") ?? .Exists) }
+            if step == "publish" {
+                let failed = not_arrived(try publish(Changes { set: sets.pop() ?? 0 }))
+                if !failed.is_empty() { said = reason(failed[0].why) }
+            }
+            if step == "publish" || (step == "save" && set == 0) { assert (Shared.with_mutex(server) { mut s => s.writer.moves > before }) == (said == "arrived") }
+        }
+        for raw in files { std.sys.Fs.close(std.os.from_raw(raw))? }
+        said
+    }
+}
+
+priv fn reader_of(set: u64, path: str) -> Vec<u8> needs { SetFiles } fails { std.sys.IoError } {
+    let into = std.bytes.Bytes.new()
+    SetFiles.read_in(set, "read", path, mut into)?
+    std.bytes.Bytes.into_vec(move into)
+}
+
+/// Reads something that nobody has read before.
+priv fn piece_of(raw: i32, number: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    let into = std.bytes.Bytes.new()
+    let result = try std.sys.Fs.read_at(fd, number * PIECE, 5, mut into)
+    let _ = std.os.into_raw(move fd)
+    let _ = result?
+}
+
+priv fn write_into(raw: i32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(raw)
+    let result = try std.sys.Fs.write_at(fd, 5, bytes("mine"))
+    let _ = std.os.into_raw(move fd)
+    let _ = result?
+}
+
+test "only what has arrived counts as seen" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed } {
+        for (steps, want) in [
+            // The read of the second version breaks off, so the program has only seen the first one.
+            ("read, theirs, cut, read, save", "changed")
+            ("read, cut, read, save", "arrived")
+            ("gone, look, theirs, cut, read, save", "changed")
+            ("read, theirs, start, cut, read, whole, save, publish", "changed")
+            ("read, theirs, start, cut, read, give up, save", "changed")
+            // It knows nothing else, so it decides itself.
+            ("cut, read, save", "arrived")
+            ("look, cut, read, save", "arrived")
+            ("start, cut, read, give up, theirs, save", "arrived")
+            // A set takes the content from the second version, and changes only that.
+            ("read, theirs, start, change, edit, close, publish", "arrived")
+            ("read, theirs, start, rename, publish", "arrived")
+            ("start, change, edit, close, theirs, publish", "changed")
+            // Whoever has renamed a file knows that it was there.
+            ("start, rename, give up, theirs, save", "changed")
+            ("rename to itself, theirs, save", "changed")
+        ] {
+            for fetch in [Folder.Fetch.Whole, .Pieces] { assert "$steps: ${after_steps(fetch, steps)?}" == "$steps: $want" }
+        }
+    }
+}
+
+test "when a piece of an open file does not arrive, what was known before counts again" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed } {
+        for (steps, want) in [
+            ("read, theirs, open, save", "arrived")
+            ("read, theirs, open, cut, piece of 1, save", "changed")
+            ("read, theirs, open, cut, piece of 1, whole, piece of 1, save", "arrived")
+            ("read, theirs, open, cut, piece of 1, whole, read, save", "arrived")
+            ("read, theirs, open, open, cut, piece of 1, piece of 2, save", "changed")
+            ("gone, look, theirs, open, cut, piece of 1, save", "changed")
+            ("open, cut, piece of 1, save", "arrived")
+            // The program's own save, and a whole read, count more than a file that is still open.
+            ("open, save, cut, piece of 1, save", "arrived")
+            ("start, open, read, cut, piece of 1, theirs, look, save, publish", "changed")
+            // The same for a file that a set has opened for changing.
+            ("read, theirs, start, change, save, close, publish", "arrived")
+            ("read, theirs, start, change, cut, piece of 1, save, whole, close, publish", "changed")
+            ("read, theirs, start, change, cut, edit, save, whole, close, publish", "changed")
+            ("read, theirs, start, change, cut, piece of 1, whole, piece of 1, save, close, publish", "arrived")
+        ] { assert "$steps: ${after_steps(.Pieces, steps)?}" == "$steps: $want" }
+    }
+}
+
+/// While the first bytes of the file are on their way, another program saves it, and another task looks at it.
+priv layer Source.WhileFetching(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, server: Shared<Mutex<Server>>): Source needs { std.sys.Clock, std.sys.Fs, Source } {
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+        let got = Source.fetch(file, known, range)?
+        elsewhere(server, file.name, .Some("theirs"))
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        if (try path_exists(folders, log, state, set, "exists", "/data/f")) != .Ok(true) { fail .BadReply("the other task found nothing") }
+        got
+    }
+    ..
+}
+
+test "of two tasks that look at one file, neither makes the other one's older content count as the newest" {
+    for in_set in [false, true] {
+        let server = serving("f", "old")
+        defer Shared.release_mutex<Server>(move server)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        let folders = checked_folders([open_to(.Delete)])?
+        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
+            let set = if in_set { start_in(state, 0) } else { 0 }
+            provide { Source.WhileFetching(folders, state, set, server) } { assert read_file(folders, log, state, set, "read", "/data/f")? == bytes("old") }
+            assert version_relied_on(state, set, Source.Place { name: "f", ..top_of(folders.list[0]) }) == "v1"
+        }
+    }
+}

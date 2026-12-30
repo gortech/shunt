@@ -375,15 +375,18 @@ priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
             file.read_to = to
         }
     }
-    try {
+    let got = try {
         if opened.draft is .Some(id) { read_draft(folders, log, state, op, opened.path, id, at, len, extra, mut into)? ?? fail set_is_over(log, op, opened.path) } else { read_range(folders, log, state, op, opened, at, len, extra, mut into)? }
     } catch {
         e => {
             // What failed was not read, so it earns nothing extra.
             Shared.with_mutex(state) { mut s => let _ = s.files.modify(fd) { mut file => file.in_order = 0 } }
+            tell_piece(state, opened, false)
             fail e
         }
     }
+    if got > 0 { tell_piece(state, opened, true) }
+    got
 }
 
 /// Reads on from where the last such read ended. The position moves before the read, so two

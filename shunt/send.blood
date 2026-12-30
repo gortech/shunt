@@ -241,7 +241,7 @@ priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
         let is_newest = s.newest.lookup(place_key(file)) is .Some((_, key)) && now is .Some(known) && key == file_key(file, known)
         if !is_newest && s.newest.remove(place_key(file)) is .Some(_) { drop_old(mut s, object_key(file)) }
         let _ = s.sets.modify(0) { mut changes =>
-            changes.seen.insert(object_key(file), (event, if now is .Some(known) { .There(known.clone()) } else { .Missing }))
+            changes.seen.insert(object_key(file), Told { whole: .Some((event, if now is .Some(known) { Seen.There(known.clone()) } else { Seen.Missing })) })
             // It can have been a folder before.
             if now is .Some(_) { let _ = changes.folders.remove(place_key(file)) }
             // Nobody can ask the source about a folder that is not listed, and some code syncs it after saving.

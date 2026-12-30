@@ -118,7 +118,7 @@ priv fn is_wanted(s: State, version: Version, key: str) -> bool {
     }
     for set in s.sets.keys_view() {
         // Code outside of sets does not go back to what it saw.
-        if set != 0 && s.sets.get_view(set) is .Some(changes) && seen_in(changes, version.file) is .Some(.There(known)) && key == file_key(version.file, known) { return true }
+        if set != 0 && s.sets.get_view(set) is .Some(changes) && met_in(changes, version.file) is .Some(.There(known)) && key == file_key(version.file, known) { return true }
     }
     false
 }

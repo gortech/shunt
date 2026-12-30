@@ -68,6 +68,15 @@ priv struct Level {
     origins: Map<str, Vec<str>> = Map.new()
     /// The numbers of the folders through which each file was changed, the last one last.
     through: Map<str, Vec<u64>> = Map.new()
+    /// The files that were last seen by opening them in pieces, by source and name.
+    openings: Map<str, Opening> = Map.new()
+}
+
+priv struct Opening {
+    known: Known
+    /// This counts again when a piece does not arrive, until a later one does.
+    before: Option<Known>
+    fails: bool = false
 }
 
 priv struct Handle {
@@ -77,6 +86,8 @@ priv struct Handle {
     /// Where its bytes come from, when a set has renamed it before.
     originals: Vec<str>
     contents: Vec<Vec<u8>>
+    /// For a file in pieces: the level, the name in `openings`, and the versions that it can show.
+    opens: Option<(u64, str, Vec<u64>)> = .None
 }
 
 /// Nothing was told yet, at this moment.
@@ -99,8 +110,6 @@ pub struct Memory {
     /// Nobody told the program how its last change of these ended.
     priv unsure: Set<str> = Set.new()
     priv handles: Map<u64, Handle> = Map.new()
-    /// Files whose newest version shunt has met in a step that then failed, so that the program does not know it.
-    priv half_read: Set<str> = Set.new()
     /// Files whose last change failed, or can have changed a set or not. shunt can go on with more than one version of them,
     /// until the program reads or saves one again.
     priv unclear: Set<str> = Set.new()
@@ -575,24 +584,37 @@ priv fn note_failure(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, nam
     }
 }
 
-/// Notes what a step that wanted to read a file has met, but not shown.
-priv fn note_half_read(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, told: Told) {
-    let places = if act is .Piece { number, .. } && m.handles.get_view(number) is .Some(handle) { [(handle.folder, handle.names[0].clone())].to_vec() } else { read_by(act).map { path => placed(m.folders, path) } }
-    for (i, name) in places {
-        let key = by_source(m, i, name)
-        if !(told is .Failed { is_missing: false, .. }) {
-            // An open file goes on with its version.
-            if act is .Piece { .. } { continue }
-            // An answer that the folder kept says nothing about what is there.
-            if !scene.asked.is_empty() { let _ = m.half_read.remove(key) }
-            continue
-        }
-        for one in scene.asked {
-            if one.is_change || !one.about.contains(name) || one.fates.any({ fate => fate is .NeverArrived | .WasBusy | .AnswerLost }) { continue }
-            let met = at_moment(h, name, one.moment)
-            if seen_through(m, h, i, name) is .Some(known) && !known.versions.any({ seen => is_same_version(m.kind, h, name, seen, met) }) { let _ = m.half_read.insert(key.clone()) }
-        }
+priv fn is_from_same_answer(one: Option<Known>, other: Option<Known>) -> bool { if one is .Some(a) && other is .Some(b) { a.moment == b.moment && a.versions == b.versions } else { one is .None && other is .None } }
+
+/// Whether nothing else was said about the file since it was opened.
+priv fn is_current(opening: Opening, known: Option<Known>) -> bool { is_from_same_answer(known, if opening.fails { opening.before } else { .Some(opening.known.clone()) }) }
+
+/// Notes that a file was opened in pieces. `before` is what the program knew until then.
+priv fn note_opened(mut m: Memory, h: Map<str, Vec<Version>>, number: u64, key: str, name: str, before: Option<Known>) {
+    let top = m.levels.len() - 1
+    let .Some(now) = m.levels[top].seen.lookup(key) else { return }
+    // Whoever opens the same version again does not know more than before.
+    if m.levels[top].openings.lookup(key) is .Some(old) && old.known.versions == now.versions && is_current(old, before) {
+        m.levels[top].openings.insert(key.clone(), Opening { known: now.clone(), before: old.before })
+    } else {
+        if before is .Some(old) && old.versions.any({ one => now.versions.any { other => is_same_version(m.kind, h, name, one, other) } }) { return }
+        m.levels[top].openings.insert(key.clone(), Opening { known: now.clone(), before: before.clone() })
     }
+    let _ = m.handles.modify(number) { mut handle => handle.opens = .Some((top, key.clone(), now.versions.clone())) }
+}
+
+/// Notes whether a piece of an open file has arrived.
+priv fn note_piece(mut m: Memory, number: u64, has_arrived: bool) {
+    let .Some(handle) = m.handles.lookup(number) else { return }
+    let .Some((at, key, versions)) = handle.opens.clone() else { return }
+    if at >= m.levels.len() { return }
+    let .Some(opening) = m.levels[at].openings.lookup(key) else { return }
+    if opening.known.versions != versions || opening.fails != has_arrived || !is_current(opening, m.levels[at].seen.lookup(key)) { return }
+    let place = by_folder(handle.folder, handle.names[0])
+    if !has_arrived { for version in versions { m.met.insert(place.clone(), with_version(m.met.lookup(place), version, opening.known.moment)) } }
+    let counts = if has_arrived { Option<Known>.Some(opening.known.clone()) } else { opening.before.clone() }
+    if counts is .Some(again) { m.levels[at].seen.insert(key.clone(), again.clone()) } else { let _ = m.levels[at].seen.remove(key) }
+    m.levels[at].openings.insert(key, Opening { fails: !has_arrived, ..opening })
 }
 
 /// The number of the folder that has last shown a file, or that it is missing, among those with this source.
@@ -640,8 +662,8 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
     let top = m.levels.len() - 1
     for one in scene.asked { if !one.is_change { for name in one.about { m.looked.push_entry(name.clone(), at_moment(h, name, one.moment)) } } }
     if act is .Publish && top == 1 { return published_set(mut m, h, scene, told) }
-    note_half_read(mut m, h, scene, act, told)
     defer note_met(mut m, h, scene, act, told)
+    if act is .Piece { number, .. } && !(told is .Bytes(bytes) && bytes.is_empty()) { note_piece(mut m, number, told is .Bytes(_)) }
     for path in paths_of(act) {
         let key = by_source(m, placed(m.folders, path).0, placed(m.folders, path).1)
         if !(told is .Failed { is_missing: false, .. }) { let _ = m.forgotten.remove(key) }
@@ -702,9 +724,13 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
         },
         .Open { path, number } => {
             // Of a file in pieces, `.Kept` keeps the version when the first piece is read.
-            let keeps: Keeps = if m.folders[placed(m.folders, path).0].in_pieces && m.folders[placed(m.folders, path).0].data is .Kept { .Maybe } else { .Yes }
+            let (i, name) = placed(m.folders, path)
+            let keeps: Keeps = if m.folders[i].in_pieces && m.folders[i].data is .Kept { .Maybe } else { .Yes }
+            let key = by_source(m, i, name)
+            let before = m.levels[top].seen.lookup(key)
             let contents = see(mut m, h, scene, path, .There, keeps, mut wrong)
-            m.handles.insert(number, Handle { folder: placed(m.folders, path).0, names: [placed(m.folders, path).1], originals: originals_of(m, placed(m.folders, path).1), contents })
+            m.handles.insert(number, Handle { folder: i, names: [name.clone()], originals: originals_of(m, name), contents })
+            if m.folders[i].in_pieces { note_opened(mut m, h, number, key, name, before) }
         },
         .Piece { number, at, len } => if told is .Bytes(bytes) { check_piece(mut m, number, at, len, bytes, mut wrong) },
         .Close { number } => { let _ = m.handles.remove(number) },
@@ -789,8 +815,9 @@ priv fn keep_unsent(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u
     let _ = m.levels[top].maybe.remove(name)
 }
 
-/// What the set finds now is what it relies on, whatever the program had seen before the set.
-priv fn settle(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name: str, is_silent: bool) {
+/// What the set finds now is what it relies on, whatever the program had seen before the set. With `is_open`, the set
+/// may have found nothing at all, and then it asks again later.
+priv fn settle(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name: str, is_silent: bool, is_open: bool) {
     let key = by_source(m, i, name)
     for at in 1..m.levels.len() { if m.levels[at].seen.contains(key) { return } }
     // A new listing counts more than an older one, but not more than what the program has seen of the file itself.
@@ -798,7 +825,7 @@ priv fn settle(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, n
     let versions = during(h, name, scene.from, scene.to)
     versions.append_cloned(allowed(m, h, scene, i, name).versions)
     if versions.all({ one => !is_there_at(h, name, one) }) { return }
-    m.levels[m.levels.len() - 1].seen.insert(key, Known { versions, moment: scene.to, is_silent })
+    m.levels[m.levels.len() - 1].seen.insert(key, Known { versions, moment: scene.to, is_silent, is_open })
 }
 
 /// A set deletes what it finds in a folder. What comes or goes meanwhile may be among it.
@@ -825,7 +852,7 @@ priv fn delete_below(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, pat
     }
     for (name, can_miss) in found {
         // A delete that worked says that there was something with this name.
-        if !has_failed { settle(mut m, h, scene, i, name, name != folder) } else { note_met_of(mut m, h, scene, i, name) }
+        if !has_failed { settle(mut m, h, scene, i, name, name != folder, can_miss) } else { note_met_of(mut m, h, scene, i, name) }
         let top = m.levels.len() - 1
         let folders = m.levels[top].through.lookup(name) ?? []
         if folders.is_empty() || (!has_failed && !folders.contains(i)) { m.levels[top].through.push_entry(name.clone(), i) }
@@ -866,9 +893,8 @@ priv fn check_piece(mut m: Memory, number: u64, at: u64, len: u64, bytes: Vec<u8
         let start = std.num.min(at, one.len())
         if one[start..std.num.min(start + len, one.len())] == bytes.view_of() { left.push(one.clone()) }
     }
-    let (folder, names, originals) = (handle.folder, handle.names.clone(), handle.originals.clone())
-    if left.is_empty() { wrong.push(Breach { rule: .RightVersion, text: "the open file ${names[0]} gives ${bytes.len()} bytes at $at that do not fit what it gave before" }) }
-    m.handles.insert(number, Handle { folder, names, originals, contents: left })
+    if left.is_empty() { wrong.push(Breach { rule: .RightVersion, text: "the open file ${handle.names[0]} gives ${bytes.len()} bytes at $at that do not fit what it gave before" }) }
+    let _ = m.handles.modify(number) { mut one => one.contents = left.clone() }
 }
 
 /// What the program has seen in a set, it still knows in the one around it.

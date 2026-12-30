@@ -6,7 +6,8 @@ priv enum Viewed {
     Folder(Source.Place)
 }
 
-/// What a path is for a program in this set: its own changes first, then what is at the source.
+/// What a path is in this set: its own changes first, then what is at the source. This is not noted as something
+/// that the program has got: see [[view_for_program]].
 priv fn view(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> Viewed needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let .Some((i, file)) = place_of(folders, path) else { return look(folders, log, state, op, path)? }
     let folder: view Folder = folders.list[i]
@@ -14,7 +15,7 @@ priv fn view(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
     let over = Shared.with_mutex(state) { mut s => overlay(s, set, file) }
     match over {
         .Folder => return .Folder(file),
-        .Gone => fail source_failed(log, op, path, folder, .Missing),
+        .Gone | .Missing => fail source_failed(log, op, path, folder, .Missing),
         .Closed => fail set_is_over(log, op, path),
         .Draft(_) | .Known(_) if (find(folders, path) is .Inner { .. }) => fail refuse(log, op, path, folder.source, .NotSupported, std.os.ENOTDIR),
         .Draft(id) => {
@@ -27,17 +28,41 @@ priv fn view(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
     let since = number_now(state)
     match look(folders, log, state, op, path) catch {
         e => {
-            if e.kind is .NotFound { tell(state, set, file, .Missing, since) }
+            if e.kind is .NotFound { meet(state, set, file, .Missing, since) }
             fail e
         }
     } {
         .File(found) => {
             if over is .Known(known) && !same_bytes(known, found.known) { fail source_failed(log, op, path, folder, .Changed) }
-            tell(state, set, file, .There(found.known.clone()), since)
+            meet(state, set, file, .There(found.known.clone()), since)
             .File(found)
         },
         other => other,
     }
+}
+
+/// The same for a program that asks: from now on it knows when a file is missing. What it gets of a file that is there
+/// is up to the caller, who then calls [[tell_found]].
+priv fn view_for_program(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> Viewed needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let since = number_now(state)
+    view(folders, log, state, set, op, path) catch {
+        e => {
+            if e.kind is .NotFound { tell_missing(folders, state, set, path, since) }
+            fail e
+        }
+    }
+}
+
+priv fn tell_missing(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, path: str, since: u64) {
+    let .Some((i, file)) = place_of(folders, path) else { return }
+    if folders.list[i].writes is .Nothing || file.name.is_empty() { return }
+    // What the set has removed itself can still be at the source.
+    if (Shared.with_mutex(state) { mut s => overlay(s, set, file) is .Missing | .Nothing }) { tell(state, set, file, .Missing, since) }
+}
+
+/// Notes that the program has got this version, or has opened it to read it in pieces.
+priv fn tell_found(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, found: Found, opens: bool = false) {
+    if !(folders.list[found.folder].writes is .Nothing) { tell(state, set, found.file, .There(found.known.clone()), found.since, opens) }
 }
 
 /// Notes that a set has seen a draft of the set around it.

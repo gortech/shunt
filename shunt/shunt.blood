@@ -183,8 +183,11 @@ priv fn read_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
 
 priv fn read_file_into(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, mut into: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     loop {
-        match view(folders, log, state, set, op, path)? {
-            .File(found) => return read_found(folders, log, state, op, path, move found, mut into)?,
+        match view_for_program(folders, log, state, set, op, path)? {
+            .File(found) => {
+                read_found(folders, log, state, op, path, found.clone(), mut into)?
+                return tell_found(folders, state, set, found)
+            },
             // Otherwise another task has just saved the file, so it is looked up again.
             .Draft(id) => if read_draft(folders, log, state, op, path, id, 0, std.u64.MAX, 0, mut into)? is .Some(_) { return },
             .Folder(_) => fail refuse_path(folders, log, op, path, .NotSupported, std.os.EISDIR),
@@ -207,7 +210,7 @@ priv fn open_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
 priv fn open_as(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let access = access_of(how)
     if (access.writes || access.creates) && find(folders, path) is .File { .. } { return open_draft(folders, log, state, set, op, path, access)? }
-    let found = match view(folders, log, state, set, op, path)? {
+    let found = match view_for_program(folders, log, state, set, op, path)? {
         .File(found) => found,
         .Draft(id) => {
             let (i, file) = place_of(folders, path) ?? return fail unsupported(folders, log, op, path)
@@ -215,18 +218,18 @@ priv fn open_as(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
         },
         .Folder(_) => fail unsupported(folders, log, op, path),
     }
-    let opened = begin(folders, log, state, op, path, move found)?
+    let opened = begin(folders, log, state, op, path, found.clone())?
     errdefer finish(state, opened)
-    if folders.list[opened.folder].fetch is .Whole { fetch_whole(folders, log, state, op, opened)? }
+    let is_whole = folders.list[opened.folder].fetch is .Whole
+    if is_whole { fetch_whole(folders, log, state, op, opened)? }
     opened.set = set
+    tell_found(folders, state, set, found, !is_whole)
     register(state, move opened)
 }
 
 priv fn read_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    let opened = opened_as(log, state, op, fd)?
-    if opened.draft is .Some(id) { return draft_bytes(folders, log, state, op, opened.path, id)? }
     let into = std.bytes.Bytes.new()
-    let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, 0, mut into)?
+    let _ = read_fd(folders, log, state, op, fd, 0, std.u64.MAX, mut into)?
     std.bytes.Bytes.into_vec(move into)
 }
 
@@ -246,9 +249,10 @@ priv fn stat_opened(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: st
 
 priv fn stat_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> std.sys.Stat needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     loop {
-        match view(folders, log, state, set, op, path)? {
+        match view_for_program(folders, log, state, set, op, path)? {
             .File(found) => {
                 record_seen(folders.list[found.folder], log, state, op, path, found)?
+                tell_found(folders, state, set, found)
                 return stat_of(found.file, found.known)
             },
             // Otherwise another task has just saved the file, so it is looked up again.

@@ -44,15 +44,16 @@ priv fn start_in(state: Shared<Mutex<State>>, parent: u64) -> u64 needs { std.sy
 priv fn detach(mut s: State, set: u64, changes: ChangeSet) -> Vec<u64> {
     pass_on(mut s, changes)
     // The set does not ask for what it has seen any more.
-    for object in changes.seen.keys_view() { drop_old(mut s, object) }
+    for object in changes.met.keys_view() { drop_old(mut s, object) }
     let drafts: Vec<u64> = []
     for node in changes.nodes.values_view() { if node.draft is .Some(id) { drafts.push(id) } }
     let unnamed: Vec<u64> = []
     s.files.for_each_mut { _, mut opened =>
-        if opened.set == set && opened.draft is .Some(id) {
+        if opened.set != set { return }
+        if opened.draft is .Some(id) {
             unnamed.push(id)
             opened.draft = .None
-        }
+        } else { opened.set = changes.parent }
     }
     // What still has a name belongs to this set, or to one around it that goes on.
     for id in unnamed { if s.drafts.get_view(id) is .Some(draft) && draft.names == 0 { drafts.push(id) } }
@@ -144,11 +145,7 @@ priv fn conflicts_with(s: State, parent: u64, changed: Vec<Node>) -> Vec<(Node, 
     }
     for node in changed {
         let (now, is_open): (Option<Seen>, bool) = if around.nodes.get_view(place_key(node.file)) is .Some(theirs) { (.Some(state_of(s, theirs)), is_being_written(s, theirs.draft)) } else { (seen_in(around, node.file), false) }
-        let is_same = match (now, node.was) {
-            (.None, _) => true,
-            (.Some(.There(a)), .There(b)) => same_bytes(a, b),
-            (.Some(a), b) => a == b,
-        }
+        let is_same = if now is .Some(theirs) { same_seen(theirs, node.was) } else { true }
         if is_open || !is_same { out.push((node.clone(), .Source(.Changed))) }
     }
     out

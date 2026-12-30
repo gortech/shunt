@@ -25,6 +25,10 @@ provide {
 and then your program saves its own: this fails with the reason `Changed`, and your colleague's file stays. What counts is
 the version that the program saw last. If it never looked at the file, that is the one from just before saving.
 
+A read that fails does not count. If the program read `index.json` before, then the next read breaks off, and it saves the
+file anyway, shunt still compares with the version that it read first. If it never got anything of the file, the save goes
+through: the program got an error, and decides itself what to do.
+
 - It works for `write`, `write_text`, `write_atomic`, `write_durable`, `AtomicFile`, copying one file, and with `.Delete`
   also for `remove` and `rename`. Everything else needs [a set of changes](#many-changes-together), such as writing in
   the middle of a file, or deleting a whole folder.

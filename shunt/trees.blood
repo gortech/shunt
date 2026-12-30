@@ -19,7 +19,7 @@ priv fn list_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
     if folder.writes is .Nothing || !folder.listing { return dir_entries(list_folder(folders, log, state, op, path)?) }
     let over = Shared.with_mutex(state) { mut s => overlay(s, set, place) }
     match over {
-        .Gone => fail failure_as_told(log, op, path, folder, .Missing),
+        .Gone | .Missing => fail failure_as_told(log, op, path, folder, .Missing),
         .Draft(_) | .Known(_) => fail refuse(log, op, path, folder.source, .NotSupported, std.os.ENOTDIR),
         .Closed => fail set_is_over(log, op, path),
         _ => (),
@@ -91,7 +91,7 @@ priv fn everything_below(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<
             for (made, _) in changes.folders.values_view() { if is_below(made, place, start) { inner.insert(made.name.clone(), made.clone()) } }
         }
         (
-            files.values().filter { file => !(overlay(s, set, file) is .Gone | .Folder) },
+            files.values().filter { file => !(overlay(s, set, file) is .Gone | .Missing | .Folder) },
             inner.values().filter { made => overlay(s, set, made) is .Folder | .Nothing },
         )
     }
@@ -210,7 +210,7 @@ priv fn make_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     check_name_in_set(folders, log, state, set, op, path, place)?
     let leaving: Set<str> = Set.new()
     Shared.with_mutex(state) { mut s =>
-        for above in folders_above(place) { if overlay(s, set, above) is .Folder | .Gone { let _ = leaving.insert(place_key(above)) } }
+        for above in folders_above(place) { if overlay(s, set, above) is .Folder | .Gone | .Missing { let _ = leaving.insert(place_key(above)) } }
     }
     check_above(folder, log, state, op, path, place, leaving)?
     mark_folders(log, state, op, path, set, [place], true)?
