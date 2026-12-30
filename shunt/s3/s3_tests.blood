@@ -100,6 +100,21 @@ test "an address names a bucket at the service, and a folder in it" {
     }
 }
 
+test "a file that is stored compressed is given as it is stored" {
+    let gzip = ("Content-Encoding", "gzip")
+    provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
+        answer(reply(206, [gzip.clone(), ("Content-Range", "bytes 0-0/9"), ("ETag", "\"v1\"")], "a"))
+        let known = shunt.Source.describe(place("s3://b", "f"))?
+        assert known == shunt.Source.Described { size: 9, version: .Some("\"v1\"") }
+        answer(reply(200, [gzip.clone(), ("ETag", "\"v1\"")], "packed it"))
+        assert shunt.Source.fetch(place("s3://b", "f"), known, .None)?.bytes == std.bytes.of_str("packed it")
+        answer(reply(206, [gzip.clone(), ("Content-Range", "bytes 2-4/9"), ("ETag", "\"v1\"")], "cke"))
+        assert shunt.Source.fetch(place("s3://b", "f"), known, .Some(shunt.Source.Range { from: 2, len: 3 }))?.bytes == std.bytes.of_str("cke")
+        answer(reply(200, [gzip.clone(), ("ETag", "\"v1\""), ("x-amz-checksum-sha256", std.enc.base64_str(std.crypto.sha256("hello"), .Standard))], ""))
+        assert shunt.Writer.same(place("s3://b", "f"), known, std.bytes.of_str("hello"))? == .Some(true)
+    }
+}
+
 test "a wrong endpoint is named, and not shown" {
     for endpoint in ["s3.test", "https://bob:s3cret@s3.test", "https://s3.test/?sig=s3cret", "https://s3.test#s3cret", "https://"] {
         provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", Config { endpoint: .Some(endpoint.clone()), ..at_service() }) } {

@@ -435,6 +435,8 @@ provide {
 - When the service refuses a key, the cause has its reason, such as `SignatureDoesNotMatch`. This is never taken for
   a missing file. An unknown bucket is refused as well, because that can mean that the region is wrong.
 - If the bucket may not be listed, a missing file is "forbidden". Use `forbidden_is_missing` then.
+- A file that is stored compressed, with a `Content-Encoding` such as `gzip`, is given as it is stored. Your program has to
+  unpack it. When the program replaces such a file, the new one no longer has this mark.
 - Local copies are not encrypted, and reading them needs no key. After changing the account or the service, use another
   source name or another local folder. Otherwise the files that were saved before are used.
 - Amazon redirects only when `region_name` is wrong, and the cause then names the right region. For a service that sends
@@ -759,8 +761,8 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
 - A date alone does not show whether a file changed: some sites give a new one for the same bytes.
 - Each file is checked separately, so files of one dataset can come from different releases. Only a full commit in a
   Hugging Face address prevents that.
-- Websites and S3 rely on the server's strong `ETag`: a change the server does not report goes unnoticed. Compressed
-  replies are refused.
+- Websites and S3 rely on the server's strong `ETag`: a change the server does not report goes unnoticed. A
+  website's compressed replies are refused.
 - Blood's TLS code is unaudited and supports only TLS 1.3. Website tokens, session tokens, gcloud logins, Google tokens
   and Hugging Face tokens are sent over it. An S3 secret and the key in a key file are never sent.
 - Locks in a writable folder work between the parts of one program, not between programs.

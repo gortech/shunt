@@ -13,7 +13,7 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
         provide { Signed(config) } {
             let reply = shunt.https.ask_for_file(s3_url(config, file)?, known, range, config.redirects)?
             s3_refusal(reply)?
-            shunt.https.fetched(move reply, known, range)?
+            shunt.https.fetched(as_stored(reply), known, range)?
         }
     }
 
@@ -111,7 +111,14 @@ priv fn s3_describe(url: str, redirects: bool) -> shunt.Source.Described needs {
     // A refused HEAD gives no reason. The first byte costs the same, and its reply gives one.
     let reply = shunt.https.ask_for_byte(url, .None, redirects)?
     s3_refusal(reply)?
-    shunt.https.described_by_byte(reply)?
+    shunt.https.described_by_byte(as_stored(reply))?
+}
+
+/// S3 never packs a file for sending. What it says about that is only what somebody has noted, so these are the bytes
+/// of the file.
+priv fn as_stored(move reply: http.ClientResponse) -> http.ClientResponse {
+    reply.headers.remove("Content-Encoding")
+    reply
 }
 
 /// Fails when an S3 service is busy or refuses a request. Only `NoSuchKey` and `AccessDenied` are about the file.

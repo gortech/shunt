@@ -125,9 +125,9 @@ test "a replaced, renamed or copied file keeps the details, and a new one gets n
     }
 }
 
-test "new content does not get what tools have noted about the old one" {
+test "new content does not get what is only true for the old one" {
     let about: Vec<(str, str)> = [("Content-Range", "bytes 0-0/5"), ("ETag", "\"old\""), ("Content-Type", "image/png"), ("x-amz-meta-owner", "ann"), ("x-amz-meta-mtime-of-camera", "1")]
-    let tools: Vec<(str, str)> = [("x-amz-meta-mtime", "2"), ("X-Amz-Meta-Md5chksum", "3"), ("x-amz-meta-s3cmd-attrs", "md5:4/mtime:5"), ("x-amz-meta-ctime", "6"), ("x-amz-meta-atime", "7")]
+    let tools: Vec<(str, str)> = [("Content-Encoding", "gzip"), ("x-amz-meta-mtime", "2"), ("X-Amz-Meta-Md5chksum", "3"), ("x-amz-meta-s3cmd-attrs", "md5:4/mtime:5"), ("x-amz-meta-ctime", "6"), ("x-amz-meta-atime", "7")]
     about.append_cloned(tools)
     for is_same in [true, false] {
         provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn([reply(206, about, "h"), written("\"v2\"")]), shunt.Folders([]), Source("s3", at_service()) } {
