@@ -4,7 +4,7 @@ const STORAGE: str = "https://storage.googleapis.com/storage/v1/b/"
 const DOWNLOAD: str = "https://storage.googleapis.com/download/storage/v1/b/"
 
 /// What the source needs to sign in, which these tests never do.
-priv layer NoNetwork = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup }
+priv layer NoNetwork = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Fixed, std.sys.TlsRoots.Empty, http.LiteralLookup, tls.Disabled }
 
 priv fn place(address: str, name: str) -> shunt.Source.Place {
     shunt.Source.Place { source: "gcs", address: address.clone(), name: name.clone() }
@@ -93,7 +93,7 @@ test "an address names a bucket, and a folder in it" {
 }
 
 /// What a program reads from `/data`, and the last cause.
-priv fn read(folder: shunt.Folder, config: Config, name: str) -> (str, str) needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+priv fn read(folder: shunt.Folder, config: Config, name: str) -> (str, str) needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
     provide { shunt.Folders([folder.clone()]), Source("gcs", config), shunt.Remote } {
         let got = std.sys.Fs.read_text("/data/$name") catch {
             std.sys.IoError { kind, .. } => "$kind",
@@ -167,7 +167,7 @@ test "a file replaced while it is read in pieces is read to its end, or not at a
 }
 
 /// What the three questions to a source give when Google answers like this.
-priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error> needs { http.Client, http.ClientStubCtrl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error> needs { http.Client, http.ClientStubCtrl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
     let out: Vec<shunt.Source.Error> = []
     provide { shunt.Folders([]), Source("gcs", config) } {
         answer(next.clone())

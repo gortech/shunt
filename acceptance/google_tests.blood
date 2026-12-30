@@ -26,7 +26,7 @@ priv fn upload(name: str, data: Vec<u8>, token: str) -> http.ClientResponse need
     provide { http.Client.Bearer(token.clone()) } { http.Client.put(url, .Bytes { data: data.clone() })? }
 }
 
-priv fn ask_google(folder: shunt.Folder, config: shunt.gcs.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+priv fn ask_google(folder: shunt.Folder, config: shunt.gcs.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
     let folders: Vec<shunt.Folder> = [folder.clone()]
     provide { shunt.Folders(folders), shunt.gcs.Source("google", config), shunt.Remote } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
@@ -34,7 +34,7 @@ priv fn ask_google(folder: shunt.Folder, config: shunt.gcs.Config) -> Answers ne
 @tag("google")
 @timeout(ms: 600_000)
 test "unchanged code finds the same files in a Google bucket as in a local folder" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.join("files")?
@@ -64,7 +64,7 @@ test "unchanged code finds the same files in a Google bucket as in a local folde
 }
 
 /// The text of the file at `path`, or why it cannot be read.
-priv fn read_google(path: str, config: shunt.gcs.Config, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+priv fn read_google(path: str, config: shunt.gcs.Config, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
     let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/files", source: "google", address: "gs://${google("FILES")}", data: data.clone() },
         shunt.Folder { path: "/closed", source: "google", address: "gs://${google("CLOSED")}" },
@@ -87,7 +87,7 @@ priv fn outcome(got: str) -> str {
 @tag("google")
 @timeout(ms: 300_000)
 test "a Google bucket lets each login in, and says why it refuses others" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         let reader = account()?
         for config in [reader.clone(), from_file("USER")?, from_token(google("TOKEN"))] {
             assert read_google("/files/readers.txt", config, .Newest) == "for readers"
@@ -105,7 +105,7 @@ test "a Google bucket lets each login in, and says why it refuses others" {
 @tag("google")
 @timeout(ms: 300_000)
 test "a replaced file comes back in its recorded version, and by its number" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let lockfile = tmp.join("data.lock")?
@@ -134,7 +134,7 @@ priv layer Overheard(token: Shared<Mutex<str>>): http.Client needs { http.Client
 @tag("google")
 @timeout(ms: 300_000)
 test "the token from a key file can only read, and a damaged key is refused" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         if google("KEY").is_empty() { return }
         let heard = Shared.new_mutex<str>("")
         defer Shared.release_mutex<str>(move heard)
@@ -156,7 +156,7 @@ test "the token from a key file can only read, and a damaged key is refused" {
 @tag("google")
 @timeout(ms: 300_000)
 test "files are added, replaced, renamed and deleted in a Google bucket, also as a set" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         let owner = google("OWNER")
         let config = account()?
         assert upload("written/there.txt", std.bytes.of_str("old"), owner)?.status == 200
@@ -192,7 +192,7 @@ test "files are added, replaced, renamed and deleted in a Google bucket, also as
 @tag("google")
 @timeout(ms: 300_000)
 test "a Google bucket answers as we know it" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         let config = account()?
         let address = "gs://${google("PLAIN")}/questions"
         let closed = "gs://${google("CLOSED")}"

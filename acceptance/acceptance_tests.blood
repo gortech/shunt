@@ -1,9 +1,9 @@
 namespace acceptance
 
-/// The real machine, with no name lookup and no certificates, so nothing leaves it.
+/// The real machine, with no name lookup and no TLS, so nothing leaves it.
 layer Here = {
     std.tasks.PoolTasks, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Poll.Live,
-    std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup,
+    std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Empty, http.LiteralLookup, tls.Disabled,
 }
 
 priv fn local() -> http.ClientFetchConfig {

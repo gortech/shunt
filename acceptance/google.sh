@@ -116,11 +116,11 @@ Package {
         Dep { name: "shunt.https", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/https" }, caps: $web }
         Dep { name: "shunt.gcs", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/gcs" }, caps: $web }
         Dep { name: "http", source: .Blood, caps: $web }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
 PACKAGE
@@ -129,7 +129,7 @@ namespace read
 
 fn main() fails { std.sys.IoError, shunt.Folder.Error } {
     let folder = shunt.Folder { path: "/data", source: "google", address: "gs://$name-files" }
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         provide { shunt.Folders([folder]), shunt.gcs.Source("google", shunt.gcs.Config { login: .Some(.Machine) }), shunt.Remote } {
             let text = std.sys.Fs.read_text("/data/readers.txt") catch { _ => "\${shunt.Control.last_causes(1)}" }
             std.sys.Stdio.write_out("\$text\n")?

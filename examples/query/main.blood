@@ -13,7 +13,7 @@ fn question(path: str, id: i64) -> str needs { std.sys.Fs } fails { bsqlite.Erro
 }
 
 fn main() fails { std.sys.IoError, shunt.Folder.Error } {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         provide {
             shunt.Folders([shunt.Folder { path: "/data", source: "hub", address: DATABASES, fetch: .Pieces }])
             shunt.hf.Source("hub", shunt.hf.Config {})

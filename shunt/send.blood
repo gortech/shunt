@@ -106,7 +106,7 @@ priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
     .None
 }
 
-/// A function of its own, because Blood 0.0.26 otherwise does not build programs with several such sources.
+/// A function of its own, because Blood 0.0.28 otherwise does not build programs with several such sources.
 priv fn start_upload(folder: Folder, file: Source.Place, like: Option<Writer.Like>) -> str needs { std.sys.Clock, Source, Writer } fails { Source.Error } {
     ask_again(folder) { => try Writer.start_parts(file, like) }?
 }

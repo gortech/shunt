@@ -35,7 +35,7 @@ fn first_line(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, st
 }
 
 fn main() fails { std.sys.IoError, std.Malformed, shunt.Folder.Error } {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         provide {
             shunt.Folders([shunt.Folder { path: "/data", source: "noaa", address: "s3://noaa-ghcn-pds" }])
             shunt.s3.Source("noaa", shunt.s3.Config {})
@@ -68,7 +68,7 @@ For another kind of storage, only the source and the address change.
 
 ## Get started
 
-You need [Blood 0.0.26](https://github.com/anomalyco/blood#get-started). Run `blood new hello`, and replace its
+You need [Blood 0.0.28](https://github.com/anomalyco/blood#get-started). Run `blood new hello`, and replace its
 `package.blood` with this:
 
 ```rust
@@ -81,11 +81,11 @@ Package {
         Dep { name: "shunt.https", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "shunt.s3", source: .Git { url: "https://github.com/gortech/shunt", branch: "main", path: "shunt/s3" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
 ```

@@ -18,7 +18,7 @@ fn warmest_day(path: str) -> (i64, str) needs { std.sys.Fs } fails { std.sys.IoE
 }
 
 fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, shunt.Folder.Error } {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         provide {
             // `.Kept` opens a file that was fetched without asking the bucket again.
             shunt.Folders([shunt.Folder { path: "/stations", source: "noaa", address: "s3://noaa-ghcn-pds/csv/by_station", data: .Kept }])

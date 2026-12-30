@@ -2,7 +2,7 @@ namespace shunt.gcs
 
 /// Files in Google Cloud Storage, for folders whose source is `name`. Their addresses look like
 /// `gs://bucket/folder`. Other sources do not get the login in `config`.
-pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { shunt.Source, shunt.Writer, shunt.FolderList, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { shunt.Source, shunt.Writer, shunt.FolderList, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
     let held: std.sync.Mutex<Held> = signed_out(name)
     defer forget(move held)
 

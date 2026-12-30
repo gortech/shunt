@@ -9,7 +9,7 @@ fn count_lines(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, s
 }
 
 fn main() -> u8 fails { std.sys.IoError, shunt.Folder.Error } {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         let recording = std.os.args().contains("record")
         provide {
             shunt.Folders([shunt.Folder {
