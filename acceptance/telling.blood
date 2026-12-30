@@ -33,11 +33,10 @@ priv struct Telling {
     memory: Memory
     /// Open files, with the number of sets around the step that opened them.
     open: Map<u64, (i32, u64)> = Map.new()
-    leaves_out: bool
+    problems: Vec<Problem>
     /// The steps of the program that ran before.
     before: u64 = 0
     ending: Ending = Ending {}
-    problems: Vec<Problem> = known_problems()
 }
 
 priv fn stage_of(story: Story) -> Stage {
@@ -56,18 +55,19 @@ priv fn odd_of(habit: Habit) -> Odd {
     match habit {
         .NoParts => .NoParts, .NoCopies => .NoCopies, .CopiesAnyVersion => .CopiesAnyVersion, .CopiesWholeFiles => .CopiesWholeFiles, .FinishesAnyway => .FinishesAnyway
         .ReplacesNewFiles => .ReplacesNewFiles, .DeletesAnyVersion => .DeletesAnyVersion, .EndsRefusedUploads => .EndsRefusedUploads
+        .ReplacesAnyVersion => .ReplacesAnyVersion
         _ => .Nothing,
     }
 }
 
 priv fn is_elsewhere(habit: Habit) -> bool { habit is .Elsewhere || odd_of(habit) != .Nothing }
 
-/// `leaves_out` is whether steps that lead to a known problem are left out.
-pub fn told_to_the_end(story: Story, leaves_out: bool = true) -> Ending needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
+/// Steps that lead to one of these problems are left out.
+pub fn told_to_the_end(story: Story, problems: Vec<Problem> = known_problems()) -> Ending needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
     let stage = Shared.new_mutex<Stage>(stage_of(story))
     defer Shared.release_mutex<Stage>(move stage)
     let (odd, now) = Shared.with_mutex(stage) { mut s => (s.bucket.odd, s.moment) }
-    let t = Telling { story: story.clone(), memory: new_memory(story.kind, story.folders, odd, now), leaves_out }
+    let t = Telling { story: story.clone(), memory: new_memory(story.kind, story.folders, odd, now), problems: problems.clone() }
     provide { std.sys.MemFs, Staged(stage) } {
         run_program(mut t, stage)
         if t.ending.breaches.is_empty() && t.ending.has_started && story.folders.any({ folder => folder.data is .Recording }) {
@@ -148,7 +148,7 @@ priv fn go_on(mut t: Telling, stage: Shared<Mutex<Stage>>) needs { std.tasks.Tas
             .Piece { number: file, .. } | .Close { number: file } if !t.open.contains(file) => continue,
             _ => (),
         }
-        if t.leaves_out && (Shared.with_mutex(stage) { mut s => leads_to_problem(t.problems, t.memory, s.versions, s.moment, step.act) }) is .Some(problem) {
+        if (Shared.with_mutex(stage) { mut s => leads_to_problem(t.problems, t.memory, s.versions, s.moment, step.act) }) is .Some(problem) {
             t.ending.left_out.push((t.before + number, problem))
             // The set still has to end.
             if !(step.act is .Publish) { continue }
@@ -204,7 +204,7 @@ priv fn note_step(mut t: Telling, stage: Shared<Mutex<Stage>>, number: u64, step
         for mishap in step.mishaps { if mishap.at >= scene.asked.len() { count(mut t.ending, "a mishap for no request") } }
         count_step(mut t.ending, s.versions, scene, step.act, told)
         t.ending.breaches = judged(mut t.memory, s.versions, scene, step.act, told)
-        if t.leaves_out && !t.ending.breaches.is_empty() && has_shown_problem(t.problems, scene, told, t.ending.breaches) is .Some(problem) {
+        if !t.ending.breaches.is_empty() && has_shown_problem(t.problems, scene, told, t.ending.breaches) is .Some(problem) {
             t.ending.left_out.push((number, problem))
             t.ending.breaches = []
         }

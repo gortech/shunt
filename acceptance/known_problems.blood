@@ -21,8 +21,6 @@ priv enum Found {
     After(fn(Scene, Told, Vec<Breach>) -> bool)
 }
 
-priv fn twice_at_s3(second: str, source: str) -> Vec<Story.Folder> { [Story.Folder { path: "/one", source: "s3", address: "s3://b/d" }, Story.Folder { path: "/two", source: source.clone(), address: second.clone() }] }
-
 pub fn known_problems() -> Vec<Problem> {
     let large = Content { number: 1, size: 600_000 }
     let (one, two) = (Content { number: 1, size: 6 }, Content { number: 2, size: 6 })

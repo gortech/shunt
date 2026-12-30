@@ -99,7 +99,7 @@ pub enum Told {
 @derive(Copy, Eq, Show)
 pub enum Habit {
     Usual
-    /// Another S3 service than Amazon. It takes only 16 parts, which stand for 1,000. The same holds for the next ones, up to `EndsRefusedUploads`.
+    /// Another S3 service than Amazon. It takes only 16 parts, which stand for 1,000. The same holds for the next ones, up to `ReplacesAnyVersion`.
     Elsewhere
     NoParts
     NoCopies
@@ -109,6 +109,8 @@ pub enum Habit {
     ReplacesNewFiles
     DeletesAnyVersion
     EndsRefusedUploads
+    /// No random story draws this one, because nothing can protect a program from it. It shows that the tests notice a loss.
+    ReplacesAnyVersion
     /// The other program compresses what it saves on S3.
     Packs
     /// Google keeps old versions.

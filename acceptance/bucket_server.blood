@@ -57,6 +57,8 @@ pub enum Odd {
     DeletesAnyVersion
     /// When the condition does not hold, the parts are gone, too.
     EndsRefusedUploads
+    /// It replaces a file whatever the condition says, but only one that is there. No service that we know does this.
+    ReplacesAnyVersion
 }
 
 pub layer Buckets(bucket: Shared<Mutex<Bucket>>): http.Client needs { http.Client, http.ClientStubCtrl } {
@@ -280,7 +282,8 @@ priv fn with_a_reason(mut b: Bucket, req: http.ClientRequest) -> http.StubReply 
     }
     if !query.is_empty() { return about_upload(mut b, req, name, query) }
     if method is "PUT" | "DELETE" {
-        if refused_change(b, req, name) is .Some(refusal) && !(method == "DELETE" && b.odd is .DeletesAnyVersion) { return refusal }
+        let ignores = if method == "DELETE" { b.odd is .DeletesAnyVersion } else { b.odd is .ReplacesAnyVersion && b.files.contains(name) && req.headers.contains("If-Match") }
+        if refused_change(b, req, name) is .Some(refusal) && !ignores { return refusal }
         if method == "DELETE" {
             put_away(mut b, name)
             let _ = b.files.remove(name)

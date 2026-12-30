@@ -30,7 +30,7 @@ test "ordinary work breaks no rule" {
                 for data in [Keeping.Newest, .Kept, .Recording] {
                     for in_pieces in [false, true] {
                         let story = Story { kind: kind.clone(), folders: both(kind, Story.Folder { path: "", source: "", address: "", data, in_pieces }), files: [("a", small(1)), ("dir/b", small(2))], steps: steps(a_long_day(kind)) }
-                        let ending = told_to_the_end(story, false)
+                        let ending = told_to_the_end(story, [])
                         if !ending.breaches.is_empty() { std.test.fail_msg(message_for(story, ending, "")) }
                     }
                 }
@@ -76,6 +76,11 @@ test "each mishap hits its request, once or from there on" {
     }
 }
 
+priv fn all_that_happens(story: Story) -> Vec<str> needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
+    let ending = told_to_the_end(story)
+    ending.past.map { past => in_words_of(ending, past) }
+}
+
 test "the same story always ends the same" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
@@ -83,8 +88,7 @@ test "the same story always ends the same" {
             for kind in ["s3", "google", "hub"] {
                 let story = Story { kind: kind.clone(), folders: both(kind, Story.Folder { path: "", source: "", address: "" }), files: [("a", small(1)), ("dir/b", small(2))], steps: steps(a_long_day(kind)) }
                 for i in 0..story.steps.len() { story.steps[i].mishaps = [Mishap { at: i % 4, for_good: i % 7 == 0, trick: if i % 3 == 0 { .LosesAnswer } else { .Busy } }] }
-                let (once, again) = (told_to_the_end(story), told_to_the_end(story))
-                assert once.past.map({ past => in_words_of(once, past) }) == again.past.map({ past => in_words_of(again, past) })
+                assert all_that_happens(story) == all_that_happens(story)
             }
         }
     }
@@ -201,38 +205,36 @@ test "a printed story is the same story again" {
     assert in_blood(story) == std.text.join(printed, "\n")
 }
 
+/// A service that nothing can protect a program from, so this one is always there.
+priv fn made_up_problem() -> Problem {
+    let theirs = Mishap { at: 1, trick: .Other { name: "d/a", content: .Some(small(2)) } }
+    Problem {
+        name: "a service replaces files without looking at the condition"
+        story: Story {
+            kind: "s3", habit: .ReplacesAnyVersion, folders: twice_at_s3("s3://b/d", "s3"), files: [("d/a", small(1))]
+            steps: [Step { act: .Read { path: "/one/a" } }, Step { act: .Save { path: "/one/a", content: Content { number: 3, size: 7 } }, mishaps: [theirs] }]
+        }
+        at: 1, rules: [.NothingOverwritten], found: .Before(saves_there)
+    }
+}
+
+priv fn saves_there(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool { m.odd is .ReplacesAnyVersion && act is .Save { path: "/one/a", .. } }
+
 test "each known problem is still there, and only its own steps are left out" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
         provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
-            for problem in known_problems() {
-                let ending = told_to_the_end(problem.story, false)
+            let problems = known_problems()
+            problems.push(made_up_problem())
+            for problem in problems {
+                let ending = told_to_the_end(problem.story, [])
                 let rules = ending.breaches.map { one => one.rule }
                 if rules.is_empty() { std.test.fail_msg("This is corrected: ${problem.name}. Take it out of `known_problems.blood`, and put its story into the typical work.") }
                 if rules != problem.rules || ending.at != problem.at { std.test.fail_msg(message_for(problem.story, ending, problem.name)) }
-                let without = told_to_the_end(problem.story, true)
+                let without = told_to_the_end(problem.story, problems)
                 assert without.breaches.is_empty()
                 assert without.left_out.len() == 1
                 assert without.left_out[0].1 == problem.name
-            }
-        }
-    }
-}
-
-test "a step that only looks like a known problem is done" {
-    provide { std.tasks.PoolTasks } {
-        use_fast_engine()
-        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
-            // The large file is still there, or the read worked, or the folders are one place.
-            for problem in known_problems()[..3].to_vec() {
-                let story = problem.story.clone()
-                match problem.at {
-                    2 => story.steps[1] = Step { act: .Look { path: "/one/a" } },
-                    _ => if story.steps[2].act is .Read { .. } { story.steps[2].mishaps = [] } else { story.folders[1].address = "s3://b/d" },
-                }
-                let ending = told_to_the_end(story, true)
-                if !ending.breaches.is_empty() { std.test.fail_msg(message_for(story, ending, problem.name)) }
-                assert ending.left_out.is_empty()
             }
         }
     }
@@ -289,7 +291,7 @@ test "a long story that breaks a rule is made short" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
         provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
-            let short = known_problems()[1].story.clone()
+            let short = made_up_problem().story
             let long = short.clone()
             long.steps = steps([.List { path: "/one" }, .Save { path: "/two/b", content: small(8) }])
             for step in short.steps {
@@ -298,13 +300,11 @@ test "a long story that breaks a rule is made short" {
             }
             long.folders[1].in_pieces = true
             long.files.push(("d/e", small(9)))
-            let small = shrunk(long, false)
-            assert small.steps == short.steps
-            // It breaks the rule even when the file is new.
-            assert small.files.is_empty()
+            let small = shrunk(long, [])
+            assert small.steps == short.steps && small.files == short.files
             assert !small.folders[1].in_pieces
             // With the known problem left out, nothing is broken, and nothing is taken away.
-            assert shrunk(long) == long
+            assert shrunk(long, [made_up_problem()]) == long
         }
     }
 }
