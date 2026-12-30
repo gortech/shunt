@@ -42,9 +42,9 @@ priv struct State {
     /// the source was asked about it.
     newest: Map<str, (u64, str)> = Map.new()
     notes: Map<str, (Source.Place, Note)> = Map.new()
-    /// Names whose older notes count for nothing, by [[note_key]], and the number of the moment when that began.
-    /// They have nothing in `notes`, and a stored note that could not be removed is ignored.
-    doubts: Map<str, u64> = Map.new()
+    /// Names, by [[note_key]], whose stored notes count for nothing, because they could not be removed.
+    /// They have nothing in `notes`.
+    doubts: Set<str> = Set.new()
     loaded_lockfiles: Set<str> = Set.new()
     /// The local folders that are marked as in use, each with a lockfile, and the locks on them.
     used: Set<str> = Set.new()

@@ -246,3 +246,36 @@ test "a file that could not be noted does not stay in memory" {
         assert fetches(server) == ["f"] && in_memory(state) == ""
     }
 }
+
+test "a deleted file leaves the memory" {
+    let server = serving_all([("a", "00"), ("b", "11")])
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+        let folders = checked_folders([open_to(.Delete)])?
+        for name in ["a", "b"] { let _ = read_file(folders, log, state, 0, "read", "/data/$name")? }
+        assert in_memory(state) == "00 0, 11 0"
+        remove_path(folders, log, state, 0, "remove", "/data/a")?
+        assert in_memory(state) == "11 0"
+    }
+}
+
+test "an older answer that comes late does not make its version the newest one" {
+    let server = serving("f", long("00"))
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    provide { std.sys.MemFs, Folders([]), Source.Scripted(server), std.sys.Clock.Live } {
+        let folders = checked_folders([data()])?
+        let .File(first) = look(folders, log, state, "open", "/data/f")? else { fail std.NotFound {} }
+        change(server, "f", long("11"), "v11")
+        assert read_file(folders, log, state, 0, "read", "/data/f")? == std.bytes.of_str(long("11"))
+        finish(state, begin(folders, log, state, "open", "/data/f", move first)?)
+        assert in_memory(state) == "11 0"
+    }
+}

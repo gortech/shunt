@@ -39,17 +39,17 @@ priv fn add_to_lockfile(path: str, state: Shared<Mutex<State>>, name: str, file:
     try {
         let fd = own_lockfile(path)?
         defer std.sys.Fs.close_quiet(move fd)
-        let (is_late, counts) = trust(state, name, since)
+        let (is_late, counts) = trust(state, name, file, since)
         if is_late { return .None }
         let notes = load_lockfile(path, true)?
         let key = place_key(file)
         if counts && notes.lookup(key) is .Some((_, old)) {
-            if covers(old, note) { return .Some(old) }
+            if covers(old, note) { return settle(state, name, file, old, since) }
             if !completes(old, note) { fail LockfileError.Differs }
         }
         notes.insert(key, (file.clone(), note.clone()))
         save_lockfile(path, notes)?
-        .Some(note.clone())
+        settle(state, name, file, note, since)
     } catch {
         std.sys.IoError { kind, .. } => fail .Unusable("$path: ${kind.message()}"),
         e => fail e,

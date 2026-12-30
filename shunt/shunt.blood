@@ -140,7 +140,8 @@ priv fn look(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
     }
     let folder: view Folder = folders.list[i]
     let file = Source.Place { source: folder.source.clone(), address: folder.address.clone(), name }
-    let since = number_now(state)
+    // Each question gets its own number, so that the answers have an order.
+    let since = Shared.with_mutex(state) { mut s => next_number(mut s) }
     let found = match note_of(folder, log, state, op, path, file)? {
         .Some(.Missing) => fail source_failed(log, op, path, folder, .Missing),
         .Some(.File { known, sha256 }) => Found { folder: i, file, known, sha256, noted: true, since },
