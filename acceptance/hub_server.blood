@@ -9,6 +9,8 @@ pub struct Hub {
     pub storage: Map<str, Vec<u8>> = Map.new()
     /// Every file is stored apart, also a small one.
     pub all_large: bool = false
+    /// The most entries that one page of a listing has.
+    pub page: u64 = 1_000
     /// The connection breaks after the next commit was made, once.
     pub loses_answer: bool = false
     /// Every request that arrived.
@@ -126,7 +128,7 @@ priv fn answer_of_hub(mut h: Hub, req: http.ClientRequest) -> http.StubReply {
             for one in asked.paths { if hub_item(h.history[commit], one, asked.expand) is .Some(item) { items.push(item) } }
             said(200, [], "[${std.text.join(items, ",")}]")
         },
-        "tree" => hub_tree(h.history[commit], name, req.url),
+        "tree" => hub_tree(h.history[commit], h.page, name, req.url),
         "preupload" => {
             let asked = std.json.decode<HubSamples>(text_of(req)) catch { _ => return hub_error(400, "no files") }
             let modes = asked.files.map { file => "{\"path\":${std.json.encode(file.path.clone())},\"uploadMode\":\"${if file.size >= HUB_LARGE { "lfs" } else { "regular" }}\",\"shouldIgnore\":false}" }
@@ -209,7 +211,7 @@ priv fn git_hash(bytes: [u8]) -> str {
     std.enc.hex_str(sum.finish())
 }
 
-priv fn hub_tree(files: Map<str, HubFile>, folder: str, url: str) -> http.StubReply {
+priv fn hub_tree(files: Map<str, HubFile>, size: u64, folder: str, url: str) -> http.StubReply {
     let start = if folder.is_empty() { "" } else { "$folder/" }
     let names: Set<str> = Set.new()
     for name in files.keys() {
@@ -218,7 +220,7 @@ priv fn hub_tree(files: Map<str, HubFile>, folder: str, url: str) -> http.StubRe
     if names.is_empty() && !folder.is_empty() { return hub_code(404, "EntryNotFound") }
     let all = names.items()
     all.sort()
-    let (page, next) = page_of(all, question_in(url, "limit"), question_in(url, "cursor"))
+    let (page, next) = page_of(all, size, question_in(url, "limit"), question_in(url, "cursor"))
     let items: Vec<str> = []
     for name in page { if hub_item(files, name, url.contains("expand=true")) is .Some(item) { items.push(item) } }
     let headers: Vec<(str, str)> = []

@@ -1,0 +1,40 @@
+namespace acceptance
+
+/// A website at `https://h.test`, whose files another program can change. Every version has a strong `ETag`.
+pub struct Website {
+    pub files: Map<str, WebFile> = Map.new()
+    pub last_version: u64 = 0
+    /// It answers no question of the kind `HEAD`.
+    pub refuses_head: bool = false
+    /// It says for every file that it is empty when it is asked with `HEAD`.
+    pub says_zero: bool = false
+}
+
+pub struct WebFile {
+    pub bytes: Vec<u8>
+    pub version: u64
+}
+
+pub fn publish_on(mut site: Website, name: str, bytes: Option<Vec<u8>>) {
+    let .Some(all) = bytes else {
+        let _ = site.files.remove(name)
+        return
+    }
+    site.last_version += 1
+    site.files.insert(name.clone(), WebFile { bytes: all.clone(), version: site.last_version })
+}
+
+priv fn from_website(site: Website, req: http.ClientRequest) -> http.StubReply {
+    let method = http.method_name(req.method)
+    if !(method is "GET" | "HEAD") || (method == "HEAD" && site.refuses_head) { return said(405, [], "") }
+    let .Some(file) = site.files.lookup(decoded_url(std.text.strip_prefix(req.url, "https://h.test/") ?? "")) else { return said(404, [], "") }
+    let etag = "\"${file.version}\""
+    if req.headers.get("If-Match") is .Some(asked) && asked != etag { return said(412, [], "") }
+    let date = http.format_date(std.time.Timestamp { ns: (1_704_067_200 + file.version.to_i64()) * 1_000_000_000 })
+    let pairs: Vec<(str, str)> = [("ETag", etag), ("Last-Modified", date)]
+    if method == "HEAD" {
+        pairs.push(("Content-Length", "${if site.says_zero { 0u64 } else { file.bytes.len() }}"))
+        return said(200, pairs, "")
+    }
+    part_of(req, file.bytes, pairs)
+}

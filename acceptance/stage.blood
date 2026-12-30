@@ -49,10 +49,13 @@ pub struct Asked {
 }
 
 pub struct Stage {
-    /// `s3`, `google` or `hub`.
+    /// `s3`, `google`, `hub` or `site`.
     pub kind: str
     pub bucket: Bucket = Bucket {}
     pub hub: Hub = Hub {}
+    pub site: Website = Website {}
+    /// The other program compresses what it saves, and says so. Only S3 keeps that.
+    pub packs: bool = false
     /// Every request and every change by the other program is one moment.
     pub moment: u64 = 0
     /// All versions of every file, the oldest first.
@@ -74,13 +77,16 @@ pub fn begin_step(mut s: Stage, move mishaps: Vec<Mishap>) {
 /// Another program saves this file, or deletes it.
 pub fn changed_by_other(mut s: Stage, name: str, bytes: Option<Vec<u8>>) {
     s.moment += 1
-    if s.kind == "hub" {
-        commit_to(mut s.hub, "by another program", [(name.clone(), bytes.clone(), if bytes is .Some(all) { all.len() >= HUB_LARGE } else { false })])
-    } else if bytes is .Some(all) {
-        save(mut s.bucket, name, all)
-    } else {
-        put_away(mut s.bucket, name)
-        let _ = s.bucket.files.remove(name)
+    match s.kind {
+        "hub" => commit_to(mut s.hub, "by another program", [(name.clone(), bytes.clone(), if bytes is .Some(all) { all.len() >= HUB_LARGE } else { false })]),
+        "site" => publish_on(mut s.site, name, bytes),
+        _ => if bytes is .Some(all) {
+            save(mut s.bucket, name, all)
+            if s.packs { let _ = s.bucket.files.modify(name) { mut file => file.details = [("content-encoding", "gzip")] } }
+        } else {
+            put_away(mut s.bucket, name)
+            let _ = s.bucket.files.remove(name)
+        },
     }
     witness(mut s, .Other)
 }
@@ -89,14 +95,18 @@ pub fn changed_by_other(mut s: Stage, name: str, bytes: Option<Vec<u8>>) {
 /// what nobody expected.
 priv fn witness(mut s: Stage, maker: Maker) {
     let now: Map<str, u64> = Map.new()
-    if s.kind == "hub" {
-        for (name, file) in newest_files(s.hub).entries() { now.insert(name.clone(), file.commit) }
-    } else {
-        for name in s.bucket.files.keys_view() { if s.bucket.files.get_view(name) is .Some(file) { now.insert(name.clone(), file.version) } }
+    match s.kind {
+        "hub" => { let _ = s.hub.history[s.hub.history.len() - 1].for_each { name, file => now.insert(name.clone(), file.commit) } },
+        "site" => s.site.files.for_each { name, file => now.insert(name.clone(), file.version) },
+        _ => s.bucket.files.for_each { name, file => now.insert(name.clone(), file.version) },
     }
     for (name, mark) in now.entries() {
         if s.marks.lookup(name) == .Some(mark) { continue }
-        let bytes = if s.kind == "hub" { newest_files(s.hub).lookup(name).map { move file => file.bytes.clone() } } else { s.bucket.files.lookup(name).map { move file => file.bytes.clone() } }
+        let bytes = match s.kind {
+            "hub" => s.hub.history[s.hub.history.len() - 1].lookup(name).map { move file => file.bytes },
+            "site" => s.site.files.lookup(name).map { move file => file.bytes },
+            _ => s.bucket.files.lookup(name).map { move file => file.bytes },
+        }
         s.versions.push_entry(name.clone(), Version { bytes, maker, since: s.moment })
     }
     for name in s.marks.keys() { if !now.contains(name) { s.versions.push_entry(name.clone(), Version { bytes: .None, maker, since: s.moment }) } }
@@ -129,7 +139,7 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
         reply = .Some(said(503, [], ""))
     }
     let is_answered = reply is .None
-    let told = if reply is .Some(refusal) { refusal.clone() } else if s.kind == "hub" { from_hub(mut s.hub, req) } else { answer_of_bucket(mut s.bucket, req) }
+    let told = if reply is .Some(refusal) { refusal.clone() } else { answer_of_server(mut s, req) }
     witness(mut s, .Shunt)
     if is_answered {
         if now.any({ mishap => mishap.trick is .LosesAnswer }) {
@@ -142,6 +152,14 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
     }
     s.asked.push(Asked { moment: s.moment, what: in_brief(req), is_change, tricks })
     told
+}
+
+priv fn answer_of_server(mut s: Stage, req: http.ClientRequest) -> http.StubReply {
+    match s.kind {
+        "hub" => from_hub(mut s.hub, req),
+        "site" => from_website(s.site, req),
+        _ => answer_of_bucket(mut s.bucket, req),
+    }
 }
 
 /// Without the server, and without what signs the request.
