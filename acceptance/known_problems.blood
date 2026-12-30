@@ -202,17 +202,33 @@ priv fn replaces_half_read(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act
 
 priv fn uses_two_spellings(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool { has_changed_elsewhere(m, act, { one, other => one.source == other.source && one.address != other.address }) }
 
-priv fn uses_two_sources(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool { has_changed_elsewhere(m, act, { one, other => one.source != other.source }) }
+priv fn uses_two_sources(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool { has_changed_elsewhere(m, act, { one, other => one.source != other.source }) || changes_original_elsewhere(m, act) }
+
+/// A set reads the original of a copy again when it is published. shunt cannot know that the set itself has changed it
+/// through another source, before or after it was copied.
+priv fn changes_original_elsewhere(m: Memory, act: Act) -> bool {
+    if act is .Copy { from, to } | .Rename { from, to } {
+        let (old, k) = (placed(m.folders, from).1, placed(m.folders, to).0)
+        for one in originals_of(m, old) { if one != old && is_changed_through_another(m, one, k) { return true } }
+    }
+    if !changes_something(act) { return false }
+    let copies: Set<str> = Set.new()
+    for level in m.levels { for copy in level.origins.keys_view() { let _ = copies.insert(copy.clone()) } }
+    paths_of(act).any { path =>
+        let (i, name) = placed(m.folders, path)
+        copies.items().any { copy => copy != name && is_changed_through_another(m, copy, i) && originals_of(m, copy).any { one => one == name || name.is_empty() || one.starts_with("$name/") } }
+    }
+}
+
+priv fn is_changed_through_another(m: Memory, name: str, k: u64) -> bool { m.levels.any { level => (level.through.lookup(name) ?? []).any { one => m.folders[one].source != m.folders[k].source } } }
 
 /// Whether the step needs a file that the set has changed through another folder.
 priv fn has_changed_elsewhere(m: Memory, act: Act, is_apart: (Story.Folder, Story.Folder) -> bool) -> bool {
-    // What a copy was made from is sent again when the set is published.
-    let below = if act is .Copy { from, .. } | .Rename { from, .. } { originals_of(m, placed(m.folders, from).1).filter { one => one != placed(m.folders, from).1 } } else { [] }
     for path in paths_of(act) {
         let (i, name) = placed(m.folders, path)
         for level in m.levels {
             for (changed, k) in level.through.entries() {
-                if k.any({ one => is_apart(m.folders[i], m.folders[one]) }) && (name.is_empty() || changed == name || changed.starts_with("$name/") || below.contains(changed)) { return true }
+                if k.any({ one => is_apart(m.folders[i], m.folders[one]) }) && (name.is_empty() || changed == name || changed.starts_with("$name/")) { return true }
             }
         }
     }

@@ -759,7 +759,9 @@ priv fn keep_unsent(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u
     let key = by_source(m, i, name)
     if seen_through(m, h, i, name) is .Some(known) {
         if known.is_open { known.versions.append_move(looks_at(h, scene, name)) }
-        if known.is_open || !m.levels[top].seen.contains(key) { m.levels[top].seen.insert(key, Known { versions: known.versions.clone(), moment: known.moment, is_silent: true }) }
+        // What the program has read itself, it still knows when the set is over.
+        let is_silent = !(m.levels[top].seen.lookup(key) is .Some(own) && !own.is_silent)
+        if known.is_open || !m.levels[top].seen.contains(key) { m.levels[top].seen.insert(key, Known { versions: known.versions.clone(), moment: known.moment, is_silent }) }
     } else {
         m.levels[top].seen.insert(key, Known { versions: looks_at(h, scene, name), moment: scene.to, is_silent: true })
     }
@@ -926,7 +928,10 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
     }
     end_level(mut m, h, true)
     for (name, contents) in all.entries() {
-        if own_only.contains(name) { continue }
+        if own_only.contains(name) {
+            for k in through.lookup(name) ?? [] { let _ = m.kept.remove(by_keeper(m, k, name)) }
+            continue
+        }
         if not_arrived.contains(name) || !wanted.contains(name) {
             note_failure(mut m, h, scene, name)
             let _ = m.unclear.insert(name.clone())
