@@ -87,7 +87,7 @@ of them. With your own source, you need only `shunt` and no grants.
 | Option | Default | Other choice |
 |---|---|---|
 | `fetch` | `.Whole`: the whole file when it is opened | `.Pieces`: only the parts that are read, when they are read |
-| `keep` | `.Memory`: until the `Remote` layer ends | `.Folder("cache")`: in a local folder, for later runs too |
+| `keep` | `.Memory`: until the `Remote` layer ends, or until nothing needs an old version any more | `.Folder("cache")`: in a local folder, for later runs too |
 | `data` | `.Newest`: the source is asked at every open | `.Kept`, `.Recording("data.lock")` or `.Locked("data.lock")`: see below |
 | `forbidden_is_missing` | `false` | `true`: "forbidden" means "not found", as on S3 buckets that cannot be listed |
 | `listing` | `false` | `true`: the folder and the folders inside it can be listed: see below |

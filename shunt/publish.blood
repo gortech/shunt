@@ -43,6 +43,8 @@ priv fn start_in(state: Shared<Mutex<State>>, parent: u64) -> u64 needs { std.sy
 /// its drafts.
 priv fn detach(mut s: State, set: u64, changes: ChangeSet) -> Vec<u64> {
     pass_on(mut s, changes)
+    // The set does not ask for what it has seen any more.
+    for object in changes.seen.keys_view() { drop_old(mut s, object) }
     let drafts: Vec<u64> = []
     for node in changes.nodes.values_view() { if node.draft is .Some(id) { drafts.push(id) } }
     let unnamed: Vec<u64> = []
@@ -60,7 +62,11 @@ priv fn detach(mut s: State, set: u64, changes: ChangeSet) -> Vec<u64> {
 /// Returns the local files to remove.
 priv fn drop_drafts(mut s: State, drafts: Vec<u64>) -> Vec<str> {
     let unused: Vec<str> = []
-    for id in drafts { if s.drafts.remove(id) is .Some(Draft { local: .Some(file), .. }) { unused.push(file.clone()) } }
+    for id in drafts {
+        let .Some(draft) = s.drafts.remove(id) else { continue }
+        if draft.local is .Some(file) { unused.push(file.clone()) }
+        if draft.base is .Some(old) { end_use(mut s, old.file) }
+    }
     unused
 }
 

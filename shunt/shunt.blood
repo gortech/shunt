@@ -215,6 +215,7 @@ priv fn open_as(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
         .Folder(_) => fail unsupported(folders, log, op, path),
     }
     let opened = begin(folders, log, state, op, path, move found)?
+    errdefer finish(state, opened)
     if folders.list[opened.folder].fetch is .Whole { fetch_whole(folders, log, state, op, opened)? }
     opened.set = set
     register(state, move opened)

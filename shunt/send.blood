@@ -248,9 +248,12 @@ priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
 }
 
 priv fn note_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, now: Option<Source.Described>, sent: Sent, event: u64) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let opened = Opened { folder: 0, path: path.clone(), file: file.clone(), known: now.clone() ?? Source.Described { size: 0, version: .None }, key: "" }
+    // Only then does the note keep the bytes.
+    defer finish(state, opened)
     let what: Change = match (now, sent) {
         // Some services change a file of their own that is sent to them.
-        (.Some(known), .Bytes(bytes)) if known.size == bytes.len() => .Set(kept_note(folder, log, state, op, path, file, with_date(folder, file, known), bytes)?),
+        (.Some(known), .Bytes(bytes)) if known.size == bytes.len() => .Set(kept_note(folder, log, state, op, mut opened, with_date(folder, file, known), bytes)?),
         (.Some(known), .Sum { size, sha256 }) if known.size == size => .Set(.File { known: with_date(folder, file, known), sha256: sha256.clone() }),
         // There can be a folder with this name now.
         _ => .Drop,
@@ -292,9 +295,9 @@ priv fn with_date(folder: Folder, file: Source.Place, known: Source.Described) -
 }
 
 /// Keeps the bytes that were sent, as if they had been read.
-priv fn kept_note(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, known: Source.Described, bytes: Vec<u8>) -> Note needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn kept_note(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, known: Source.Described, bytes: Vec<u8>) -> Note needs { std.sys.Fs } fails { std.sys.IoError } {
     if folder.fetch is .Pieces { return unhashed(known) }
-    let opened = Opened { folder: 0, path: path.clone(), file: file.clone(), known: known.clone(), key: "" }
+    opened.known = known.clone()
     keep_whole(folder, log, state, op, mut opened, bytes.clone())?
 }
 

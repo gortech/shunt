@@ -98,8 +98,11 @@ priv fn refresh_name(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sh
     }
 
     if !is_top {
+        let opened = Opened { folder: i, path: path.clone(), file: place.clone(), known: file.clone() ?? Source.Described { size: 0, version: .None }, key: "" }
+        // Only then does the note keep the bytes.
+        defer finish(state, opened)
         let note = match file {
-            .Some(known) => newest_note(folder, log, state, op, Opened { folder: i, path: path.clone(), file: place.clone(), known: known.clone(), key: "" }, old)?,
+            .Some(_) => newest_note(folder, log, state, op, mut opened, old)?,
             .None => if listing is .Some(_) { Note.Folder } else { Note.Missing },
         }
         change_at(folder, log, state, op, path, place, .Set(note))?
@@ -127,7 +130,7 @@ priv fn refresh_name(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sh
 }
 
 /// The note for a file that the source has now. If a whole file changed, its bytes are here before the note is.
-priv fn newest_note(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move opened: Opened, old: Option<Note>) -> Note needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn newest_note(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, old: Option<Note>) -> Note needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     if folder.fetch is .Pieces {
         if opened.known.version is .None { fail refuse(log, op, opened.path, folder.source, .NoVersion, std.os.EIO) }
         return unhashed(opened.known)
@@ -226,6 +229,7 @@ priv fn put_note(mut s: State, key: str, file: Source.Place, now: Option<Note>) 
         },
         .None => { let _ = s.notes.remove(key) },
     }
+    drop_old(mut s, object_key(file))
 }
 
 // Both of these change the note in memory before they let go of the lock. Otherwise, of two tasks that refresh
