@@ -27,8 +27,8 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
     let level: Option<shunt.Folder.Level> = if path.is_empty() { .None } else { .Some(m.folders[placed(m.folders, path).0].writes) }
     match why {
         .Source(failure) => explains_failure(m, h, scene, act, paths, failure),
-        // The change was sent, and nobody knows more.
-        .MayHaveArrived(failure) => scene.asked.any { one => one.is_change && one.fates.any { fate => fate != .AfterOther } } && explains_failure(m, h, scene, act, paths, failure),
+        // The change was sent, and nobody has said what became of it.
+        .MayHaveArrived(failure) => is_unsure(scene) && explains_failure(m, h, scene, act, paths, failure),
         .BothNames(failure) => act is .Rename { to, .. } && during(h, placed(m.folders, to).1, scene.from, scene.to).any { i => content_at(h, placed(m.folders, to).1, i) is .Some(_) } && explains_failure(m, h, scene, act, paths, failure),
         .Exists => paths.any { one => is_in_the_way(m, h, scene, one) },
         .NotSupported => paths.any({ one => is_in_the_way(m, h, scene, one) }) || (act is .Copy { from, to } && placed(m.folders, from).1 == placed(m.folders, to).1) || (act is .List { path } && !m.folders[placed(m.folders, path).0].listing),
@@ -62,6 +62,15 @@ priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act
     }
 }
 
+priv fn is_unsure(scene: Scene) -> bool {
+    let was_sent = false
+    for one in scene.asked {
+        was_sent = was_sent || one.is_change
+        if was_sent && one.fates.any({ fate => fate != .AfterOther }) { return true }
+    }
+    false
+}
+
 priv fn has_met(scene: Scene, fates: Vec<Fate>) -> bool { scene.asked.any { one => one.fates.any { fate => fates.contains(fate) } } }
 
 /// Whether a file is not as this folder has shown it, or as the set has seen it, or changes just now.
@@ -77,7 +86,7 @@ priv fn is_different(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: s
         let now = during(h, one, start, scene.to)
         if now.len() > 1 { return true }
         for k in 0..m.folders.len() {
-            for known in [m.shown.lookup(by_folder(k, one)), m.kept.lookup(by_folder(k, one)), seen_through(m, k, one)] {
+            for known in [m.shown.lookup(by_folder(k, one)), m.kept.lookup(by_folder(k, one)), m.met.lookup(by_folder(k, one)), seen_through(m, k, one)] {
                 let .Some(known) = known else { continue }
                 for there in now { if known.versions.any({ seen => !is_same_version(m.kind, h, one, seen, there) }) { return true } }
             }

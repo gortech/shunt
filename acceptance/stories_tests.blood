@@ -1,17 +1,5 @@
 namespace acceptance
 
-/// Two folders with two source names for one place.
-priv fn both(kind: str, like: Story.Folder) -> Vec<Story.Folder> {
-    let address = match kind { "s3" => "s3://b", "google" => "gs://b", "hub" => "hf://datasets/o/n", _ => "https://h.test" }
-    let one = Story.Folder { path: "/one", source: kind.clone(), address: address.clone(), ..like.clone() }
-    if kind == "site" { return [Story.Folder { writes: .Nothing, listing: false, ..one }] }
-    [one, Story.Folder { path: "/two", source: "$kind too", address, ..like.clone() }]
-}
-
-priv fn small(number: u64) -> Content { Content { number, size: 6 } }
-
-priv fn steps(acts: Vec<Act>) -> Vec<Step> { acts.map { act => Step { act: act.clone() } } }
-
 /// Everything that a program can do, if nobody disturbs it.
 priv fn a_long_day(kind: str) -> Vec<Act> {
     let reading: Vec<Act> = [
@@ -49,8 +37,6 @@ test "ordinary work breaks no rule" {
         }
     }
 }
-
-priv fn counted(ending: Ending, what: str) -> u64 { ending.counts.lookup(what) ?? 0 }
 
 test "a file cannot be renamed from one source to another, and stays" {
     provide { std.tasks.PoolTasks } {
@@ -214,6 +200,19 @@ test "a step that only looks like a known problem is done" {
                 let ending = told_to_the_end(story, true)
                 if !ending.breaches.is_empty() { std.test.fail_msg(message_for(story, ending, problem.name)) }
                 assert ending.left_out.is_empty()
+            }
+        }
+    }
+}
+
+test "no single broken request breaks typical work" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { std.sys.SystemStdio, NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            for kind in ["s3", "google", "hub", "site"] {
+                let tally = done_in_all_ways(kind, 1)
+                std.sys.Stdio.eprintln("$kind: ${tally.runs} runs, left out: ${tally.left_out}")
+                for message in tally.messages { std.test.fail_msg(message) }
             }
         }
     }

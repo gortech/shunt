@@ -187,3 +187,15 @@ priv fn act_in_blood(act: Act) -> str {
         .Discard => ".Discard",
     }
 }
+
+/// Two folders with two source names for one place.
+priv fn both(kind: str, like: Story.Folder) -> Vec<Story.Folder> {
+    let address = match kind { "s3" => "s3://b", "google" => "gs://b", "hub" => "hf://datasets/o/n", _ => "https://h.test" }
+    let one = Story.Folder { path: "/one", source: kind.clone(), address: address.clone(), ..like.clone() }
+    if kind == "site" { return [Story.Folder { writes: .Nothing, listing: false, ..one }] }
+    [one, Story.Folder { path: "/two", source: "$kind too", address, ..like.clone() }]
+}
+
+priv fn small(number: u64) -> Content { Content { number, size: 6 } }
+
+priv fn steps(acts: Vec<Act>) -> Vec<Step> { acts.map { act => Step { act: act.clone() } } }

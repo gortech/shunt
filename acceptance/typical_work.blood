@@ -1,0 +1,126 @@
+namespace acceptance
+
+// What most programs do with files. Each of these stories runs once as it is, and then again for everything that can
+// happen to each of its requests.
+
+/// The work that makes sense at this kind of service.
+pub fn typical_work(kind: str) -> Vec<(str, Story)> {
+    let (one, two) = (Content { number: 1, size: 6 }, Content { number: 2, size: 7 })
+    let plain = Story.Folder { path: "", source: "", address: "" }
+    let story = Story { kind: kind.clone(), folders: both(kind, plain), files: [("a", one), ("dir/b", two), ("dir/c", small(3)), ("dir/sub/d", one), ("e", two)], steps: [] }
+    let out: Vec<(str, Story)> = []
+    for in_pieces in [false, true] {
+        for (name, acts) in reading_work() { out.push(("$name${if in_pieces { ", in pieces" } else { "" }}", Story { folders: both(kind, Story.Folder { in_pieces, ..plain.clone() }), steps: steps(acts), ..story.clone() })) }
+    }
+    // The answer breaks off, and then does not.
+    let cut = [Step { act: .Read { path: "/one/a" }, mishaps: [Mishap { at: if kind == "s3" { 1 } else { 0 }, for_good: true, trick: .CutsAnswer }] }, Step { act: .Read { path: "/one/a" } }]
+    out.push(("read again after a download that broke off", Story { steps: cut.to_vec(), ..story.clone() }))
+    if kind == "site" { return out }
+    for (name, acts) in writing_work() { out.push((name.clone(), Story { steps: steps(acts), ..story.clone() })) }
+    if kind == "s3" { for (name, acts) in work_in_parts() { out.push((name.clone(), Story { files: [("large", Content { number: 4, size: 530_000 })], steps: steps(acts), ..story.clone() })) } }
+    out
+}
+
+priv fn reading_work() -> Vec<(str, Vec<Act>)> {
+    [
+        ("read a file twice", [.Read { path: "/one/a" }, .Read { path: "/one/a" }])
+        ("read pieces of an open file", [.Open { path: "/one/dir/b", number: 1 }, .Piece { number: 1, at: 0, len: 2 }, .Piece { number: 1, at: 5, len: 9 }, .Close { number: 1 }])
+        ("look, and then read", [.Look { path: "/one/a" }, .Measure { path: "/one/a" }, .Read { path: "/one/a" }, .Look { path: "/one/none" }, .Read { path: "/one/none" }])
+    ]
+}
+
+priv fn writing_work() -> Vec<(str, Vec<Act>)> {
+    let (new, other) = (small(11), small(12))
+    [
+        ("read a folder", [.List { path: "/one" }, .List { path: "/one/dir" }, .Read { path: "/one/dir/b" }])
+        ("add a file", [.Save { path: "/one/new", content: new }, .Read { path: "/one/new" }])
+        ("replace a file after reading it", [.Read { path: "/one/a" }, .Save { path: "/one/a", content: new }, .Read { path: "/one/a" }])
+        ("replace a file without reading it", [.Save { path: "/one/a", content: new }, .Save { path: "/one/a", content: other }])
+        ("save the same again", [.Read { path: "/one/a" }, .Save { path: "/one/a", content: Content { number: 1, size: 6 } }, .Read { path: "/one/a" }])
+        ("delete a file", [.Delete { path: "/one/a" }, .Look { path: "/one/a" }, .List { path: "/one" }])
+        ("copy a file", [.Copy { from: "/one/a", to: "/one/new" }, .Read { path: "/one/new" }])
+        ("copy a file over another one", [.Copy { from: "/one/a", to: "/one/dir/b" }, .Read { path: "/one/dir/b" }])
+        ("copy a file to another source", [.Copy { from: "/one/a", to: "/two/new" }, .Read { path: "/one/new" }])
+        ("rename a file", [.Rename { from: "/one/a", to: "/one/new" }, .Look { path: "/one/a" }, .Read { path: "/one/new" }])
+        ("rename a file to a name that is taken", [.Rename { from: "/one/a", to: "/one/dir/b" }, .Read { path: "/one/dir/b" }])
+        ("save through both sources", [.Read { path: "/one/a" }, .Save { path: "/two/a", content: new }, .Save { path: "/one/a", content: other }, .Read { path: "/two/a" }])
+        ("save several files at once", [.Start, .Save { path: "/one/a", content: new }, .Save { path: "/one/dir/new", content: other }, .Delete { path: "/one/e" }, .Read { path: "/one/a" }, .Publish, .Read { path: "/one/a" }, .List { path: "/one" }])
+        ("write a new file under the name of a renamed one", [.Start, .Rename { from: "/one/a", to: "/one/old" }, .Save { path: "/one/a", content: new }, .Publish, .Read { path: "/one/old" }, .Read { path: "/one/a" }])
+        ("change a file in the middle", [.Start, .Patch { path: "/one/a", at: 2, content: Content { number: 9, size: 2 } }, .Publish, .Read { path: "/one/a" }])
+        ("delete a folder", [.Start, .DeleteFolder { path: "/one/dir" }, .Save { path: "/one/dir/b", content: new }, .Publish, .List { path: "/one" }])
+        ("a set in a set", [.Start, .Save { path: "/one/a", content: new }, .Start, .Save { path: "/one/a", content: other }, .Rename { from: "/one/e", to: "/one/f" }, .Publish, .Start, .Delete { path: "/one/a" }, .Discard, .Publish, .Read { path: "/one/a" }])
+        ("think better of it", [.Start, .Read { path: "/one/a" }, .Save { path: "/one/a", content: new }, .Delete { path: "/one/e" }, .Discard, .Read { path: "/one/a" }, .Look { path: "/one/e" }])
+        ("read again after a set failed", [.Start, .Save { path: "/one/a", content: new }, .Publish, .Start, .Read { path: "/one/a" }, .Save { path: "/one/a", content: other }, .Publish])
+    ]
+}
+
+priv fn work_in_parts() -> Vec<(str, Vec<Act>)> {
+    let large = Content { number: 5, size: 530_001 }
+    [
+        ("add a large file", [.Save { path: "/one/new", content: large }, .Read { path: "/one/new" }])
+        ("replace a large file", [.Read { path: "/one/large" }, .Save { path: "/one/large", content: large }])
+        ("change one part of a large file", [.Start, .Patch { path: "/one/large", at: 300_000, content: small(6) }, .Publish, .Read { path: "/one/large" }])
+        ("copy a large file", [.Copy { from: "/one/large", to: "/one/new" }])
+        ("rename a large file", [.Rename { from: "/one/large", to: "/one/new" }, .Look { path: "/one/large" }])
+    ]
+}
+
+/// What went wrong in all of this, and how often each thing has happened.
+pub struct Tally {
+    pub runs: u64 = 0
+    pub messages: Vec<str> = []
+    pub counts: Map<str, u64> = Map.new()
+    pub left_out: Map<str, u64> = Map.new()
+}
+
+/// Runs a story, and adds what came of it.
+pub fn add_run(mut tally: Tally, story: Story, how_to_repeat: str) -> Ending needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
+    let ending = told_to_the_end(story)
+    tally.runs += 1
+    if !ending.breaches.is_empty() { tally.messages.push(message_for(story, ending, how_to_repeat)) }
+    for (what, times) in ending.counts.entries() { tally.counts.insert(what.clone(), (tally.counts.lookup(what) ?? 0) + times) }
+    for (_, problem) in ending.left_out { tally.left_out.insert(problem.clone(), (tally.left_out.lookup(problem) ?? 0) + 1) }
+    ending
+}
+
+/// Runs all typical work at one kind of service, with every request broken, until this many stories have failed.
+pub fn done_in_all_ways(kind: str, most: u64) -> Tally needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
+    let tally = Tally {}
+    for (name, story) in typical_work(kind) {
+        let plain = add_run(mut tally, story, "\"$name\" at $kind")
+        // This one says itself what goes wrong.
+        if story.steps.any({ step => !step.mishaps.is_empty() }) { continue }
+        for tries in [2u32, 1] {
+            let tried = story.clone()
+            for i in 0..tried.folders.len() { tried.folders[i].tries = tries }
+            for past in plain.past {
+                for at in 0..past.scene.asked.len() {
+                    let about = file_at(past, at)
+                    for trick in [Trick.NeverArrives, .LosesAnswer, .CutsAnswer, .Busy, .Other { name: about.clone(), content: .Some(small(99)) }, .Other { name: about, content: .None }] {
+                        // Another program that acts again and again would not change more.
+                        for for_good in if trick is .Other { .. } { [false].to_vec() } else { [false, true].to_vec() } {
+                            if tally.messages.len() >= most { return tally }
+                            let broken = tried.clone()
+                            broken.steps[past.step].mishaps = [Mishap { at, for_good, trick: trick.clone() }]
+                            let ending = add_run(mut tally, broken, "\"$name\" at $kind with $tries tries, when request $at of step ${past.step} meets $trick")
+                            if ending.breaches.is_empty() && ending.left_out.is_empty() && counted(ending, "a mishap for no request") > 0 { tally.messages.push("\"$name\" at $kind: step ${past.step} has never sent request $at") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    tally
+}
+
+/// The file that this request is about, or the one of its step.
+priv fn file_at(past: Past, at: u64) -> str {
+    for name in past.scene.asked[at].about { if !name.is_empty() && !name.ends_with("/") { return name.clone() } }
+    match past.act {
+        .Read { path } | .Look { path } | .Measure { path } | .Save { path, .. } | .Delete { path } | .Patch { path, .. } | .Open { path, .. } => path[5..].clone(),
+        .Copy { from, .. } | .Rename { from, .. } => from[5..].clone(),
+        _ => "dir/b",
+    }
+}
+
+pub fn counted(ending: Ending, what: str) -> u64 { ending.counts.lookup(what) ?? 0 }

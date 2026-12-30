@@ -1,7 +1,7 @@
 namespace acceptance
 
 // Mistakes of shunt that nobody has corrected yet. Every story leaves out the steps that lead to one of them, so that
-// they do not hide others. When one is corrected, its test says so: then delete its entry here, and add its story to
+// they do not hide others, or forgives what does no harm. When one is corrected, its test says so: then delete its entry here, and add its story to
 // the typical work.
 
 pub struct Problem {
@@ -10,8 +10,15 @@ pub struct Problem {
     pub story: Story
     pub at: u64
     pub rules: Vec<Rule>
-    /// Whether this step would lead to it, with what is known before the step.
-    leads_to: fn(Memory, Map<str, Vec<Version>>, u64, Act) -> bool
+    found: Found
+}
+
+/// How to know a step that has to do with a problem.
+priv enum Found {
+    /// By what is known before the step. The step is then left out.
+    Before(fn(Memory, Map<str, Vec<Version>>, u64, Act) -> bool)
+    /// By what came of it. Only for a problem that costs nobody any data, so that the story can go on.
+    After(fn(Scene, Told) -> bool)
 }
 
 priv fn twice_at_s3(second: str, source: str) -> Vec<Story.Folder> { [Story.Folder { path: "/one", source: "s3", address: "s3://b/d" }, Story.Folder { path: "/two", source: source.clone(), address: second.clone() }] }
@@ -23,7 +30,7 @@ pub fn known_problems() -> Vec<Problem> {
         Problem {
             name: "a large file that the program has saved before is not sent again, even when it is not there anymore"
             story: Story { kind: "s3", folders: twice_at_s3("s3://b/d", "s3"), steps: [Step { act: .Save { path: "/one/a", content: large } }, Step { act: .Meanwhile { name: "d/a", content: .None } }, Step { act: .Save { path: "/one/a", content: large } }] }
-            at: 2, rules: [.Arrived], leads_to: sends_nothing
+            at: 2, rules: [.Arrived], found: .Before(sends_nothing)
         }
         Problem {
             name: "a version counts as seen although its content never arrived"
@@ -36,17 +43,22 @@ pub fn known_problems() -> Vec<Problem> {
                     Step { act: .Save { path: "/one/a", content: Content { number: 3, size: 6 } } }
                 ]
             }
-            at: 3, rules: [.NothingOverwritten], leads_to: replaces_half_read
+            at: 3, rules: [.NothingOverwritten], found: .Before(replaces_half_read)
         }
         Problem {
             name: "a set does not know that two spellings of an address are one place"
             story: Story { kind: "s3", folders: twice_at_s3("s3://b/d/", "s3"), files: [("d/a", one)], steps: in_one_set(one) }
-            at: 3, rules: [.NothingGone, .Arrived], leads_to: uses_two_spellings
+            at: 3, rules: [.NothingGone, .Arrived], found: .Before(uses_two_spellings)
         }
         Problem {
             name: "a set does not know that two sources are one place"
             story: Story { kind: "s3", folders: twice_at_s3("s3://b/d", "s3 too"), files: [("d/a", one)], steps: in_one_set(one) }
-            at: 3, rules: [.NothingGone, .Arrived], leads_to: uses_two_sources
+            at: 3, rules: [.NothingGone, .Arrived], found: .Before(uses_two_sources)
+        }
+        Problem {
+            name: "a change is said to be unclear although it was never sent"
+            story: Story { kind: "s3", folders: twice_at_s3("s3://b/d", "s3"), files: [("d/a", one)], steps: [Step { act: .Read { path: "/one/a" } }, Step { act: .Save { path: "/one/a", content: two }, mishaps: [Mishap { at: 2, for_good: true, trick: .NeverArrives }] }] }
+            at: 1, rules: [.TrueReason], found: .After(is_unclear_for_nothing)
         }
     ]
 }
@@ -55,8 +67,20 @@ priv fn in_one_set(content: Content) -> Vec<Step> { [Step { act: .Start }, Step 
 
 /// The known problem that a step would lead to.
 priv fn leads_to_problem(m: Memory, h: Map<str, Vec<Version>>, now: u64, act: Act) -> Option<str> {
-    for problem in known_problems() { if (problem.leads_to)(m, h, now, act) { return .Some(problem.name.clone()) } }
+    for problem in known_problems() { if problem.found is .Before(leads_to) && leads_to(m, h, now, act) { return .Some(problem.name.clone()) } }
     .None
+}
+
+/// The known problem that a step has shown, if that explains all that is wrong.
+priv fn has_shown_problem(scene: Scene, told: Told, breaches: Vec<Breach>) -> Option<str> {
+    for problem in known_problems() { if problem.found is .After(was_shown) && was_shown(scene, told) && breaches.all({ one => problem.rules.contains(one.rule) }) { return .Some(problem.name.clone()) } }
+    .None
+}
+
+/// shunt first reads the details of the old file, and takes that request for a part of the change.
+priv fn is_unclear_for_nothing(scene: Scene, told: Told) -> bool {
+    if scene.asked.any({ one => one.is_change }) || !scene.asked.any({ one => one.fates.any { fate => fate != .AfterOther } }) { return false }
+    if told is .Failed { causes, .. } { causes.any { cause => cause.why is .MayHaveArrived(_) } } else { false }
 }
 
 priv fn sends_nothing(m: Memory, h: Map<str, Vec<Version>>, now: u64, act: Act) -> bool {
