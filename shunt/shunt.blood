@@ -198,6 +198,12 @@ priv fn read_found(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
 }
 
 priv fn open_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+    let fd = open_as(folders, log, state, set, op, path, how)?
+    forget_opens(log, path)
+    fd
+}
+
+priv fn open_as(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let access = access_of(how)
     if (access.writes || access.creates) && find(folders, path) is .File { .. } { return open_draft(folders, log, state, set, op, path, access)? }
     let found = match view(folders, log, state, set, op, path)? {

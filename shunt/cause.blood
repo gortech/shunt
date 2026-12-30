@@ -98,6 +98,21 @@ priv fn why_in(log: Shared<Mutex<Log>>, path: str) -> Option<Cause> {
     }
 }
 
+/// Once a file is open, it helps nobody why opening it failed just before: SQLite, for example, first tries to open
+/// a file for writing. What failed before another operation stays.
+priv fn forget_opens(log: Shared<Mutex<Log>>, path: str) {
+    if !(why_in(log, path) is .Some(last) && last.op is "open" | "open_mode_os") { return }
+    Shared.with_mutex(log) { mut l =>
+        let newer: std.VecDeque<Cause> = std.VecDeque.new()
+        while l.causes.pop_back() is .Some(cause) {
+            let is_other = cause.path == path && !(cause.op is "open" | "open_mode_os")
+            if is_other || cause.path != path { newer.push_back(cause) }
+            if is_other { break }
+        }
+        while newer.pop_back() is .Some(cause) { l.causes.push_back(cause) }
+    }
+}
+
 /// Records the cause and returns the error for the caller to fail with. Only a file that is
 /// missing may be reported as "not found": callers such as databases act on that answer.
 priv fn refuse(log: Shared<Mutex<Log>>, op: str, path: str, source: str, move why: Cause.Why, code: i32) -> std.sys.IoError {
