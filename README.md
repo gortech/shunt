@@ -372,6 +372,8 @@ so nobody can be faster. But not every service does:
 - **Other services** are tested by shunt when the program starts, with a request that must be refused. If one ignores
   the condition for replacing, or gives no clear answer, the program does not start, and an empty file such as
   `.shunt-check-1735689600000000000` can be left in the folder. This test cannot show whether a service checks it for adding.
+  It also asks only about a file that does not exist. To try a service with a real file as well, run `acceptance/s3.sh` from
+  shunt's repository with a bucket of yours.
 
 With `writes: .Delete`, the program does not start on a service like MinIO. With `strict: false`, it does: shunt then
 compares the version itself, directly before it deletes. If somebody saves the file in the short moment between the two,
@@ -702,6 +704,8 @@ let failed_below = shunt.refresh("/data/csv", deep: true)
 
 - For a folder, it gets the names that are now in it. With `deep: true`, it also refreshes everything below the folder
   that shunt remembers. A new file is not downloaded until it is read.
+- For a SQLite database, refresh its folder with `deep: true`, not the file alone. SQLite also looks for files next to it, such
+  as `items.db-wal`, and shunt remembers whether they are there.
 - A changed file is downloaded at once, or when it is read with `.Pieces`. An unchanged one is not downloaded again.
 - What cannot be refreshed stays as it was, and does not stop the others. A file that is gone is "not found" from then on.
 - With `.Recording`, the lockfile gets the new versions. With `.Locked`, refreshing is an error, and with `.Newest`, there
