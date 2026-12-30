@@ -64,14 +64,7 @@ priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act
     }
 }
 
-priv fn is_unsure(scene: Scene) -> bool {
-    let was_sent = false
-    for one in scene.asked {
-        was_sent = was_sent || one.is_change
-        if was_sent && one.fates.any({ fate => fate != .AfterOther }) { return true }
-    }
-    false
-}
+priv fn is_unsure(scene: Scene) -> bool { scene.asked.any({ one => one.is_change }) && scene.asked.any({ one => one.fates.any { fate => fate != .AfterOther } }) }
 
 priv fn has_met(scene: Scene, fates: Vec<Fate>) -> bool { scene.asked.any { one => one.fates.any { fate => fates.contains(fate) } } }
 

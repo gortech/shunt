@@ -266,3 +266,13 @@ test "an unsure change explains a later error only until the program has looked"
     assert broken(two_folders(plain()), history, [unsure.clone(), changed.clone()]) == ""
     assert broken(two_folders(plain()), history, [unsure, Moment { from: 4, to: 5, act: reading("/one/a"), told: read_as(2), asked: [answered(5, "a")] }, changed]) == "2 Rule.TrueReason"
 }
+
+test "after a success, a file is judged as strictly as before" {
+    let history = [("a", versions([(1, 1, false), (6, 5, true), (7, 7, false), (10, 9, true)]))].to_vec()
+    let unclear = Moment { from: 1, to: 3, act: saving("/one/a", 2), told: failed("/one/a", .Source(.Unreachable(""))), asked: [answered(2, "a"), sent(3, "a", [.NeverArrived])] }
+    let clear = Moment { from: 5, to: 6, act: saving("/one/a", 5), told: .Done, asked: [sent(6, "a", [])] }
+    // It has met the other program's file, but the program has not got it.
+    let met = Moment { from: 7, to: 9, act: reading("/one/a"), told: failed("/one/a", .Source(.Unreachable(""))), asked: [answered(8, "a"), Asked { fates: [.AnswerCut], ..answered(9, "a") }] }
+    let last = Moment { from: 9, to: 10, act: saving("/one/a", 9), told: .Done, asked: [sent(10, "a", [])] }
+    assert broken(two_folders(plain()), history, [unclear, clear, met, last]) == "3 Rule.NothingOverwritten"
+}

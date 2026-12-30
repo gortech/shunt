@@ -1,0 +1,63 @@
+namespace acceptance
+
+// Finds a small story that breaks the same rule as a long one.
+
+/// Takes away what is not needed, until nothing more can go. Without a broken rule, the story stays as it is.
+pub fn shrunk(story: Story, leaves_out: bool = true) -> Story needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
+    let .Some(rule) = first_broken(story, leaves_out) else { return story.clone() }
+    let best = story.clone()
+    let is_done = false
+    while !is_done {
+        is_done = true
+        let i: u64 = 0
+        loop {
+            let ways = smaller_ways(best)
+            if i >= ways.len() { break }
+            if first_broken(ways[i], leaves_out) == .Some(rule) {
+                best = ways[i].clone()
+                is_done = false
+            } else { i += 1 }
+        }
+    }
+    best
+}
+
+priv fn first_broken(story: Story, leaves_out: bool) -> Option<Rule> needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
+    let breaches = told_to_the_end(story, leaves_out).breaches
+    if breaches.is_empty() { .None } else { .Some(breaches[0].rule) }
+}
+
+/// The story with one thing less, in every way. The last steps go first, because they are after the broken rule.
+priv fn smaller_ways(story: Story) -> Vec<Story> {
+    let out: Vec<Story> = []
+    for i in 0..story.steps.len() { out.push(Story { steps: without(story.steps, story.steps.len() - 1 - i), ..story.clone() }) }
+    for i in 0..story.steps.len() {
+        for k in 0..story.steps[i].mishaps.len() {
+            let less = story.clone()
+            less.steps[i].mishaps = without(story.steps[i].mishaps, k)
+            out.push(less)
+        }
+    }
+    for i in 0..story.files.len() { out.push(Story { files: without(story.files, i), ..story.clone() }) }
+    if story.habit != .Usual { out.push(Story { habit: .Usual, ..story.clone() }) }
+    for k in 0..story.folders.len() {
+        let (folder, first) = (story.folders[k].clone(), story.folders[0].clone())
+        for simple in [
+            Story.Folder { in_pieces: false, ..folder.clone() }, Story.Folder { on_disk: false, ..folder.clone() }, Story.Folder { data: .Newest, ..folder.clone() }
+            Story.Folder { strict: true, ..folder.clone() }, Story.Folder { tries: 3, ..folder.clone() }, Story.Folder { address: first.address.clone(), ..folder.clone() }
+            Story.Folder { source: first.source.clone(), ..folder.clone() }, if story.kind == "site" { folder.clone() } else { Story.Folder { writes: .Delete, listing: true, ..folder.clone() } }
+        ] {
+            if simple == folder { continue }
+            let less = story.clone()
+            less.folders[k] = simple.clone()
+            out.push(less)
+        }
+    }
+    out
+}
+
+priv fn without<T: std.Clone>(all: Vec<T>, i: u64) -> Vec<T> {
+    let out = all.clone()
+    let _ = try out.remove(i)
+    out
+}

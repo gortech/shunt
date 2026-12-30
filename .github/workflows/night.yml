@@ -1,0 +1,28 @@
+name: Night
+
+# New random stories every night. How to repeat a failed one is in docs/development.md.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stories:
+    name: Random stories at ${{ matrix.service }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      # A mistake at one service does not hide those at the others.
+      fail-fast: false
+      matrix:
+        service: [s3, google, hub, site]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+      - run: blood pkg fetch
+      - run: acceptance/night.sh ${{ matrix.service }} 30

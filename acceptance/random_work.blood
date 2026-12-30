@@ -146,7 +146,12 @@ pub fn random_work(kind: str, first: u64, count: u64, most: u64) -> Tally needs 
     for seed in first..first + count {
         if tally.messages.len() >= most { break }
         let story = random_story(kind, seed)
-        let ending = add_run(mut tally, story, "Repeat it with: blood test \"acceptance.a random story at $kind breaks no rule\" --seed $seed")
+        let ending = add_run(mut tally, story, "")
+        if !ending.breaches.is_empty() {
+            let small = shrunk(story)
+            let how = "Repeat it with: blood test \"acceptance.a random story at $kind breaks no rule\" --seed $seed\nThis is what is left of it when all that is not needed is taken away."
+            tally.messages[tally.messages.len() - 1] = message_for(small, told_to_the_end(small), how)
+        }
         if ending.requests.any({ one => one > 0 }) { tally.counts.insert("${story.habit}", (tally.counts.lookup("${story.habit}") ?? 0) + 1) }
     }
     tally

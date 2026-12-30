@@ -217,3 +217,27 @@ test "no single broken request breaks typical work" {
         }
     }
 }
+
+test "a long story that breaks a rule is made short" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            let short = known_problems()[1].story.clone()
+            let long = short.clone()
+            long.steps = steps([.List { path: "/one" }, .Save { path: "/two/b", content: small(8) }])
+            for step in short.steps {
+                long.steps.push(step.clone())
+                long.steps.push(Step { act: .Look { path: "/two/dir/x" }, mishaps: [Mishap { at: 0, trick: .Busy }] })
+            }
+            long.folders[1].in_pieces = true
+            long.files.push(("d/e", small(9)))
+            let small = shrunk(long, false)
+            assert small.steps == short.steps
+            // It breaks the rule even when the file is new.
+            assert small.files.is_empty()
+            assert !small.folders[1].in_pieces
+            // With the known problem left out, nothing is broken, and nothing is taken away.
+            assert shrunk(long) == long
+        }
+    }
+}
