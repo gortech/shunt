@@ -1,8 +1,8 @@
 namespace acceptance
 
 // Mistakes of shunt that nobody has corrected yet. Every story leaves out the steps that lead to one of them, so that
-// they do not hide others, or forgives what does no harm. When one is corrected, its test says so: then delete its entry here, and add its story to
-// the typical work.
+// they do not hide others, or forgives what does no harm. When one is corrected, its test says so: then delete its entry
+// here, and add its story to the typical work.
 
 pub struct Problem {
     pub name: str

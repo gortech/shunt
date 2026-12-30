@@ -694,6 +694,8 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
         }
     }
     if act is .Copy { from, to } | .Rename { from, to } && !wanted.is_empty() { note_copy(mut m, h, scene, act, from, to, mut wrong) }
+    // What was renamed to a name can go when the program itself saves something else there.
+    for i in 1..m.levels.len() { m.levels[i].moves = m.levels[i].moves.filter { pair => !wanted.any { one => placed(m.folders, one.path).1 == pair.1 } } }
     if renamed is .Some(old) && act is .Rename { to, .. } && !wanted.is_empty() { m.levels[top].moves.push((old, placed(m.folders, to).1)) }
     wrong
 }
@@ -883,7 +885,7 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
             let _ = m.unclear.insert(name.clone())
             // The set may have deleted it, so that the program can count on that.
             let key = by_source(m, through_first(through, name), name)
-            if told is .Done {
+            if !not_arrived.contains(name) {
                 let known = m.levels[0].seen.lookup(key) ?? Known { versions: [], moment: scene.to }
                 known.versions.append_move(during(h, name, scene.from, scene.to))
                 m.levels[0].seen.insert(key, Known { is_open: true, ..known })
