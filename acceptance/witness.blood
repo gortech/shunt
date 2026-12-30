@@ -115,8 +115,6 @@ pub struct Memory {
     priv unclear: Set<str> = Set.new()
     /// All versions that shunt has met.
     priv looked: Map<str, Vec<u64>> = Map.new()
-    /// Files that a delete has not found, which is all that the program knows of them.
-    priv not_deleted: Set<str> = Set.new()
     /// When a folder that keeps its answers has last asked for each listing.
     priv remembered: Map<str, u64> = Map.new()
     /// Files that a listing has shown as missing, before a set that has made them was given up.
@@ -667,7 +665,6 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
     for path in paths_of(act) {
         let key = by_source(m, placed(m.folders, path).0, placed(m.folders, path).1)
         if !(told is .Failed { is_missing: false, .. }) { let _ = m.forgotten.remove(key) }
-        if act is .Delete { .. } && told is .Failed { is_missing: true, .. } { let _ = m.not_deleted.insert(key) } else if !(told is .Failed { is_missing: false, .. }) { let _ = m.not_deleted.remove(key) }
     }
     // A read that failed shows nothing, and makes nothing unclear.
     defer { if changes_something(act) && told is .Failed { is_missing: false, .. } { for path in paths_of(act) { let _ = m.unclear.insert(placed(m.folders, path).1.clone()) } } }

@@ -3,9 +3,10 @@ namespace shunt
 // What counts as seen, so that a change does not replace what the program knows nothing about.
 
 /// Does these steps with the file `f`, and says how the last one ended.
-priv fn after_steps(fetch: Folder.Fetch, steps: str) -> str needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, Folder.Error } {
+priv fn after_steps(fetch: Folder.Fetch, steps: str, together: bool = false) -> str needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, Folder.Error } {
     let server = with_large("f", numbered(3 * TWO))
     defer Shared.release_mutex<Server>(move server)
+    if together { in_one_step(server, 1_000) }
     provide { Folders([Folder { fetch, retries: Folder.Retries { tries: 1 }, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
         let said = ""
         let files: Vec<i32> = []
@@ -27,6 +28,7 @@ priv fn after_steps(fetch: Folder.Fetch, steps: str) -> str needs { std.sys.Fs, 
                         files = []
                     },
                     "save" => SetFiles.write_in(set, "write", "/data/f", bytes("mine, number $before"))?,
+                    "delete" => SetFiles.remove_in(set, "remove", "/data/f")?,
                     "rename" => SetFiles.rename_in(set, "rename", "/data/f", "/data/g")?,
                     "rename to itself" => SetFiles.rename_in(set, "rename", "/data/f", "/data/f")?,
                     "theirs" => Shared.with_mutex(server) { mut s => set_file(mut s, "f", .Some(numbered(3 * TWO + 1))) },
@@ -45,7 +47,7 @@ priv fn after_steps(fetch: Folder.Fetch, steps: str) -> str needs { std.sys.Fs, 
                 let failed = not_arrived(try publish(Changes { set: sets.pop() ?? 0 }))
                 if !failed.is_empty() { said = reason(failed[0].why) }
             }
-            if step == "publish" || (step == "save" && set == 0) { assert (Shared.with_mutex(server) { mut s => s.writer.moves > before }) == (said == "arrived") }
+            if step == "publish" || (step is "save" | "delete" && set == 0) { assert (Shared.with_mutex(server) { mut s => s.writer.moves > before }) == (said == "arrived") }
         }
         for raw in files { std.sys.Fs.close(std.os.from_raw(raw))? }
         said
@@ -97,6 +99,46 @@ test "only what has arrived counts as seen" {
         ] {
             for fetch in [Folder.Fetch.Whole, .Pieces] { assert "$steps: ${after_steps(fetch, steps)?}" == "$steps: $want" }
         }
+    }
+}
+
+test "a delete that finds nothing has seen that the file is missing" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed } {
+        for (steps, want) in [
+            ("gone, delete", "missing")
+            ("gone, delete, theirs, save", "changed")
+            ("gone, delete, theirs, delete", "changed")
+            ("gone, start, delete, give up, theirs, save", "changed")
+            // It is only missing if it still is.
+            ("gone, look, theirs, start, delete", "changed")
+            ("gone, start, look, theirs, delete", "changed")
+            ("gone, start, look, delete, theirs, delete", "changed")
+            // What the set has deleted itself says nothing about the source.
+            ("start, delete, delete", "missing")
+            ("start, delete, delete, give up, save", "arrived")
+        ] {
+            for together in [false, true] { assert "$steps: ${after_steps(.Whole, steps, together)?}" == "$steps: $want" }
+        }
+    }
+}
+
+test "a set asks once more before it calls a file missing, but not about what it has deleted itself" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
+                std.sys.Fs.remove("/data/f")?
+                let before = requests(server)
+                assert kind_of(try std.sys.Fs.remove("/data/f")) is .Some(.NotFound) && requests(server) == before
+                assert !std.sys.Fs.exists("/data/new")?
+                break_with(server, .Some(.Unreachable("no route")))
+                assert kind_of(try std.sys.Fs.remove("/data/new")) is .Some(.Other { .. })
+                assert why_not("/data/new") == .Some(.Source(.Unreachable("no route")))
+            }
+        }
+        dropped(move changes, move result)?
     }
 }
 

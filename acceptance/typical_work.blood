@@ -90,6 +90,8 @@ priv fn corrected_work() -> Vec<(str, Story)> {
         ("save a large file again that is still there", Story { steps: steps([.Save { path: "/one/a", content: large }, .Look { path: "/one/a" }, .Save { path: "/one/a", content: large }]), ..story.clone() })
         ("save a large file again that somebody else has deleted", Story { steps: steps([.Save { path: "/one/a", content: large }, .Meanwhile { name: "d/a", content: .None }, .Save { path: "/one/a", content: large }]), ..story.clone() })
         ("save a file after reading somebody else's change", Story { files: [("d/a", one)], steps: steps([.Read { path: "/one/a" }, .Meanwhile { name: "d/a", content: .Some(two) }, .Read { path: "/one/a" }, .Save { path: "/one/a", content: small(3) }]), ..story.clone() })
+        ("save a file after a delete that found nothing", Story { steps: steps([.Delete { path: "/one/a" }, .Meanwhile { name: "d/a", content: .Some(one) }, .Save { path: "/one/a", content: two }]), ..story.clone() })
+        ("delete a file in a set that was missing before", Story { steps: steps([.Look { path: "/one/a" }, .Meanwhile { name: "d/a", content: .Some(one) }, .Start, .Delete { path: "/one/a" }, .Publish]), ..story.clone() })
         ("delete and save one file through two folders", Story { files: [("d/a", one)], steps: steps([.Start, .Delete { path: "/one/a" }, .Save { path: "/two/a", content: one }, .Publish]), ..story.clone() })
     ]
 }
