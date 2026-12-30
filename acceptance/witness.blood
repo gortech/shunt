@@ -793,7 +793,8 @@ priv fn keep_unsent(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u
 priv fn settle(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name: str, is_silent: bool) {
     let key = by_source(m, i, name)
     for at in 1..m.levels.len() { if m.levels[at].seen.contains(key) { return } }
-    if !scene.asked.any({ one => one.about.contains(name) }) { return }
+    // A new listing counts more than an older one, but not more than what the program has seen of the file itself.
+    if !scene.asked.any({ one => one.about.contains(name) }) && (scene.asked.is_empty() || m.levels[0].seen.contains(key)) { return }
     let versions = during(h, name, scene.from, scene.to)
     versions.append_cloned(allowed(m, h, scene, i, name).versions)
     if versions.all({ one => !is_there_at(h, name, one) }) { return }

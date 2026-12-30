@@ -320,6 +320,19 @@ test "after a delete that worked in a set, the program knows that the file was t
     }
 }
 
+test "deleting a folder relies on a new listing, but not for a file that the program has read" {
+    let listed = Moment { from: 1, to: 2, act: .List { path: "/one/dir" }, told: .Names(["b"]), asked: [answered(2, "dir")] }
+    let read = Moment { from: 1, to: 2, act: .Look { path: "/one/dir/a" }, told: .IsThere(false), asked: [answered(2, "dir/a")] }
+    for (first, want) in [(listed, ""), (read, "3 Rule.NothingOverwritten")] {
+        assert broken(two_folders(plain()), [("dir/a", versions([(3, 2, false), (7, GONE, true)])), ("dir/b", versions([(1, 1, false), (7, GONE, true)]))], [
+            first.clone()
+            Moment { from: 3, to: 3, act: .Start, told: .Done }
+            Moment { from: 3, to: 5, act: .DeleteFolder { path: "/one/dir" }, told: .Done, asked: [answered(5, "dir")] }
+            Moment { from: 5, to: 7, act: .Publish, told: .Done, asked: [sent(7, "dir/a", []), sent(7, "dir/b", [])] }
+        ]) == want
+    }
+}
+
 test "a file that is called missing after a refused delete in a set stays missing for the program" {
     let missing = Moment { from: 5, to: 6, act: .Look { path: "/one/a" }, told: .IsThere(false), asked: [answered(6, "a")] }
     let other = Moment { from: 5, to: 6, act: .Look { path: "/one/b" }, told: .IsThere(false), asked: [answered(6, "b")] }
