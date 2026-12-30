@@ -117,13 +117,13 @@ test "a listing in small pages is complete" {
                 let found = std.sys.Fs.list("/data")?.map { entry => entry.name.clone() }
                 found.sort()
                 assert found == ["a", "b", "c", "d", "e"]
-                assert Shared.with_mutex(stage) { mut s => s.asked.len() } >= 3
+                assert Shared.with_mutex(stage) { mut s => s.asked.filter({ one => one.what.contains("list-type=2") || one.what.contains("/o?") || one.what.contains("/tree/") }).len() } >= 3
             }
         }
     }
 }
 
-test "a website with odd answers to HEAD is read in full, or not at all" {
+test "a website with odd answers to HEAD is still read in full" {
     for (refuses_head, says_zero) in [(false, false), (true, false), (false, true)] {
         for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
             let stage = Shared.new_mutex<Stage>(Stage { kind: "site", site: Website { refuses_head, says_zero } })

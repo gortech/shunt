@@ -1,7 +1,7 @@
 namespace acceptance
 
 // What most programs do with files. Each of these stories runs once as it is, and then again for everything that can
-// happen to each of its requests.
+// happen to each of its requests. A story with mishaps of its own runs only as it is.
 
 /// The work that makes sense at this kind of service.
 pub fn typical_work(kind: str) -> Vec<(str, Story)> {
@@ -78,8 +78,8 @@ pub fn add_run(mut tally: Tally, story: Story, how_to_repeat: str) -> Ending nee
     let ending = told_to_the_end(story)
     tally.runs += 1
     if !ending.breaches.is_empty() { tally.messages.push(message_for(story, ending, how_to_repeat)) }
-    for (what, times) in ending.counts.entries() { tally.counts.insert(what.clone(), (tally.counts.lookup(what) ?? 0) + times) }
-    for (_, problem) in ending.left_out { tally.left_out.insert(problem.clone(), (tally.left_out.lookup(problem) ?? 0) + 1) }
+    for (what, times) in ending.counts.entries() { add_to(mut tally.counts, what, times) }
+    for (_, problem) in ending.left_out { add_to(mut tally.left_out, problem, 1) }
     ending
 }
 

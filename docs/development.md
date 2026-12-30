@@ -35,17 +35,18 @@ When a story breaks a rule, the message has its number and the command that repe
 blood test "acceptance.a random story at s3 breaks no rule" --seed 1767052800123
 ```
 
-Below that is a short story that breaks the same rule, as it can be copied into a test, and every request with what it
+Below that is a short story that breaks the same rule, as it can be copied into a test, and the requests with what they
 changed. Then:
 
 1. Find out who is wrong. If shunt does what these pages promise, the rule in `acceptance/witness.blood` or
    `acceptance/reasons.blood` is wrong. Correct it there, but only with a promise from these pages.
 2. If shunt is wrong, correct it, and add the short story to `acceptance/typical_work.blood`.
-3. If that has to wait, add the short story to `acceptance/known_problems.blood`. All other stories then leave such a step
-   out, and a test says when the mistake is gone.
+3. If that has to wait, add it to `acceptance/known_problems.blood`: the short story, the rule it breaks, and a function
+   that recognizes such a step. All other stories then leave such a step out, and a test says when the mistake is gone.
 
-A new operation, a new kind of trouble or a new habit of a service also goes into the stories: `acceptance/stories.blood`
-says what there is, and `acceptance/random_work.blood` how often it is drawn.
+A new operation or a new habit of a service also goes into the stories: `acceptance/stories.blood` says what there is, and
+`acceptance/random_work.blood` how often it is drawn. A new kind of trouble goes into `acceptance/stage.blood` instead of
+`stories.blood`.
 
 ## The real services
 

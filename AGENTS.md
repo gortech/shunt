@@ -24,7 +24,7 @@ acceptance/outside.sh                   # tests the last commit, so commit first
 - `shunt` is the core and knows no service. `shunt.s3`, `shunt.gcs` and `shunt.hf` may use `shunt.https`, but never each other, so that a program installs only what it needs.
 - Every source follows the same rules. A new source or a new failure also goes into `acceptance/source_rules_tests.blood`.
 - A new kind of request to a service also goes into its list of questions, such as `acceptance/s3_questions.blood`, with the answer of the real service.
-- A new operation, trouble or habit of a service also goes into the random stories: `acceptance/stories.blood` and `acceptance/random_work.blood`.
+- A new operation, trouble or habit of a service also goes into the random stories: `acceptance/stories.blood` (a trouble: `acceptance/stage.blood`) and `acceptance/random_work.blood`.
 - Every request that changes something at a source carries a condition, or somebody else's change is lost without a word. Where a service ignores it, shunt refuses, or the user has turned `strict` off.
 - A folder is read-only unless its `writes` says otherwise.
 - shunt does not know file formats. Ask before changing that.

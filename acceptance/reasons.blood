@@ -12,7 +12,7 @@ priv fn check_causes(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Ac
     }
 }
 
-/// The paths that an error can be about.
+/// The paths that a step names.
 priv fn paths_of(act: Act) -> Vec<str> {
     match act {
         .Read { path } | .Look { path } | .Measure { path } | .List { path } | .Open { path, .. } | .Save { path, .. } | .Delete { path } | .Patch { path, .. } | .DeleteFolder { path } => [path.clone()],
@@ -29,10 +29,10 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
         .Source(failure) => explains_failure(m, h, scene, act, paths, failure),
         // The change was sent, and nobody has said what became of it.
         .MayHaveArrived(failure) => (is_unsure(scene) || m.odd is .CopiesWholeFiles | .FinishesAnyway) && explains_failure(m, h, scene, act, paths, failure),
-        .BothNames(failure) => act is .Rename { to, .. } && during(h, placed(m.folders, to).1, scene.from, scene.to).any { i => content_at(h, placed(m.folders, to).1, i) is .Some(_) } && explains_failure(m, h, scene, act, paths, failure),
-        .Exists => paths.any { one => is_in_the_way(m, h, scene, one) },
-        .NotSupported => paths.any({ one => is_in_the_way(m, h, scene, one) }) || (act is .Copy { from, to } && placed(m.folders, from).1 == placed(m.folders, to).1) || (act is .List { path } && (!m.folders[placed(m.folders, path).0].listing || may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).1)),
-        .NeedsChanges => m.levels.len() == 1 && paths.any { one => is_in_the_way(m, h, scene, one) },
+        .BothNames(failure) => act is .Rename { to, .. } && during(h, placed(m.folders, to).1, scene.from, scene.to).any { i => is_there_at(h, placed(m.folders, to).1, i) } && explains_failure(m, h, scene, act, paths, failure),
+        .Exists => paths.any { one => is_in_the_way(m, h, one) },
+        .NotSupported => paths.any({ one => is_in_the_way(m, h, one) }) || (act is .Copy { from, to } && placed(m.folders, from).1 == placed(m.folders, to).1) || (act is .List { path } && (!m.folders[placed(m.folders, path).0].listing || may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).1)),
+        .NeedsChanges => m.levels.len() == 1 && paths.any { one => is_in_the_way(m, h, one) },
         .ReadOnly => level == .Some(.Nothing),
         .LevelTooLow => match level {
             .Some(.Nothing) => true,
@@ -59,7 +59,7 @@ priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act
         // At Hugging Face, a commit by anybody else comes first.
         .Busy(_) => has_met(scene, [.WasBusy]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),
         .BadReply(_) => m.odd is .CopiesWholeFiles | .FinishesAnyway || has_met(scene, [.AnswerCut]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),
-        .CannotList(_) => paths.any { path => is_in_the_way(m, h, scene, path) },
+        .CannotList(_) => paths.any { path => is_in_the_way(m, h, path) },
         .Forbidden | .Refused(_) | .BadAddress(_) | .NoSource => false,
     }
 }
@@ -83,7 +83,7 @@ priv fn is_different(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: s
             for known in [m.shown.lookup(by_folder(k, one)), m.kept.lookup(by_keeper(m, k, one)), m.met.lookup(by_folder(k, one)), seen_through(m, h, k, one)] {
                 let .Some(known) = known else { continue }
                 // The same content, saved again, is another version for some services.
-                for there in now { if known.versions.any({ seen => seen != there && !(content_at(h, one, seen) is .None && content_at(h, one, there) is .None) }) { return true } }
+                for there in now { if known.versions.any({ seen => seen != there && !(!is_there_at(h, one, seen) && !is_there_at(h, one, there)) }) { return true } }
             }
         }
     }
@@ -97,10 +97,9 @@ priv fn act_below(h: Map<str, Vec<Version>>, folder: str, from: u64, to: u64) ->
 }
 
 /// A file and a folder with the same name, now or before, at the server or in a set.
-priv fn is_in_the_way(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: str) -> bool {
+priv fn is_in_the_way(m: Memory, h: Map<str, Vec<Version>>, path: str) -> bool {
     let (_, name) = placed(m.folders, path)
     if name.is_empty() { return true }
-    let _ = scene
     let all = h.keys()
     for level in m.levels { all.append_move(level.unsent.keys()) }
     all.any { other => other.starts_with("$name/") || name.starts_with("$other/") }

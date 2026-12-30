@@ -122,14 +122,14 @@ pub fn known_problems() -> Vec<Problem> {
 priv fn in_one_set(content: Content) -> Vec<Step> { [Step { act: .Start }, Step { act: .Delete { path: "/one/a" } }, Step { act: .Save { path: "/two/a", content } }, Step { act: .Publish }] }
 
 /// The known problem that a step would lead to.
-priv fn leads_to_problem(m: Memory, h: Map<str, Vec<Version>>, now: u64, act: Act) -> Option<str> {
-    for problem in known_problems() { if problem.found is .Before(leads_to) && leads_to(m, h, now, act) { return .Some(problem.name.clone()) } }
+priv fn leads_to_problem(problems: Vec<Problem>, m: Memory, h: Map<str, Vec<Version>>, now: u64, act: Act) -> Option<str> {
+    for problem in problems { if problem.found is .Before(leads_to) && leads_to(m, h, now, act) { return .Some(problem.name.clone()) } }
     .None
 }
 
 /// The known problem that a step has shown, if that explains all that is wrong.
-priv fn has_shown_problem(scene: Scene, told: Told, breaches: Vec<Breach>) -> Option<str> {
-    for problem in known_problems() { if problem.found is .After(was_shown) && was_shown(scene, told, breaches) && breaches.all({ one => problem.rules.contains(one.rule) }) { return .Some(problem.name.clone()) } }
+priv fn has_shown_problem(problems: Vec<Problem>, scene: Scene, told: Told, breaches: Vec<Breach>) -> Option<str> {
+    for problem in problems { if problem.found is .After(was_shown) && was_shown(scene, told, breaches) && breaches.all({ one => problem.rules.contains(one.rule) }) { return .Some(problem.name.clone()) } }
     .None
 }
 
@@ -165,13 +165,16 @@ priv fn sends_nothing(m: Memory, h: Map<str, Vec<Version>>, now: u64, act: Act) 
     false
 }
 
-priv fn replaces_half_read(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool {
-    if !changes_something(act) { return false }
+/// Whether the step needs one of these files, or a folder above one.
+priv fn touches(m: Memory, act: Act, noted: Set<str>) -> bool {
     paths_of(act).any { path =>
-        let key = by_source(m, placed(m.folders, path).0, placed(m.folders, path).1)
-        m.half_read.items().any { one => one == key || one.starts_with("$key/") }
+        let (i, name) = placed(m.folders, path)
+        let key = by_source(m, i, name)
+        noted.items().any { one => one == key || one.starts_with("$key/") }
     }
 }
+
+priv fn replaces_half_read(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool { changes_something(act) && touches(m, act, m.half_read) }
 
 priv fn uses_two_spellings(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool { has_changed_elsewhere(m, act, { one, other => one.source == other.source && one.address != other.address }) }
 
@@ -192,19 +195,13 @@ priv fn has_changed_elsewhere(m: Memory, act: Act, is_apart: (Story.Folder, Stor
 
 priv fn changes_something(act: Act) -> bool { act is .Save { .. } | .Copy { .. } | .Rename { .. } | .Delete { .. } | .Patch { .. } | .DeleteFolder { .. } }
 
-priv fn saves_after_deleting_nothing(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool {
-    if !changes_something(act) && m.levels.len() == 1 { return false }
-    paths_of(act).any { path =>
-        let key = by_source(m, placed(m.folders, path).0, placed(m.folders, path).1)
-        m.not_deleted.items().any { one => one == key || one.starts_with("$key/") }
-    }
-}
+priv fn saves_after_deleting_nothing(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool { (changes_something(act) || m.levels.len() > 1) && touches(m, act, m.not_deleted) }
 
 priv fn deletes_what_was_missing(m: Memory, h: Map<str, Vec<Version>>, now: u64, act: Act) -> bool {
     if m.levels.len() == 1 { return false }
     let .Delete { path } = act else { return false }
     let (_, name) = placed(m.folders, path)
-    during(h, name, m.levels[0].started, now).any { one => content_at(h, name, one) is .None }
+    during(h, name, m.levels[0].started, now).any { one => !is_there_at(h, name, one) }
 }
 
 priv fn relies_on_read_only(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool {

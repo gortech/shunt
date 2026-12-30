@@ -39,7 +39,7 @@ pub struct Mishap {
     pub trick: Trick
 }
 
-/// What became of a request. Without any of these, it was answered.
+/// What became of a request. Without any of these, or with only the first, it was answered.
 @derive(Copy, Eq, Show)
 pub enum Fate {
     /// Another program had acted just before.

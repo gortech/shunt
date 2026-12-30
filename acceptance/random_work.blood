@@ -18,7 +18,7 @@ const NAMES: [str; 6] = ["a", "b", "dir/a", "dir/b", "dir/sub/c", "e f"]
 priv struct Drawing {
     r: std.rand.Rng
     folders: Vec<Story.Folder>
-    /// Contents get a new number each time, so that nobody confuses them.
+    /// The highest number of a content so far.
     last: u64 = 0
     is_large: bool = false
     depth: u64 = 0
@@ -42,12 +42,12 @@ priv fn drawn_content(mut d: Drawing) -> Content {
 priv fn drawn_path(mut d: Drawing) -> str { "${d.folders[number_below(mut d, d.folders.len())].path}/${NAMES[number_below(mut d, NAMES.len())]}" }
 
 priv fn drawn_folders(mut d: Drawing, kind: str) -> Vec<Story.Folder> {
-    let (address, source, two_sources) = match kind { "s3" => ("s3://b", "s3", true), "google" => ("gs://b", "google", true), "hub" => ("hf://datasets/o/n", "hub", true), _ => ("https://h.test", "site", false) }
+    let (address, two_sources) = (address_of(kind), kind != "site")
     let top = if one_in(mut d, 2) { address.clone() } else { "$address/d" }
     let out: Vec<Story.Folder> = []
     for path in if one_in(mut d, 3) { ["/one", "/two", "/three"].to_vec() } else { ["/one", "/two"].to_vec() } {
         let folder = Story.Folder {
-            path: path.clone(), source: source.clone()
+            path: path.clone(), source: kind.clone()
             // The same place, another way to write it, or a folder in it.
             address: match number_below(mut d, 6) { 0 => "$top/", 1 => "$top/dir", _ => top.clone() }
             in_pieces: one_in(mut d, 2), on_disk: one_in(mut d, 4), tries: 1 + number_below(mut d, 3).to_u32()
@@ -55,7 +55,7 @@ priv fn drawn_folders(mut d: Drawing, kind: str) -> Vec<Story.Folder> {
             writes: .Nothing, listing: false
         }
         if two_sources {
-            if one_in(mut d, 3) { folder.source = "$source too" }
+            if one_in(mut d, 3) { folder.source = "$kind too" }
             folder.writes = match number_below(mut d, 12) { 0 => .Nothing, 1 => .Add, 2 => .Replace, _ => .Delete }
             folder.strict = !one_in(mut d, 3)
             folder.listing = !one_in(mut d, 5)
@@ -152,7 +152,7 @@ pub fn random_work(kind: str, first: u64, count: u64, most: u64) -> Tally needs 
             let how = "Repeat it with: blood test \"acceptance.a random story at $kind breaks no rule\" --seed $seed\nThis is what is left of it when all that is not needed is taken away."
             tally.messages[tally.messages.len() - 1] = message_for(small, told_to_the_end(small), how)
         }
-        if ending.requests.any({ one => one > 0 }) { tally.counts.insert("${story.habit}", (tally.counts.lookup("${story.habit}") ?? 0) + 1) }
+        if ending.requests.any({ one => one > 0 }) { add_to(mut tally.counts, "${story.habit}", 1) }
     }
     tally
 }

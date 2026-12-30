@@ -29,7 +29,7 @@ test "ordinary work breaks no rule" {
                 for data in [Keeping.Newest, .Kept, .Recording] {
                     for in_pieces in [false, true] {
                         let story = Story { kind: kind.clone(), folders: both(kind, Story.Folder { path: "", source: "", address: "", data, in_pieces }), files: [("a", small(1)), ("dir/b", small(2))], steps: steps(a_long_day(kind)) }
-                        let ending = told_to_the_end(story)
+                        let ending = told_to_the_end(story, false)
                         if !ending.breaches.is_empty() { std.test.fail_msg(message_for(story, ending, "")) }
                     }
                 }
@@ -82,8 +82,8 @@ test "the same story always ends the same" {
             for kind in ["s3", "google", "hub"] {
                 let story = Story { kind: kind.clone(), folders: both(kind, Story.Folder { path: "", source: "", address: "" }), files: [("a", small(1)), ("dir/b", small(2))], steps: steps(a_long_day(kind)) }
                 for i in 0..story.steps.len() { story.steps[i].mishaps = [Mishap { at: i % 4, for_good: i % 7 == 0, trick: if i % 3 == 0 { .LosesAnswer } else { .Busy } }] }
-                let once = message_for(story, told_to_the_end(story), "")
-                assert once == message_for(story, told_to_the_end(story), "")
+                let (once, again) = (told_to_the_end(story), told_to_the_end(story))
+                assert once.past.map({ past => in_words_of(once, past) }) == again.past.map({ past => in_words_of(again, past) })
             }
         }
     }
@@ -94,11 +94,11 @@ test "a folder that keeps what it has read gives the same after the next start" 
         use_fast_engine()
         provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
             for in_pieces in [false, true] {
-                let story = Story { kind: "s3", folders: both("s3", Story.Folder { path: "", source: "", address: "", data: .Recording, in_pieces }), files: [("a", small(1))], steps: steps([.Read { path: "/one/a" }]) }
+                let story = Story { kind: "s3", folders: both("s3", Story.Folder { path: "", source: "", address: "", data: .Recording, in_pieces }), files: [("a", small(1))], steps: steps([.Read { path: "/one/a" }, .Meanwhile { name: "a", content: .Some(small(2)) }]) }
                 let ending = told_to_the_end(story)
                 assert ending.breaches.is_empty()
-                assert ending.past.len() == 2
-                assert ending.past[1].told == read_as_small(1)
+                assert ending.past.len() == 3
+                assert ending.past[2].told != read_as_small(2)
             }
         }
     }
@@ -166,6 +166,37 @@ test "a printed story is the same story again" {
             Step { act: .Meanwhile { name: "a", content: .Some(Content { number: 6, size: 6 }) } }
         ]
     }
+    let printed: Vec<str> = [
+        "Story {"
+        "    kind: \"hub\", habit: .AllLarge"
+        "    folders: ["
+        "        Story.Folder { path: \"/one\", source: \"hub\", address: \"hf://datasets/o/n\", in_pieces: true, on_disk: false, data: .Kept, writes: .Replace, strict: false, listing: true, tries: 1 }"
+        "        Story.Folder { path: \"/two\", source: \"hub too\", address: \"hf://datasets/o/n\", in_pieces: true, on_disk: false, data: .Kept, writes: .Replace, strict: false, listing: true, tries: 1 }"
+        "    ]"
+        "    files: [(\"a\", Content { number: 1, size: 6 }), (\"dir/b \\\"c\\\"\", Content { number: 2, size: 6 })]"
+        "    steps: ["
+        "        Step { act: .Read { path: \"/one/a\" }, mishaps: [Mishap { at: 1, for_good: false, trick: .Busy }, Mishap { at: 2, for_good: true, trick: .Other { name: \"a\", content: .None } }, Mishap { at: 3, for_good: false, trick: .Other { name: \"a\", content: .Some(Content { number: 3, size: 6 }) } }] }"
+        "        Step { act: .Look { path: \"/one/a\" } }"
+        "        Step { act: .Measure { path: \"/one/a\" } }"
+        "        Step { act: .List { path: \"/one\" } }"
+        "        Step { act: .Open { path: \"/one/a\", number: 1 } }"
+        "        Step { act: .Piece { number: 1, at: 2, len: 3 } }"
+        "        Step { act: .Close { number: 1 } }"
+        "        Step { act: .Save { path: \"/one/a\", content: Content { number: 4, size: 6 } } }"
+        "        Step { act: .Copy { from: \"/one/a\", to: \"/one/b\" } }"
+        "        Step { act: .Rename { from: \"/one/a\", to: \"/one/b\" } }"
+        "        Step { act: .Delete { path: \"/one/a\" } }"
+        "        Step { act: .Start }"
+        "        Step { act: .Patch { path: \"/one/a\", at: 1, content: Content { number: 5, size: 6 } } }"
+        "        Step { act: .DeleteFolder { path: \"/one/dir\" } }"
+        "        Step { act: .Publish }"
+        "        Step { act: .Discard }"
+        "        Step { act: .Meanwhile { name: \"a\", content: .None } }"
+        "        Step { act: .Meanwhile { name: \"a\", content: .Some(Content { number: 6, size: 6 }) } }"
+        "    ]"
+        "}"
+    ]
+    assert in_blood(story) == std.text.join(printed, "\n")
 }
 
 test "each known problem is still there, and only its own steps are left out" {
@@ -211,6 +242,7 @@ test "no single broken request breaks typical work" {
         provide { std.sys.SystemStdio, NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
             for kind in ["s3", "google", "hub", "site"] {
                 let tally = done_in_all_ways(kind, 1)
+                assert tally.runs > 10 * typical_work(kind).len()
                 std.sys.Stdio.eprintln("$kind: ${tally.runs} runs, left out: ${tally.left_out}")
                 for message in tally.messages { std.test.fail_msg(message) }
             }

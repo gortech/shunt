@@ -99,7 +99,7 @@ pub enum Told {
 @derive(Copy, Eq, Show)
 pub enum Habit {
     Usual
-    /// Another S3 service than Amazon. It takes only 16 parts, which stand for 1,000. The same holds for the next ones.
+    /// Another S3 service than Amazon. It takes only 16 parts, which stand for 1,000. The same holds for the next ones, up to `EndsRefusedUploads`.
     Elsewhere
     NoParts
     NoCopies
@@ -188,9 +188,11 @@ priv fn act_in_blood(act: Act) -> str {
     }
 }
 
-/// Two folders with two source names for one place.
+priv fn address_of(kind: str) -> str { match kind { "s3" => "s3://b", "google" => "gs://b", "hub" => "hf://datasets/o/n", _ => "https://h.test" } }
+
+/// Two folders with two source names for one place. A website has one, which is read-only.
 priv fn both(kind: str, like: Story.Folder) -> Vec<Story.Folder> {
-    let address = match kind { "s3" => "s3://b", "google" => "gs://b", "hub" => "hf://datasets/o/n", _ => "https://h.test" }
+    let address = address_of(kind)
     let one = Story.Folder { path: "/one", source: kind.clone(), address: address.clone(), ..like.clone() }
     if kind == "site" { return [Story.Folder { writes: .Nothing, listing: false, ..one }] }
     [one, Story.Folder { path: "/two", source: "$kind too", address, ..like.clone() }]
