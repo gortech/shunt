@@ -130,6 +130,12 @@ priv fn go_on(mut t: Telling, stage: Shared<Mutex<Stage>>) needs { std.tasks.Tas
             .Piece { number: file, .. } | .Close { number: file } if !t.open.contains(file) => continue,
             _ => (),
         }
+        if t.leaves_out && (Shared.with_mutex(stage) { mut s => leads_to_problem(t.memory, s.versions, s.moment, step.act) }) is .Some(problem) {
+            t.ending.left_out.push((t.before + number, problem))
+            // The set still has to end.
+            if !(step.act is .Publish) { continue }
+            step = Step { act: .Discard }
+        }
         let from = Shared.with_mutex(stage) { mut s => step_begins(mut s, step.mishaps) }
         let told: Told = match step.act {
             .Start => {

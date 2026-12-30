@@ -181,3 +181,40 @@ test "a printed story is the same story again" {
         ]
     }
 }
+
+test "each known problem is still there, and only its own steps are left out" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            for problem in known_problems() {
+                let ending = told_to_the_end(problem.story, false)
+                let rules = ending.breaches.map { one => one.rule }
+                if rules.is_empty() { std.test.fail_msg("This is corrected: ${problem.name}. Take it out of `known_problems.blood`, and put its story into the typical work.") }
+                if rules != problem.rules || ending.at != problem.at { std.test.fail_msg(message_for(problem.story, ending, problem.name)) }
+                let without = told_to_the_end(problem.story, true)
+                assert without.breaches.is_empty()
+                assert without.left_out.len() == 1
+                assert without.left_out[0].1 == problem.name
+            }
+        }
+    }
+}
+
+test "a step that only looks like a known problem is done" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            // The large file is still there, or the read worked, or the folders are one place.
+            for problem in known_problems()[..3].to_vec() {
+                let story = problem.story.clone()
+                match problem.at {
+                    2 => story.steps[1] = Step { act: .Look { path: "/one/a" } },
+                    _ => if story.steps[2].act is .Read { .. } { story.steps[2].mishaps = [] } else { story.folders[1].address = "s3://b/d" },
+                }
+                let ending = told_to_the_end(story, true)
+                if !ending.breaches.is_empty() { std.test.fail_msg(message_for(story, ending, problem.name)) }
+                assert ending.left_out.is_empty()
+            }
+        }
+    }
+}

@@ -72,6 +72,8 @@ pub struct Memory {
     /// Nobody told the program how its last change of these ended.
     priv unsure: Set<str> = Set.new()
     priv handles: Map<u64, Handle> = Map.new()
+    /// Files whose newest version shunt has met in a step that then failed, so that the program does not know it.
+    priv half_read: Set<str> = Set.new()
 }
 
 /// One step, as the server saw it: what was there at `from`, and all that came until `to`.
@@ -394,11 +396,28 @@ priv fn has_failed(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, name:
     if was_sent || is_there { let _ = m.unsure.insert(name.clone()) }
 }
 
+/// Notes what a step that wanted to read a file has met, but not shown.
+priv fn note_half_read(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, told: Told) {
+    let names = if act is .Piece { number, .. } && m.handles.get_view(number) is .Some(handle) { [handle.name.clone()].to_vec() } else { read_by(act).map { path => placed(m.folders, path).1 } }
+    for name in names {
+        if !(told is .Failed { is_missing: false, .. }) {
+            let _ = m.half_read.remove(name)
+            continue
+        }
+        for one in scene.asked {
+            if one.is_change || !one.about.contains(name) || one.fates.any({ fate => fate is .NeverArrived | .WasBusy | .AnswerLost }) { continue }
+            let met = at_moment(h, name, one.moment)
+            for i in 0..m.folders.len() { if seen_through(m, i, name) is .Some(known) && !known.versions.any({ seen => is_same_version(m.kind, h, name, seen, met) }) { let _ = m.half_read.insert(name.clone()) } }
+        }
+    }
+}
+
 /// Judges one step, and notes what the program has learned from it. No answer means that all is well.
 pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, told: Told) -> Vec<Breach> {
     let wrong: Vec<Breach> = []
     let top = m.levels.len() - 1
     if act is .Publish && top == 1 { return published_set(mut m, h, scene, told) }
+    note_half_read(mut m, h, scene, act, told)
     let wanted = wanted_by(m, h, scene, act)
     let names: Map<str, Vec<Option<Vec<u8>>>> = Map.new()
     // In a set, nothing is sent before the end.
