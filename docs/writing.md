@@ -153,7 +153,7 @@ the rules that are there:
 to delete or rename `s3:DeleteObject`. For services other than Amazon, it also needs `s3:ListMultipartUploadParts`.
 
 **Other services.** Amazon says in its manual that it checks for changes by others here, too. Any other service is tested
-before the first large file is sent, with an upload that is never finished. We tested MinIO, and it does all of this. If a
+before the first large file is sent, with an upload that is never finished. We tested MinIO and Scaleway, and they do all of this. If a
 service cannot copy parts safely, all parts are sent. If it does not check for changes, or the key may not list parts, every
 file goes in one request, and one of more than 5 GB is refused. The test cannot show whether a service checks that a new file
 is not there yet, so shunt looks once more directly before it finishes one.
@@ -171,6 +171,7 @@ shunt sends every change with a condition, such as "only if the file still has t
 so nobody can be faster. But not every service does:
 
 - **Amazon, Google and Hugging Face** say in their manuals that they check it for adding, replacing and deleting.
+- **Scaleway** checks it for all three. We tested this.
 - **MinIO** checks it for adding and replacing. We tested this. It ignores it for deleting.
 - **Other services** are tested by shunt when the program starts, with a request that must be refused. If one ignores
   the condition for replacing, or gives no clear answer, the program does not start, and an empty file such as
