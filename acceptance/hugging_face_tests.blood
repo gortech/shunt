@@ -85,7 +85,7 @@ priv fn report(token: str, data: shunt.Folder.Data) -> str needs { std.sys.Env, 
 @tag("huggingface")
 @timeout(ms: 1_200_000)
 test "a private Hugging Face repository is like a local folder, for a token that may read it" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { OnlyServer(hugging_face("SERVER")), http.Client.Reactor(hub_client(hugging_face("SERVER"))) } { provide { Rerouted(hugging_face("SERVER")) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } { provide { OnlyServer(hugging_face("SERVER")), http.Client.Reactor(hub_client(hugging_face("SERVER"))) } { provide { Rerouted(hugging_face("SERVER")) } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = tmp.join("files")?
@@ -173,7 +173,7 @@ priv fn same_there(files: Vec<(str, Option<Vec<u8>>)>) -> str needs { shunt.Cont
 @tag("huggingface")
 @timeout(ms: 1_200_000)
 test "a private Hugging Face repository is written to, one commit for each set" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { OnlyServer(hugging_face("SERVER")), http.Client.Reactor(hub_client(hugging_face("SERVER"))) } { provide { Rerouted(hugging_face("SERVER")) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } { provide { OnlyServer(hugging_face("SERVER")), http.Client.Reactor(hub_client(hugging_face("SERVER"))) } { provide { Rerouted(hugging_face("SERVER")) } {
         let tmp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let theirs = tmp.join("theirs")?
@@ -263,7 +263,7 @@ priv fn hub_differences(server: str) -> Vec<Difference> {
 @timeout(ms: 300_000)
 test "a private Hugging Face repository answers as we know it" {
     let server = provide { std.sys.SystemEnv } { hugging_face("SERVER") }
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { OnlyServer(server), http.Client.Reactor(hub_client(server)) } { provide { Rerouted(server) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } { provide { OnlyServer(server), http.Client.Reactor(hub_client(server)) } { provide { Rerouted(server) } {
         provide { Asking(if server.is_empty() { "Hugging Face" } else { "Hangar" }, hub_differences(server)), RealServer, Noted("hub") } { provide { http.Client.Stub(http.ClientStubConfig {}) } {
             let reader = hugging_face("READER")
             provide {
@@ -281,7 +281,7 @@ test "a private Hugging Face repository answers as we know it" {
 @timeout(ms: 600_000)
 test "a server for Hugging Face follows both sets of rules" {
     let server = provide { std.sys.SystemEnv } { hugging_face("SERVER") }
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } { provide { OnlyServer(server), http.Client.Reactor(hub_client(server)) } { provide { Rerouted(server) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited } { provide { OnlyServer(server), http.Client.Reactor(hub_client(server)) } { provide { Rerouted(server) } {
         let (repo, token) = (hugging_face("REPO"), hugging_face("TOKEN"))
         let address = "hf://datasets/$repo/rules"
         provide { RealServer } { provide { http.Client.Stub(http.ClientStubConfig {}) } {
@@ -316,7 +316,7 @@ priv fn compare(mut wrong: Vec<str>, op: str, move got: Result<str, std.sys.IoEr
 @tag("huggingface")
 @timeout(ms: 300_000)
 test "a bucket at Hugging Face's S3 service is read and written, also through its redirects" {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.Client.Live } {
         let keys = shunt.s3.Keys { id: hugging_face("S3_ID"), secret: std.Redacted.new(hugging_face("S3_SECRET")) }
         let config = shunt.s3.Config { endpoint: .Some(hugging_face("S3_SERVICE")), keys: .Some(keys.clone()), redirects: true }
         let want = std.sys.Fs.read(hugging_face("S3_FILE"))?

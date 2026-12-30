@@ -22,12 +22,12 @@ Package {
         Dep { name: "shunt.gcs", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/gcs" }, caps: $web }
         Dep { name: "shunt.hf", source: .Git { url: "file://$repo", rev: "$rev", path: "shunt/hf" }, caps: $web }
         Dep { name: "http", source: .Blood, caps: $web }
-        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
 PACKAGE

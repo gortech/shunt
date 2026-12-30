@@ -11,7 +11,9 @@
 - Websites and S3 rely on the server's strong `ETag`: a change the server does not report goes unnoticed. A
   website's compressed replies are refused.
 - Blood's TLS code is unaudited and supports only TLS 1.3. Website tokens, session tokens, gcloud logins, Google tokens
-  and Hugging Face tokens are sent over it. An S3 secret and the key in a key file are never sent.
+  and Hugging Face tokens are sent over it. An S3 secret and the key in a key file are never sent. Your program picks the
+  code: `tls.Unaudited` is written in Blood, and `tls.awslc` uses Amazon's AWS-LC, which is C code and needs `allow_ffi`.
+  How Blood connects to AWS-LC is unaudited too.
 - Locks in a writable folder work between the parts of one program, not between programs.
 - SQLite needs about 20 requests to open a database and 4 per query, so use a client that reuses connections,
   such as `http.Client.Live`. Reopen the database after it is replaced. Outside of a set, WAL mode works unless there is a
