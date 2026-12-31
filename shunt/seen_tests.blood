@@ -165,6 +165,97 @@ test "when a piece of an open file does not arrive, what was known before counts
     }
 }
 
+test "what a read-only folder has shown counts for a writable folder on the same place" {
+    for old in [Folder.Data.Newest, .Kept] {
+        for step in ["read", "exists", "list"] {
+            let server = serving_all(if step == "list" { [("other", "1")] } else { [("f", "seen")] })
+            defer Shared.release_mutex<Server>(move server)
+            let shows = Folder { path: "/shown", listing: true, data: old.clone(), ..data() }
+            provide { std.sys.MemFs, Folders([open_to(.Delete), shows]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                match step {
+                    "read" => assert text_at("/shown/f") == "seen",
+                    "exists" => assert std.sys.Fs.exists("/shown/f")?,
+                    _ => assert listed_at("/shown") == "other",
+                }
+                elsewhere(server, "f", .Some("theirs"))
+                assert (try std.sys.write_text("/data/f", "mine")).is_err() && why_not("/data/f") == .Some(.Source(.Changed))
+                assert at_source(server, "f") == .Some("theirs")
+            }
+        }
+    }
+}
+
+test "a read-only folder shows what a set has changed on the same place, and only there" {
+    let server = serving_all([("a", "1"), ("b", "2"), ("c", "3")])
+    defer Shared.release_mutex<Server>(move server)
+    let shows = Folder { path: "/shown", listing: true, ..data() }
+    let folders: Vec<Folder> = [open_to(.Delete), shows.clone(), Folder { path: "/kept", data: .Kept, ..shows.clone() }, Folder { path: "/near", source: "near", ..shows.clone() }, Folder { path: "/away", address: "x://other", ..shows }]
+    provide { std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
+                std.sys.write_text("/data/a", "new")?
+                std.sys.Fs.remove("/data/b")?
+                std.sys.Fs.rename("/data/c", "/data/d")?
+                for path in ["/shown", "/kept"] {
+                    assert text_at("$path/a") == "new" && std.sys.Fs.stat("$path/a")?.len == 3
+                    assert !std.sys.Fs.exists("$path/b")? && !std.sys.Fs.exists("$path/c")? && text_at("$path/d") == "3"
+                    assert listed_at(path) == "a d"
+                }
+                for path in ["/near", "/away"] { assert text_at("$path/a") == "1" && listed_at(path) == "a b c" }
+            }
+        }
+        dropped(move changes, move result)?
+        for path in ["/shown", "/kept"] { assert listed_at(path) == "a b c" && text_at("$path/a") == "1" }
+    }
+}
+
+test "a set does not have to go on with the old version of a read-only folder" {
+    for is_locked in [false, true] {
+        for order in ["/old/f /data/f", "/data/f /old/f", "/old/f"] {
+            let server = serving("f", "old")
+            defer Shared.release_mutex<Server>(move server)
+            provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed } {
+                let old = Folder { path: "/old", keep: .Folder("/kept"), data: if is_locked { .Recording("/data.lock") } else { .Kept }, ..data() }
+                provide { Folders([old.clone()]), Source.Scripted(server), Remote } { assert text_at("/old/f") == "old" }
+                elsewhere(server, "f", .Some("new"))
+                if is_locked { old.data = .Locked("/data.lock") }
+                provide { Folders([open_to(.Delete), old.clone()]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+                    let has_read_both = order.contains(" ")
+                    let changes = start()
+                    let result = try {
+                        provide { Unsent(changes.inside()) } {
+                            for _ in 0..2 { for path in order.split(" ") { assert text_at(path) == if path == "/old/f" { "old" } else { "new" } } }
+                            std.sys.write_text("/data/f", "mine")?
+                            assert text_at("/old/f") == if is_locked { "old" } else { "mine" }
+                        }
+                    }
+                    // Who has only got the old version knows nothing about the new one.
+                    assert published(move changes, move result)? == if has_read_both { [] } else { ["/data/f: changed"].to_vec() }
+                    assert at_source(server, "f") == .Some(if has_read_both { "mine" } else { "new" })
+                }
+            }
+        }
+    }
+}
+
+test "without a writable folder on the same place, shunt does not note what the program has seen" {
+    let server = serving("f", "1")
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    let shows = Folder { listing: true, ..data() }
+    let folders = checked_folders([shows.clone(), Folder { path: "/near", source: "near", writes: .Delete, ..shows.clone() }, Folder { path: "/away", address: "x://y2", writes: .Delete, ..shows }])?
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+        assert read_file(folders, log, state, 0, "read", "/data/f")? == bytes("1")
+        assert list_path(folders, log, state, 0, "list", "/data")?.len() == 1
+        assert !path_exists(folders, log, state, 0, "exists", "/data/none")?
+    }
+    assert Shared.with_mutex(state) { mut s => s.sets.get_view(0) is .Some(outside) && outside.seen.is_empty() && outside.listed.is_empty() }
+}
+
 /// While the first bytes of the file are on their way, another program saves it, and another task looks at it.
 priv layer Source.WhileFetching(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, server: Shared<Mutex<Server>>): Source needs { std.sys.Clock, std.sys.Fs, Source } {
     fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {

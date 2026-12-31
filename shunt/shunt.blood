@@ -317,5 +317,5 @@ priv fn place_of(folders: CheckedFolders, path: str) -> Option<(u64, Source.Plac
 }
 
 priv fn is_changed_name(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, path: str) -> bool {
-    place_of(folders, path) is .Some((_, file)) && (Shared.with_mutex(state) { mut s => overlay(s, set, file) is .Draft(_) | .Gone })
+    place_of(folders, path) is .Some((i, file)) && shows_changes(folders, i) && (Shared.with_mutex(state) { mut s => overlay(s, set, file) is .Draft(_) | .Gone })
 }

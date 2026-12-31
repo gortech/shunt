@@ -26,14 +26,6 @@ pub fn known_problems() -> Vec<Problem> {
     let (one, two) = (Content { number: 1, size: 6 }, Content { number: 2, size: 6 })
     [
         Problem {
-            name: "a read-only folder takes no part in sets, and what it shows does not count for another folder on the same place"
-            story: Story {
-                kind: "s3", folders: [Story.Folder { path: "/one", source: "s3", address: "s3://b/d" }, Story.Folder { path: "/two", source: "s3", address: "s3://b/d", writes: .Nothing }], files: [("d/a", one)]
-                steps: [Step { act: .Read { path: "/two/a" } }, Step { act: .Meanwhile { name: "d/a", content: .Some(two) } }, Step { act: .Save { path: "/one/a", content: Content { number: 3, size: 6 } } }]
-            }
-            at: 2, rules: [.NothingOverwritten], found: .Before(relies_on_read_only)
-        }
-        Problem {
             name: "a folder that may not be listed leaves empty folders in the listings of another one"
             story: Story {
                 kind: "s3", folders: [Story.Folder { path: "/one", source: "s3", address: "s3://b/d" }, Story.Folder { path: "/two", source: "s3", address: "s3://b/d", listing: false }]
@@ -155,17 +147,6 @@ priv fn touches(m: Memory, act: Act, noted: Set<str>) -> bool {
 priv fn changes_something(act: Act) -> bool { act is .Save { .. } | .Copy { .. } | .Rename { .. } | .Delete { .. } | .Patch { .. } | .DeleteFolder { .. } }
 
 priv fn saves_what_was_forgotten(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool { changes_something(act) && touches(m, act, m.forgotten) }
-
-priv fn relies_on_read_only(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool {
-    for path in paths_of(act) {
-        let (i, name) = placed(m.folders, path)
-        let source = m.folders[i].source.clone()
-        // In a set, a read-only folder shows neither what the set has changed nor what it has seen.
-        if m.levels.len() > 1 && m.folders[i].writes is .Nothing { return true }
-        if changes_something(act) && last_shown_by(m, source, name) is .Some(k) && m.folders[k].writes is .Nothing { return true }
-    }
-    false
-}
 
 priv fn lists_after_unlisted(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool {
     let .List { path } = act else { return false }

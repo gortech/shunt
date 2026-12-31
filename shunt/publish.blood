@@ -160,7 +160,9 @@ priv fn conflicts_with(s: State, parent: u64, changed: Vec<Node>) -> Vec<(Node, 
         return out
     }
     for node in changed {
-        let (now, is_open): (Option<Seen>, bool) = if around.nodes.get_view(object_key(node.file)) is .Some(theirs) { (.Some(state_of(s, theirs)), is_being_written(s, theirs.draft)) } else { (seen_in(around, node.file), false) }
+        // What may be old says nothing about what there is now.
+        let seen = answer_in(around, parent, node.file).and_then { move answer => if answer.is_old { .None } else { .Some(answer.seen.clone()) } }
+        let (now, is_open): (Option<Seen>, bool) = if around.nodes.get_view(object_key(node.file)) is .Some(theirs) { (.Some(state_of(s, theirs)), is_being_written(s, theirs.draft)) } else { (seen, false) }
         let is_same = if now is .Some(theirs) { same_seen(theirs, node.was) } else { true }
         if is_open || !is_same { out.push((node.clone(), .Source(.Changed))) }
     }

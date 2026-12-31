@@ -43,8 +43,6 @@ const NOT_YET: u64 = std.u64.MAX
 priv struct Listing {
     moment: u64
     names: Vec<str>
-    /// The number of the folder that showed it.
-    through: u64
     /// Of these, it shows what a set has done, and not what is at the server.
     unclear: Vec<str> = []
     /// When a folder showed it again without asking the server, or 0. shunt can take that for news, or not.
@@ -292,6 +290,18 @@ priv fn met_through(m: Memory, i: u64, name: str) -> Vec<u64> {
     out
 }
 
+/// "Where the program can change nothing, each read gives what is there then."
+priv fn takes_part(m: Memory, i: u64) -> bool {
+    let place = placed(m.folders, m.folders[i].path).1
+    for k in 0..m.folders.len() {
+        let other = placed(m.folders, m.folders[k].path).1
+        if !(m.folders[k].writes is .Nothing) && m.folders[k].source == m.folders[i].source && (is_in(place, other) || is_in(other, place)) { return true }
+    }
+    false
+}
+
+priv fn is_in(place: str, other: str) -> bool { other.is_empty() || "$place/".starts_with("$other/") }
+
 priv fn allowed(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name: str) -> Allowed {
     let out = Allowed {}
     let at = m.levels.len()
@@ -315,7 +325,7 @@ priv fn allowed(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name
     }
     if seen_from(m, h, i, name, 1) is .Some(known) {
         out.versions.append_cloned(known.versions)
-        if known.is_open { out.versions.append_move(during(h, name, scene.from, scene.to)) }
+        if known.is_open || !takes_part(m, i) { out.versions.append_move(during(h, name, scene.from, scene.to)) }
         return out
     }
     let kept: Option<Known> = if keeps_answers(m.folders[i]) { m.kept.lookup(by_keeper(m, i, name)) } else { .None }
@@ -634,19 +644,6 @@ priv fn note_piece(mut m: Memory, number: u64, has_arrived: bool) {
     m.levels[at].openings.insert(key, Opening { fails: !has_arrived, ..opening })
 }
 
-/// The number of the folder that has last shown a file, or that it is missing, among those with this source.
-priv fn last_shown_by(m: Memory, source: str, name: str) -> Option<u64> {
-    let last: Option<(u64, u64)> = .None
-    for i in 0..m.folders.len() {
-        if m.folders[i].source != source { continue }
-        if m.shown.lookup(by_folder(i, name)) is .Some(known) && (last is .None || (last ?? (0u64, 0u64)).0 < known.moment) { last = .Some((known.moment, i)) }
-    }
-    for level in m.levels {
-        if level.listed.lookup("$source ${std.path.parent(name) ?? ""}") is .Some(listing) && (m.folders[listing.through].writes is .Nothing || !listing.names.contains(std.path.file_name(name) ?? "")) && !listing.unclear.contains(std.path.file_name(name) ?? "") && (last is .None || (last ?? (0u64, 0u64)).0 < listing.moment) { last = .Some((listing.moment, listing.through)) }
-    }
-    last.map { move one => one.1 }
-}
-
 /// Notes which versions a step has met. Only after an error is that more than what the program knows.
 priv fn note_met(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, told: Told) {
     for path in paths_of(act) {
@@ -735,7 +732,7 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
                     for name in level.unsent.keys_view() { if (std.path.parent(name) ?? "") == folder { unclear.push(std.path.file_name(name) ?? "") } }
                     for name in level.maybe.keys_view() { if (std.path.parent(name) ?? "") == folder && !names.contains(std.path.file_name(name) ?? "") { unclear.push(std.path.file_name(name) ?? "") } }
                 }
-                m.levels[top].listed.insert(key, Listing { moment: if scene.asked.is_empty() { 0 } else { scene.to }, again: if scene.asked.is_empty() { scene.to } else { 0 }, names: names.clone(), through: i, unclear })
+                m.levels[top].listed.insert(key, Listing { moment: if scene.asked.is_empty() { 0 } else { scene.to }, again: if scene.asked.is_empty() { scene.to } else { 0 }, names: names.clone(), unclear })
             }
         },
         .Open { path, number } => {

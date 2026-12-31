@@ -88,7 +88,10 @@ fn add_month(rows: str) needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.t
   folders of another one. If it deletes or renames a file through one source, and writes a file with the same address and
   name through another one, `publish` refuses with `OtherSource`, and nothing is sent: if both were the same file, it would
   be gone. If these really are two files, write in one set, and delete in a second one.
-- A set keeps each file as it saw it first. If somebody else changes it meanwhile, publishing gives `Changed` for it.
+- A set keeps each file as it saw it first. If somebody else changes it meanwhile, publishing gives `Changed` for it. Where
+  the program can change nothing, through this folder or another one of the same source, each read gives what is there then.
+- A set also shows its changes in read-only folders of the same source on the same place. If such a folder keeps an old
+  version, or is `.Locked`, it goes on showing that version, and the set can still change the newest one.
 - Close every changed file before publishing. Otherwise nothing is sent.
 - If you catch an error inside, shunt does not know that a file is only half written, and sends it.
 - A set inside another one gives its changes to the outer one.
