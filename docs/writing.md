@@ -25,8 +25,8 @@ provide {
 and then your program saves its own: this fails with the reason `Changed`, and your colleague's file stays. What counts is
 the version that the program saw last. If it never looked at the file, that is the one from just before saving.
 
-A read that fails does not count. If the program read `index.json` before, then the next read breaks off, and it saves the
-file anyway, shunt still compares with the version that it read first. If it never got anything of the file, the save goes
+A read that fails does not count. Say the program has read `index.json`, a colleague saves a new one, and the program's next
+read breaks off. If it saves the file anyway, this fails with `Changed`. If it never got anything of the file, the save goes
 through: the program got an error, and decides itself what to do.
 
 - It works for `write`, `write_text`, `write_atomic`, `write_durable`, `AtomicFile`, copying one file, and with `.Delete`
@@ -90,8 +90,9 @@ fn add_month(rows: str) needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.t
   be gone. If these really are two files, write in one set, and delete in a second one.
 - A set keeps each file as it saw it first. If somebody else changes it meanwhile, publishing gives `Changed` for it. Where
   the program can change nothing, through this folder or another one of the same source, each read gives what is there then.
-- A set also shows its changes in read-only folders of the same source on the same place. If such a folder keeps an old
-  version, or is `.Locked`, it goes on showing that version, and the set can still change the newest one.
+- A set also shows its changes in read-only folders of the same source on the same place, except in `.Locked` ones. A file
+  that the set has not changed can be an old version in a folder with `.Kept` or `.Recording`. The set can still change the
+  newest one.
 - Close every changed file before publishing. Otherwise nothing is sent.
 - If you catch an error inside, shunt does not know that a file is only half written, and sends it.
 - A set inside another one gives its changes to the outer one.

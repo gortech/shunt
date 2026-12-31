@@ -57,6 +57,8 @@ priv struct Told {
     opened: Option<Answer> = .None
     /// The last piece of it did not arrive, so what was known before counts again.
     fails: bool = false
+    /// An earlier piece did. If nothing was known before, the version still counts.
+    has_piece: bool = false
 }
 
 /// A name that a set has changed.
@@ -155,7 +157,7 @@ priv fn seen_in(changes: ChangeSet, set: u64, file: Source.Place) -> Option<Seen
 /// What this set goes on with.
 priv fn met_in(changes: ChangeSet, set: u64, file: Source.Place) -> Option<Answer> { as_listed(changes, set, file, changes.met.lookup(object_key(file)), false) }
 
-priv fn latest(told: Told) -> Option<Answer> { if told.opened is .Some(_) && !told.fails { told.opened.clone() } else { told.whole.clone() } }
+priv fn latest(told: Told) -> Option<Answer> { if told.opened is .Some(_) && (!told.fails || (told.has_piece && told.whole is .None)) { told.opened.clone() } else { told.whole.clone() } }
 
 /// `itself` is an answer about the file alone, and `takes_old` says whether an old listing counts beside it.
 priv fn as_listed(changes: ChangeSet, set: u64, file: Source.Place, move itself: Option<Answer>, takes_old: bool) -> Option<Answer> {
@@ -240,6 +242,7 @@ priv fn folders_above(file: Source.Place) -> Vec<Source.Place> {
 priv fn all_above(file: Source.Place) -> Vec<Source.Place> {
     let path = object_path(file)
     let start = if (try std.text.find(path, "://")) is .Ok(at) { at + 3 } else { 0 }
+    while path[start..].starts_with("/") { start += 1 }
     let parts = path[start..].clone().split("/")
     let top = Source.Place { address: "${path[..start]}${parts[0]}", name: std.text.join(parts[1..].to_vec(), "/"), ..file.clone() }
     let out = folders_above(top)
@@ -297,8 +300,9 @@ priv fn takes_place_of(first: Answer, seen: Seen, is_old: bool) -> bool { (first
 priv fn with_answer(told: Told, answer: Answer, opens: bool) -> Told {
     if opens {
         // Whoever opens the same version again does not know more than before.
-        let before = if told.opened is .Some(other) && same_seen(other.seen, answer.seen) { told.whole.clone() } else { latest(told) }
-        if !(before is .Some(whole) && same_seen(whole.seen, answer.seen)) { return Told { whole: before, opened: .Some(answer.clone()) } }
+        let is_again = told.opened is .Some(other) && same_seen(other.seen, answer.seen)
+        let before = if is_again { told.whole.clone() } else { latest(told) }
+        if !(before is .Some(whole) && same_seen(whole.seen, answer.seen)) { return Told { fails: is_again && told.fails && before is .Some(_), has_piece: is_again && told.has_piece, whole: before, opened: .Some(answer.clone()) } }
     }
     Told { whole: .Some(answer.clone()) }
 }
@@ -331,7 +335,10 @@ priv fn tell_piece(state: Shared<Mutex<State>>, opened: Opened, has_arrived: boo
             let parent: u64 = 0
             let _ = s.sets.modify(at) { mut changes =>
                 parent = changes.parent
-                let _ = changes.seen.modify(shows.object) { mut told => if told.opened is .Some(answer) && same_seen(answer.seen, version) { told.fails = !has_arrived } }
+                let _ = changes.seen.modify(shows.object) { mut told => if told.opened is .Some(answer) && same_seen(answer.seen, version) {
+                    told.fails = !has_arrived
+                    told.has_piece = told.has_piece || has_arrived
+                } }
                 if opened.draft is .None { return }
                 let _ = changes.nodes.modify(shows.object) { mut own =>
                     let .Some(before) = own.before.clone() else { return }
@@ -404,7 +411,7 @@ priv fn pass_on(mut s: State, ended: ChangeSet) {
             if told.opened is .Some(answer) {
                 // A piece that did not arrive in the set takes nothing away from what is known around it.
                 let is_known = told.fails && latest(known) is .Some(other) && same_seen(other.seen, answer.seen)
-                if !is_known && counts_more(at, last, answer) { known = Told { fails: told.fails, ..with_answer(known, answer, true) } }
+                if !is_known && counts_more(at, last, answer) { known = Told { fails: told.fails, has_piece: told.has_piece, ..with_answer(known, answer, true) } }
             }
             if latest(known) is .Some(_) || known.opened is .Some(_) { around.seen.insert(key.clone(), known) }
         }

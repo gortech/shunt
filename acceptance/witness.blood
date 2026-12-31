@@ -58,6 +58,8 @@ priv struct Level {
     listed: Map<str, Listing> = Map.new()
     /// What the set makes of each file: one of these contents, or nothing.
     unsent: Map<str, Vec<Option<Vec<u8>>>> = Map.new()
+    /// The last change through each source alone, by source and name.
+    by_each: Map<str, Vec<Option<Vec<u8>>>> = Map.new()
     /// The same for a step that failed, so that the set may have it or not.
     maybe: Map<str, Vec<Option<Vec<u8>>>> = Map.new()
     /// Renamed files that were at the server, with the old name first.
@@ -75,6 +77,8 @@ priv struct Opening {
     /// This counts again when a piece does not arrive, until a later one does.
     before: Option<Known>
     fails: bool = false
+    /// An earlier piece did arrive. If nothing was known before, the version still counts.
+    has_piece: bool = false
 }
 
 priv struct Handle {
@@ -289,8 +293,9 @@ priv fn met_through(m: Memory, i: u64, name: str) -> Vec<u64> {
     out
 }
 
-/// "Where the program can change nothing, each read gives what is there then."
+/// "Where the program can change nothing, each read gives what is there then", and a read-only folder can keep an old version.
 priv fn takes_part(m: Memory, i: u64) -> bool {
+    if m.folders[i].writes is .Nothing && keeps_answers(m.folders[i]) { return false }
     let place = placed(m.folders, m.folders[i].path).1
     for k in 0..m.folders.len() {
         let other = placed(m.folders, m.folders[k].path).1
@@ -326,7 +331,7 @@ priv fn allowed(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name
         out.versions.append_cloned(known.versions)
         if known.is_open || !takes_part(m, i) { out.versions.append_move(during(h, name, scene.from, scene.to)) }
         // It can be from a listing that shows a change through another source.
-        if !known.is_open { return out }
+        if !known.is_open && takes_part(m, i) { return out }
     }
     let kept: Option<Known> = if keeps_answers(m.folders[i]) { m.kept.lookup(by_keeper(m, i, name)) } else { .None }
     if kept is .Some(known) { out.versions.append_cloned(known.versions) }
@@ -603,8 +608,15 @@ priv fn note_failure(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, nam
 
 priv fn is_from_same_answer(one: Option<Known>, other: Option<Known>) -> bool { if one is .Some(a) && other is .Some(b) { a.moment == b.moment && a.versions == b.versions } else { one is .None && other is .None } }
 
-/// Whether nothing else was said about the file since it was opened.
-priv fn is_current(opening: Opening, known: Option<Known>) -> bool { is_from_same_answer(known, if opening.fails { opening.before } else { .Some(opening.known.clone()) }) }
+/// What the program knows of a file that it has opened, if nothing else was said about it since.
+priv fn known_by(opening: Opening) -> Option<Known> { if !opening.fails || (opening.has_piece && opening.before is .None) { .Some(opening.known.clone()) } else { opening.before.clone() } }
+
+priv fn is_current(opening: Opening, known: Option<Known>) -> bool { is_from_same_answer(known, known_by(opening)) }
+
+priv fn put_opening(mut m: Memory, at: u64, key: str, opening: Opening) {
+    if known_by(opening) is .Some(known) { m.levels[at].seen.insert(key.clone(), known.clone()) } else { let _ = m.levels[at].seen.remove(key) }
+    m.levels[at].openings.insert(key.clone(), opening.clone())
+}
 
 /// Notes that a file was opened in pieces. `before` is what the program knew until then.
 priv fn note_opened(mut m: Memory, h: Map<str, Vec<Version>>, number: u64, key: str, name: str, before: Option<Known>) {
@@ -612,7 +624,7 @@ priv fn note_opened(mut m: Memory, h: Map<str, Vec<Version>>, number: u64, key: 
     let .Some(now) = m.levels[top].seen.lookup(key) else { return }
     // Whoever opens the same version again does not know more than before.
     if m.levels[top].openings.lookup(key) is .Some(old) && old.known.versions == now.versions && is_current(old, before) {
-        m.levels[top].openings.insert(key.clone(), Opening { known: now.clone(), before: old.before })
+        put_opening(mut m, top, key, Opening { known: now.clone(), fails: old.fails && old.before is .Some(_), ..old })
     } else {
         let is_same = before is .Some(last) && last.versions.any { one => now.versions.any { other => is_same_version(m.kind, h, name, one, other) } }
         let known_before = before.clone()
@@ -623,8 +635,9 @@ priv fn note_opened(mut m: Memory, h: Map<str, Vec<Version>>, number: u64, key: 
             let either = old.before ?? Known { versions: [], moment: now.moment }
             either.versions.append_cloned(now.versions)
             known_before = .Some(Known { is_open: true, ..either })
+            if old.fails && known_before is .Some(known) { now = known.clone() }
         }
-        m.levels[top].openings.insert(key.clone(), Opening { known: now.clone(), before: known_before })
+        put_opening(mut m, top, key, Opening { known: now.clone(), before: known_before })
     }
     let _ = m.handles.modify(number) { mut handle => handle.opens = .Some((top, key.clone(), now.versions.clone())) }
 }
@@ -635,15 +648,11 @@ priv fn note_piece(mut m: Memory, number: u64, has_arrived: bool) {
     let .Some((at, key, versions)) = handle.opens.clone() else { return }
     if at >= m.levels.len() { return }
     let .Some(opening) = m.levels[at].openings.lookup(key) else { return }
-    if opening.known.versions != versions || opening.fails != has_arrived || !is_current(opening, m.levels[at].seen.lookup(key)) { return }
+    if opening.known.versions != versions || !is_current(opening, m.levels[at].seen.lookup(key)) { return }
     let place = by_folder(handle.folder, handle.names[0])
-    if !has_arrived { for version in versions { m.met.insert(place.clone(), with_version(m.met.lookup(place), version, opening.known.moment)) } }
-    let counts = if has_arrived { Option<Known>.Some(opening.known.clone()) } else { opening.before.clone() }
-    if counts is .Some(again) { m.levels[at].seen.insert(key.clone(), again.clone()) } else { let _ = m.levels[at].seen.remove(key) }
-    m.levels[at].openings.insert(key, Opening { fails: !has_arrived, ..opening })
+    if !has_arrived && !opening.fails { for version in versions { m.met.insert(place.clone(), with_version(m.met.lookup(place), version, opening.known.moment)) } }
+    put_opening(mut m, at, key, Opening { fails: !has_arrived, has_piece: opening.has_piece || has_arrived, ..opening })
 }
-
-priv fn changes_something(act: Act) -> bool { act is .Save { .. } | .Copy { .. } | .Rename { .. } | .Delete { .. } | .Patch { .. } | .DeleteFolder { .. } }
 
 /// Notes which versions a step has met. Only after an error is that more than what the program knows.
 priv fn note_met(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, told: Told) {
@@ -823,6 +832,7 @@ priv fn keep_unsent(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u
         m.levels[top].seen.insert(key, Known { versions: known.versions.clone(), moment: known.moment, is_silent: true })
     }
     put_unsent(mut m, top, i, name, contents)
+    m.levels[top].by_each.insert(by_source(m, i, name), contents.clone())
     let folders = (m.levels[top].through.lookup(name) ?? []).filter { k => k != i }
     folders.push(i)
     m.levels[top].through.insert(name.clone(), folders)
@@ -927,7 +937,7 @@ priv fn hand_over(mut m: Memory, to: u64, key: str, known: Known) {
 
 /// The changes of a set go to the one around it, or nowhere. What the program has seen stays.
 priv fn end_level(mut m: Memory, h: Map<str, Vec<Version>>, is_published: bool) {
-    let Level { seen, listed, unsent, maybe, moves, origins, through, .. } = m.levels.pop() catch { _ => return }
+    let Level { seen, listed, unsent, by_each, maybe, moves, origins, through, .. } = m.levels.pop() catch { _ => return }
     let top = m.levels.len() - 1
     for (key, one) in listed.into_entries() {
         let is_newer = match m.levels[top].listed.lookup(key) { .Some(old) => top == 0 && old.moment < one.moment, .None => true }
@@ -954,6 +964,7 @@ priv fn end_level(mut m: Memory, h: Map<str, Vec<Version>>, is_published: bool) 
             if m.levels[top].seen.lookup(key) is .Some(known) && known.is_silent { m.levels[top].seen.insert(key, Known { is_open: true, ..known }) }
         } else { put_unsent(mut m, top, through_first(m.levels[top].through, name), name, contents) }
     }
+    for (key, contents) in by_each.into_entries() { m.levels[top].by_each.insert(key.clone(), contents.clone()) }
     for (name, contents) in maybe.into_entries() { for one in contents { add_maybe(mut m, name, one) } }
     for (name, all) in origins.into_entries() { for from in all { m.levels[top].origins.push_entry(name.clone(), from.clone()) } }
     m.levels[top].moves.append_move(moves)
@@ -966,6 +977,18 @@ priv fn may_know(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64,
     let open = Known { is_open: true, ..known }
     m.levels[0].seen.insert(by_source(m, i, name), open.clone())
     open
+}
+
+/// Whether the set certainly deletes this file through one source, and writes it through another one.
+priv fn deletes_and_writes(m: Memory, h: Map<str, Vec<Version>>, name: str) -> bool {
+    if m.unclear.contains(name) { return false }
+    let (deletes, writes) = (false, false)
+    for i in 0..m.folders.len() {
+        let .Some(made) = m.levels[1].by_each.lookup(by_source(m, i, name)) else { continue }
+        // What the set has made itself, or what was never there, needs no deletion.
+        if made == [.None] { deletes = deletes || (seen_through(m, h, i, name) is .Some(known) && !known.is_open && known.versions.all { one => is_there_at(h, name, one) }) } else if !made.is_empty() && !made.contains(.None) { writes = true }
+    }
+    deletes && writes
 }
 
 /// The end of the outermost set, when everything is sent.
@@ -993,6 +1016,9 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
         }
     }
     let sent = h.keys().filter { name => !name.contains(".shunt-check") && (h.lookup(name) ?? []).any { one => is_from_shunt_in(one, scene) } }
+    // "If it deletes or renames a file through one source, and writes a file with the same address and name through another
+    // one, `publish` refuses with `OtherSource`, and nothing is sent."
+    for name in wanted.keys() { if deletes_and_writes(m, h, name) && (!sent.is_empty() || !(told is .Failed { .. })) { wrong.push(Breach { rule: .NothingGone, text: "the set deletes $name through one source and writes it through another one, and publishing does not refuse that" }) } }
     if m.kind == "hub" {
         // "All files arrive in one commit, or none of them does."
         let sources: Set<str> = Set.new()

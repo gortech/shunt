@@ -62,7 +62,7 @@ Besides [the reasons from the source](#when-something-fails), these can come up:
 | `BothNames` | A renamed file is there under its new name, and the old one can still be there, too. | Look at the old one. If it is there and nobody has saved it again, delete it. |
 | `OtherSource` | A file cannot be renamed between two sources. Or a set deletes a file through one source and writes it through another one at the same address, so nothing was sent. | Copy it, and delete the old one only if these are two files. In the second case, do that in two sets. |
 | `StillOpen` | A changed file was still open for writing, so nothing was sent. | Close it before publishing. |
-| `Held` | The file was not sent, because another one that belongs to it or must come first did not arrive. Or files swapped their names, which only Hugging Face can do safely, within one repository. | Look at the reason of the other file. Swap names in two sets. |
+| `Held` | The file was not sent, because another one that belongs to it or must come first did not arrive. Or files swapped their names, which only Hugging Face can do safely, within one repository. Or another file of the set failed with `OtherSource`, so nothing was sent. | Look at the reason of the other file. Swap names in two sets. |
 | `SetIsOver` | The set was already published or discarded. | Start a new one. |
 | `Exists` | A file or folder with this name is in the way. | Choose another name. |
 | `NoVersion` | The source gives no version, so shunt could not notice other changes. | Delete the file there and add it again. |

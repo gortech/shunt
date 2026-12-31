@@ -214,7 +214,7 @@ priv fn made_up_problem() -> Problem {
             kind: "s3", habit: .ReplacesAnyVersion, folders: twice_at_s3("s3://b/d", "s3"), files: [("d/a", small(1))]
             steps: [Step { act: .Read { path: "/one/a" } }, Step { act: .Save { path: "/one/a", content: Content { number: 3, size: 7 } }, mishaps: [theirs] }]
         }
-        at: 1, rules: [.NothingOverwritten], leads_to: saves_there
+        at: 1, rules: [.NothingOverwritten], found: .Before(saves_there)
     }
 }
 

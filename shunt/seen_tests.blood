@@ -152,6 +152,13 @@ test "when a piece of an open file does not arrive, what was known before counts
             ("read, theirs, open, open, cut, piece of 1, piece of 2, save", "changed")
             ("gone, look, theirs, open, cut, piece of 1, save", "changed")
             ("open, cut, piece of 1, save", "arrived")
+            ("read, theirs, open, cut, piece of 1, open, save", "changed")
+            ("read, theirs, open, cut, piece of 1, whole, open, piece of 2, save", "arrived")
+            // What has arrived before was seen, too.
+            ("open, open, piece of 1, theirs, cut, piece of 2, save", "changed")
+            ("open, open, piece of 1, theirs, cut, piece of 2, delete", "changed")
+            ("start, open, open, piece of 1, theirs, cut, piece of 2, give up, save", "changed")
+            ("open, cut, piece of 1, whole, open, theirs, save", "changed")
             // The program's own save, and a whole read, count more than a file that is still open.
             ("open, save, cut, piece of 1, save", "arrived")
             ("start, open, read, cut, piece of 1, theirs, look, save, publish", "changed")
@@ -235,6 +242,33 @@ test "a set does not have to go on with the old version of a read-only folder" {
                     assert at_source(server, "f") == .Some(if has_read_both { "mine" } else { "new" })
                 }
             }
+        }
+    }
+}
+
+test "an old version that a set has shown does not stop a set in it" {
+    let server = serving("f", "old")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed } {
+        let old = Folder { path: "/old", data: .Kept, keep: .Folder("/kept"), ..data() }
+        provide { Folders([old.clone()]), Source.Scripted(server), Remote } { assert text_at("/old/f") == "old" }
+        elsewhere(server, "f", .Some("new"))
+        provide { Folders([open_to(.Delete), old]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+            let outer = start()
+            let result = try {
+                provide { Unsent(outer.inside()) } {
+                    assert text_at("/old/f") == "old"
+                    let inner = start()
+                    let saved = try {
+                        provide { Unsent(inner.inside()) } {
+                            assert text_at("/data/f") == "new"
+                            std.sys.write_text("/data/f", "mine")?
+                        }
+                    }
+                    assert published(move inner, move saved)?.is_empty()
+                }
+            }
+            assert published(move outer, move result)?.is_empty() && at_source(server, "f") == .Some("mine")
         }
     }
 }
