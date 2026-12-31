@@ -372,7 +372,7 @@ test "of two answers about one file, a set relies on the first and other code on
     let other = Source.Place { name: "dir/g", ..file.clone() }
     for names in ["f", "f g"] {
         let entries = names.split(" ").map { name => Source.Entry { name: name.clone(), is_folder: false } }
-        for at in [0u64, set] { tell_listing(state, at, above(file), entries, entries, 0, false) }
+        for at in [0u64, set] { tell_listing(state, at, above(file), entries, 0, 0) }
     }
     assert Shared.with_mutex(state) { mut s => relied_on(s, set, other) } == .Some(.Missing)
     assert Shared.with_mutex(state) { mut s => relied_on(s, 0, other) } is .None

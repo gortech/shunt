@@ -317,7 +317,7 @@ priv fn remove_one(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
         _ => (),
     }
     // Only looking for a folder: what the program has seen of the file stays as it is.
-    if folder.listing && over is .Nothing && (try look(folders, log, state, op, path)) is .Ok(.Folder(_)) { return remove_empty(folder, log, state, set, op, path, file)? }
+    if folder.listing && over is .Nothing | .NoFile && (try look(folders, log, state, op, path)) is .Ok(.Folder(_)) { return remove_empty(folder, log, state, set, op, path, file)? }
     if set == 0 { return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, load: .Gone })? }
     let was_known = (Shared.with_mutex(state) { mut s => relied_on(s, set, file) }) is .Some(_)
     let node = gone_node(folders, log, state, set, op, path, i, file)?
@@ -325,7 +325,7 @@ priv fn remove_one(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
         // Another program can have added it since the program looked.
         let now = if was_known { there_now(folder, file) catch { failure => fail failure_as_told(log, op, path, folder, failure) } } else { Option<Source.Described>.None }
         if now is .Some(_) { fail source_failed(log, op, path, folder, .Changed) }
-        meet(state, set, file, .Missing, since)
+        meet(state, set, file, .Missing, since, !folder.listing)
         fail source_failed(log, op, path, folder, .Missing)
     }
     let _ = put_names(log, state, op, path, set, [node], [], .None)?

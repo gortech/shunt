@@ -45,8 +45,8 @@ priv struct Listing {
     names: Vec<str>
     /// Of these, it shows what a set has done, and not what is at the server.
     unclear: Vec<str> = []
-    /// When a folder showed it again without asking the server, or 0. shunt can take that for news, or not.
-    again: u64 = 0
+    /// Of these, the program knew something newer than what the folder remembered.
+    silent: Vec<str> = []
 }
 
 /// What the program knows and wants in one set. The first level is outside of all sets.
@@ -115,8 +115,6 @@ pub struct Memory {
     priv looked: Map<str, Vec<u64>> = Map.new()
     /// When a folder that keeps its answers has last asked for each listing.
     priv remembered: Map<str, u64> = Map.new()
-    /// Files that a listing has shown as missing, before a set that has made them was given up.
-    priv forgotten: Set<str> = Set.new()
 }
 
 /// One step, as the server saw it: what was there at `from`, and all that came until `to`.
@@ -199,12 +197,12 @@ priv fn seen_from(m: Memory, h: Map<str, Vec<Version>>, i: u64, name: str, lowes
         if !name.is_empty() && m.levels[at].listed.lookup(by_source(m, i, std.path.parent(name) ?? "")) is .Some(listing) {
             let leaf = std.path.file_name(name) ?? ""
             let last = if itself is .Some(known) { known.moment } else { 0u64 }
-            if last < listing.moment && !listing.unclear.contains(leaf) {
+            if last >= listing.moment || listing.silent.contains(leaf) { () } else if !listing.unclear.contains(leaf) {
                 // A listing says of each name that it does not have that it is missing.
                 if !listing.names.contains(leaf) { return .Some(Known { versions: [NOT_YET], moment: listing.moment }) }
                 is_listed = true
-            } else if last < listing.moment || (listing.again > 0 && last <= listing.again) {
-                if listing.names.contains(leaf) || listing.unclear.contains(leaf) { may_be_listed = true }
+            } else {
+                may_be_listed = true
                 if !listing.names.contains(leaf) { may_be_missing = true }
             }
         }
@@ -587,7 +585,6 @@ priv fn note_change(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u
             m.kept.insert(key, old)
         }
     }
-    let _ = m.forgotten.remove(by_source(m, i, name))
     let _ = m.unsure.remove(name)
 }
 
@@ -678,10 +675,6 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
     if act is .Publish && top == 1 { return published_set(mut m, h, scene, told) }
     defer note_met(mut m, h, scene, act, told)
     if act is .Piece { number, .. } && !(told is .Bytes(bytes) && bytes.is_empty()) { note_piece(mut m, number, told is .Bytes(_)) }
-    for path in paths_of(act) {
-        let key = by_source(m, placed(m.folders, path).0, placed(m.folders, path).1)
-        if !(told is .Failed { is_missing: false, .. }) { let _ = m.forgotten.remove(key) }
-    }
     // A read that failed shows nothing, and makes nothing unclear.
     defer { if changes_something(act) && told is .Failed { is_missing: false, .. } { for path in paths_of(act) { let _ = m.unclear.insert(placed(m.folders, path).1.clone()) } } }
     let wanted = wanted_by(m, h, scene, act)
@@ -724,15 +717,19 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
             let (i, folder) = placed(m.folders, path)
             let key = by_source(m, i, folder)
             if !scene.asked.is_empty() && keeps_answers(m.folders[i]) { m.remembered.insert(by_keeper(m, i, folder), scene.to) }
-            if scene.asked.is_empty() && m.levels[top].listed.lookup(key) is .Some(old) {
-                m.levels[top].listed.insert(key, Listing { again: scene.to, ..old })
-            } else if top == 0 || !m.levels[top].listed.contains(key) {
+            let moment = if scene.asked.is_empty() { m.remembered.lookup(by_keeper(m, i, folder)) ?? 0 } else { scene.to }
+            if if m.levels[top].listed.lookup(key) is .Some(old) { top == 0 && old.moment <= moment } else { true } {
                 let unclear: Vec<str> = []
                 for level in m.levels {
                     for name in level.unsent.keys_view() { if (std.path.parent(name) ?? "") == folder { unclear.push(std.path.file_name(name) ?? "") } }
                     for name in level.maybe.keys_view() { if (std.path.parent(name) ?? "") == folder && !names.contains(std.path.file_name(name) ?? "") { unclear.push(std.path.file_name(name) ?? "") } }
                 }
-                m.levels[top].listed.insert(key, Listing { moment: if scene.asked.is_empty() { 0 } else { scene.to }, again: if scene.asked.is_empty() { scene.to } else { 0 }, names: names.clone(), unclear })
+                let silent: Vec<str> = []
+                for level in m.levels { for (one, known) in level.seen.entries() { if known.moment > moment && one.starts_with("${m.folders[i].source} ") {
+                    let name = one[m.folders[i].source.len() + 1..].clone()
+                    if (std.path.parent(name) ?? "") == folder { silent.push(std.path.file_name(name) ?? "") }
+                } } }
+                m.levels[top].listed.insert(key, Listing { moment, names: names.clone(), unclear, silent })
             }
         },
         .Open { path, number } => {
@@ -929,7 +926,6 @@ priv fn end_level(mut m: Memory, h: Map<str, Vec<Version>>, is_published: bool) 
     let Level { seen, listed, unsent, maybe, moves, origins, through, .. } = m.levels.pop() catch { _ => return }
     let top = m.levels.len() - 1
     for (key, one) in listed.into_entries() {
-        if m.levels[top].listed.lookup(key) is .Some(old) { for name in one.unclear { if !old.names.contains(name) { let _ = m.forgotten.insert(if key.ends_with(" ") { "$key$name" } else { "$key/$name" }) } } }
         let is_newer = match m.levels[top].listed.lookup(key) { .Some(old) => top == 0 && old.moment < one.moment, .None => true }
         if is_newer { m.levels[top].listed.insert(key.clone(), one.clone()) }
     }

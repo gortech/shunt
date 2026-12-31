@@ -45,6 +45,8 @@ priv struct Answer {
     seen: Seen
     /// It comes from a folder that [[may_be_old]]. In a set, an answer of any other folder takes its place.
     is_old: bool = false
+    /// "Missing" from a folder without `listing`: there can be a folder with this name.
+    only_file: bool = false
 }
 
 /// What a program has got of one file, which its next change relies on.
@@ -72,10 +74,14 @@ priv struct Node {
 }
 
 priv struct Listed {
-    event: u64
+    /// The number of the moment when the source was asked, which can be long before the program got it. 0 is before the
+    /// program started.
+    asked: u64
+    /// What the source had.
     entries: Vec<Source.Entry>
-    /// The names in `entries`, and those of unsent files that the program saw there.
     names: Set<str>
+    /// The listing says nothing about these names in the sets inside this one: it has changed them, or knows something newer.
+    changed: Map<str, u64>
     /// The same as for an [[Answer]].
     is_old: bool = false
 }
@@ -102,6 +108,8 @@ priv enum Overlay {
     Gone
     /// The source did not have it.
     Missing
+    /// The source did not have such a file. Nobody has asked whether there is a folder.
+    NoFile
     Known(Source.Described)
     Nothing
     Closed
@@ -117,9 +125,9 @@ priv fn overlay(s: State, set: u64, file: Source.Place) -> Overlay {
         if changes.nodes.get_view(key) is .Some(node) { return if node.draft is .Some(id) { .Draft(id) } else { .Gone } }
         if made == .Some(false) { return .Gone }
         if at == 0 { return .Nothing }
-        match met_in(changes, file) {
-            .Some(.Missing) => return .Missing,
-            .Some(.There(known)) => return .Known(known),
+        match met_in(changes, at, file) {
+            .Some(Answer { seen: .Missing, only_file, .. }) => return if only_file { .NoFile } else { .Missing },
+            .Some(Answer { seen: .There(known), .. }) => return .Known(known),
             _ => (),
         }
         at = changes.parent
@@ -130,28 +138,37 @@ priv fn overlay(s: State, set: u64, file: Source.Place) -> Overlay {
 priv fn answer_in(changes: ChangeSet, set: u64, file: Source.Place) -> Option<Answer> {
     let itself = changes.seen.get_view(object_key(file)).and_then { move told => latest(told) }
     let takes_old = set == 0 || !(itself is .Some(known) && !known.is_old)
-    as_listed(changes, file, move itself, takes_old)
+    as_listed(changes, set, file, move itself, takes_old)
 }
 
 priv fn seen_in(changes: ChangeSet, set: u64, file: Source.Place) -> Option<Seen> { answer_in(changes, set, file).map { move answer => answer.seen } }
 
 /// What this set goes on with.
-priv fn met_in(changes: ChangeSet, file: Source.Place) -> Option<Seen> { as_listed(changes, file, changes.met.lookup(object_key(file)), false).map { move answer => answer.seen } }
+priv fn met_in(changes: ChangeSet, set: u64, file: Source.Place) -> Option<Answer> { as_listed(changes, set, file, changes.met.lookup(object_key(file)), false) }
 
 priv fn latest(told: Told) -> Option<Answer> { if told.opened is .Some(_) && !told.fails { told.opened.clone() } else { told.whole.clone() } }
 
 /// `itself` is an answer about the file alone, and `takes_old` says whether an old listing counts beside it.
-priv fn as_listed(changes: ChangeSet, file: Source.Place, move itself: Option<Answer>, takes_old: bool) -> Option<Answer> {
+priv fn as_listed(changes: ChangeSet, set: u64, file: Source.Place, move itself: Option<Answer>, takes_old: bool) -> Option<Answer> {
+    let .Some(listed) = in_listing(changes, set, file) else { return move itself }
+    if (listed.is_old && !takes_old) || (itself is .Some(known) && known.event > listed.asked) { return move itself }
+    if !listed.is_there { return .Some(Answer { event: listed.asked, seen: .Missing, is_old: listed.is_old }) }
+    if itself is .Some(known) && known.seen is .Missing { .None } else { move itself }
+}
+
+/// What a listing says about one name.
+priv struct InListing {
+    asked: u64
+    is_there: bool
+    is_old: bool
+}
+
+priv fn in_listing(changes: ChangeSet, set: u64, file: Source.Place) -> Option<InListing> {
     // The listed folder itself is in no listing.
     if file.name.is_empty() { return .None }
-    if changes.listed.get_view(object_key(above(file))) is .Some(listed) && (takes_old || !listed.is_old) {
-        let is_newer = if itself is .Some(known) { known.event < listed.event } else { true }
-        if is_newer {
-            if !listed.names.contains(leaf(file)) { return .Some(Answer { event: listed.event, seen: .Missing, is_old: listed.is_old }) }
-            if itself is .Some(known) && known.seen is .Missing { return .None }
-        }
-    }
-    move itself
+    let .Some(listed) = changes.listed.get_view(object_key(above(file))) else { return .None }
+    if listed.changed.lookup(leaf(file)) is .Some(other) && other < set { return .None }
+    .Some(InListing { asked: listed.asked, is_there: listed.names.contains(leaf(file)), is_old: listed.is_old })
 }
 
 priv fn same_seen(a: Seen, b: Seen) -> bool { if a is .There(one) && b is .There(other) { same_bytes(one, other) } else { a == b } }
@@ -166,8 +183,8 @@ priv fn relied_on(s: State, set: u64, file: Source.Place) -> Option<Seen> {
         let .Some(changes) = s.sets.get_view(at) else { return .None }
         if changes.nodes.get_view(key) is .Some(node) { return .Some(if at == set { node.was.clone() } else { state_of(s, node) }) }
         if seen_in(changes, at, file) is .Some(seen) { return if is_listed && seen is .Missing { met } else { .Some(seen) } }
-        if met is .None { met = met_in(changes, file) }
-        if changes.listed.get_view(object_key(above(file))) is .Some(listed) && listed.names.contains(leaf(file)) { is_listed = true }
+        if met is .None { met = met_in(changes, at, file).map { move answer => answer.seen } }
+        if in_listing(changes, at, file) is .Some(listed) && listed.is_there { is_listed = true }
         if at == 0 { return met }
         at = changes.parent
     }
@@ -184,7 +201,7 @@ priv fn is_at_source(s: State, set: u64, file: Source.Place) -> bool {
     loop {
         let .Some(changes) = s.sets.get_view(at) else { return false }
         let seen: Option<Seen> = if changes.nodes.get_view(key) is .Some(node) { .Some(node.was.clone()) } else { seen_in(changes, at, file) }
-        if seen is .None { seen = met_in(changes, file) }
+        if seen is .None { seen = met_in(changes, at, file).map { move answer => answer.seen } }
         match seen {
             .Some(.There(_)) => return true,
             .Some(.Missing) => return false,
@@ -240,6 +257,9 @@ priv fn next_number(mut s: State) -> u64 {
 
 priv fn number_now(state: Shared<Mutex<State>>) -> u64 { Shared.with_mutex(state) { mut s => s.last_number } }
 
+/// Two listings are never asked for at the same moment, so one of them is the newer one.
+priv fn moment_of_asking(state: Shared<Mutex<State>>) -> u64 { Shared.with_mutex(state) { mut s => next_number(mut s) } }
+
 priv fn sent_at(s: State, key: str) -> u64 { s.sent.lookup(key) ?? 0 }
 
 /// The number of an answer that the program got. `since` is from before the source was asked. A change that was
@@ -275,12 +295,16 @@ priv fn with_answer(told: Told, answer: Answer, opens: bool) -> Told {
 }
 
 /// Notes what a set goes on with, unless it has met the file before.
-priv fn meet(state: Shared<Mutex<State>>, set: u64, file: Source.Place, seen: Seen, since: u64) {
+priv fn meet(state: Shared<Mutex<State>>, set: u64, file: Source.Place, seen: Seen, since: u64, only_file: bool = false) {
     if set == 0 { return }
     let key = object_key(file)
     Shared.with_mutex(state) { mut s =>
         let .Some(event) = told_at(mut s, set, key, since) else { return }
-        let _ = s.sets.modify(set) { mut changes => if met_in(changes, file) is .None { changes.met.insert(key.clone(), Answer { event, seen: seen.clone() }) } }
+        let _ = s.sets.modify(set) { mut changes =>
+            // Later it can turn out that there is no folder either.
+            let is_new = if met_in(changes, set, file) is .Some(known) { known.only_file && !only_file && seen is .Missing } else { true }
+            if is_new { changes.met.insert(key.clone(), Answer { event, seen: seen.clone(), only_file }) }
+        }
     }
 }
 
@@ -314,21 +338,50 @@ priv fn tell_piece(state: Shared<Mutex<State>>, opened: Opened, has_arrived: boo
     }
 }
 
-/// The same for a listing: `entries` are what the source has, and `shown` what the program got.
-priv fn tell_listing(state: Shared<Mutex<State>>, set: u64, folder: Source.Place, entries: Vec<Source.Entry>, shown: Vec<Source.Entry>, since: u64, is_kept: bool, is_old: bool = false) {
+/// The same for a listing. `asked` is the moment when the source was asked for it, and `since` the one before the program
+/// got it.
+priv fn tell_listing(state: Shared<Mutex<State>>, set: u64, folder: Source.Place, entries: Vec<Source.Entry>, asked: u64, since: u64, is_old: bool = false) {
     let key = object_key(folder)
     let names: Set<str> = Set.new()
     for entry in entries { let _ = names.insert(entry.name.clone()) }
-    for entry in shown { let _ = names.insert(entry.name.clone()) }
     Shared.with_mutex(state) { mut s =>
-        let .Some(event) = told_at(mut s, set, key, since) else { return }
+        if set == 0 && sent_at(s, key) > since { return }
+        let changed: Map<str, u64> = Map.new()
+        for at in sets_seen(s, set) {
+            let .Some(changes) = s.sets.get_view(at) else { return }
+            if at != set && changes.listed.get_view(key) is .Some(other) && other.asked > asked { return }
+            note_changed(changes, at, set, folder, asked, mut changed)
+        }
         let _ = s.sets.modify(set) { mut changes =>
-            let first = changes.listed.get_view(key)
-            // A remembered listing says nothing new about a file that the program has read since.
-            let when = if is_kept && first is .Some(old) && old.entries == entries { old.event } else { event }
-            if set == 0 || first is .None || (first is .Some(old) && old.is_old && !is_old) { changes.listed.insert(key.clone(), Listed { event: when, entries: entries.clone(), names: names.clone(), is_old }) }
+            let counts = if changes.listed.get_view(key) is .Some(other) { if set == 0 { other.asked <= asked } else { other.is_old && !is_old } } else { true }
+            if counts { changes.listed.insert(key.clone(), Listed { asked, entries: entries.clone(), names: names.clone(), changed: changed.clone(), is_old }) }
         }
     }
+}
+
+/// Adds the names in a folder that the set with the number `at` has changed, or about which it knows something newer than
+/// what the source said at `asked`.
+priv fn note_changed(changes: ChangeSet, at: u64, set: u64, folder: Source.Place, asked: u64, mut changed: Map<str, u64>) {
+    let names: Vec<str> = []
+    if at != 0 {
+        let key = object_key(folder)
+        for node in changes.nodes.values_view() { if object_key(above(node.file)) == key { names.push(leaf(node.file)) } }
+        for (made, _) in changes.folders.values_view() { if !made.name.is_empty() && object_key(above(made)) == key { names.push(leaf(made)) } }
+    }
+    // The answers in the set itself are compared later, one by one.
+    if at != set {
+        for (key, told) in changes.seen.entries() { if latest(told) is .Some(answer) && answer.event > asked && name_in(folder, key) is .Some(name) { names.push(name) } }
+        for (key, answer) in changes.met.entries() { if answer.event > asked && name_in(folder, key) is .Some(name) { names.push(name) } }
+    }
+    for name in names { if !changed.contains(name) { changed.insert(name.clone(), at) } }
+}
+
+/// The name in this folder that has this [[object_key]].
+priv fn name_in(folder: Source.Place, key: str) -> Option<str> {
+    let rest = std.text.strip_prefix(key, joined([folder.source.clone()])) ?? return .None
+    let path = (std.text.split_once(rest, ":") catch { _ => return .None }).after.clone()
+    let name = std.text.strip_prefix(path, "${object_path(folder)}/") ?? return .None
+    if name.contains("/") { .None } else { .Some(name[..name.len() - 1].clone()) }
 }
 
 /// What a program saw in a set still counts when the set is over.
@@ -349,7 +402,7 @@ priv fn pass_on(mut s: State, ended: ChangeSet) {
         }
         if at != 0 { for (key, met) in ended.met.entries() { if !around.met.contains(key) { around.met.insert(key.clone(), met.clone()) } } }
         for (key, listed) in ended.listed.entries() {
-            let is_newer = if around.listed.get_view(key) is .Some(other) { if at == 0 { other.event < listed.event } else { other.is_old && !listed.is_old } } else { true }
+            let is_newer = if around.listed.get_view(key) is .Some(other) { if at == 0 { other.asked < listed.asked } else { other.is_old && !listed.is_old } } else { true }
             if is_newer { around.listed.insert(key.clone(), listed.clone()) }
         }
     }

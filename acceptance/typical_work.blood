@@ -87,6 +87,8 @@ priv fn corrected_work() -> Vec<(str, Story)> {
     let story = Story { kind: "s3", folders: twice_at_s3("s3://b/d", "s3"), steps: [] }
     let after_a_change: Story = Story { files: [("d/a", one)], steps: steps([.Read { path: "/one/a" }, .Meanwhile { name: "d/a", content: .Some(two) }]), ..story.clone() }
     let cut = Mishap { at: 0, for_good: true, trick: .CutsAnswer }
+    let keeps: Story = Story { folders: [story.folders[0].clone(), Story.Folder { data: .Kept, ..story.folders[1].clone() }], ..story.clone() }
+    let listed_only: Story = Story { folders: [Story.Folder { listing: false, ..story.folders[0].clone() }, story.folders[1].clone()], ..story.clone() }
     [
         ("save a file after a download of somebody else's change broke off", then(after_a_change, [Step { act: .Read { path: "/one/a" }, mishaps: [Mishap { at: 1, ..cut.clone() }] }, Step { act: .Save { path: "/one/a", content: small(3) } }]))
         ("save a file after a piece of somebody else's change did not arrive", then(Story { folders: after_a_change.folders.map { folder => Story.Folder { in_pieces: true, ..folder.clone() } }, ..after_a_change.clone() }, [Step { act: .Open { path: "/one/a", number: 1 } }, Step { act: .Piece { number: 1, at: 0, len: 3 }, mishaps: [cut] }, Step { act: .Save { path: "/one/a", content: small(3) } }]))
@@ -100,6 +102,10 @@ priv fn corrected_work() -> Vec<(str, Story)> {
         ("delete and save one file through two sources", Story { folders: twice_at_s3("s3://b/d", "s3 too"), files: [("d/a", one)], steps: in_one_set("/two/a", one), ..story.clone() })
         ("delete and save one file through two spellings", Story { folders: twice_at_s3("s3://b/d/", "s3"), files: [("d/a", one)], steps: in_one_set("/two/a", one), ..story.clone() })
         ("delete and save one file through a folder and the one above it", Story { folders: twice_at_s3("s3://b", "s3"), files: [("d/a", one)], steps: in_one_set("/two/d/a", one), ..story.clone() })
+        ("list a folder in the third set", Story { files: [("d/b", two)], steps: steps([.Start, .Save { path: "/one/a", content: one }, .Start, .Start, .Rename { from: "/one/a", to: "/one/c" }, .List { path: "/one" }, .Discard, .Look { path: "/one/a" }, .List { path: "/one" }, .Discard, .Read { path: "/one/a" }, .Publish]), ..story.clone() })
+        ("save a file that was missing before a set was given up", Story { files: [("d/b", one)], steps: steps([.List { path: "/two" }, .Start, .Save { path: "/two/a", content: one }, .List { path: "/two" }, .Discard, .Meanwhile { name: "d/a", content: .Some(two) }, .Save { path: "/two/a", content: small(3) }]), ..keeps.clone() })
+        ("list again what is out of date in a set", Story { files: [("d/a", one)], steps: steps([.List { path: "/two" }, .Meanwhile { name: "d/a", content: .None }, .Read { path: "/two/a" }, .Start, .List { path: "/two" }, .Discard, .Meanwhile { name: "d/a", content: .Some(two) }, .Save { path: "/two/a", content: small(3) }]), ..keeps })
+        ("delete a folder through a folder without listings in the second set", Story { files: [("d/dir/a", one)], steps: steps([.Start, .Start, .DeleteFolder { path: "/one/dir" }, .Discard, .List { path: "/two/dir" }, .List { path: "/two" }, .Discard]), ..listed_only })
         ("use what a set has made in the folder below", Story {
             folders: twice_at_s3("s3://b", "s3"), files: [("e", one)]
             steps: steps([.Start, .Save { path: "/one/a", content: one }, .Save { path: "/one/dir/b", content: two }, .List { path: "/two" }, .List { path: "/two/d" }, .Read { path: "/two/d/a" }, .Delete { path: "/two/d/a" }, .List { path: "/one" }, .DeleteFolder { path: "/two/d/dir" }, .Save { path: "/two/d/c", content: two }, .List { path: "/one" }, .Publish, .List { path: "/two/d" }])

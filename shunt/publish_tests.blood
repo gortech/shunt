@@ -496,7 +496,7 @@ test "an older answer in a set does not count after it, and a lost local file is
         let old = Source.describe(file)?
         write_path(folders, log, state, 0, "write", "/data/f", bytes("new"), .None)?
         tell(state, set, file, .There(old), since)
-        tell_listing(state, set, above(file), [], [], since, false)
+        tell_listing(state, set, above(file), [], since, since)
         write_path(folders, log, state, set, "write", "/data/g", bytes("unsent"), .None)?
         std.sys.Fs.remove_tree("/kept")?
         assert (try whole_file(folders, log, state, set, "read", "/data/g")).is_err()

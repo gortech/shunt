@@ -291,6 +291,7 @@ priv fn forget(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place) 
         if !remembers(folder) { return }
         for name in names {
             let _ = s.notes.remove(note_key(folder, name))
+            let _ = s.asked.remove(note_key(folder, name))
             let _ = s.doubts.insert(note_key(folder, name))
         }
     }

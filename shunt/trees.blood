@@ -29,17 +29,18 @@ priv fn list_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
     if !is_old && first_listing(state, set, place) is .Some(first) { return dir_entries(changed_entries(state, set, place, first)) }
     let since = number_now(state)
     let missing: Option<std.sys.IoError> = .None
-    let entries = list_folder(folders, log, state, op, path) catch {
+    let (entries, asked) = listing_of(folders, log, state, op, path) catch {
         e => {
             // At the source, it can still be a file that the set has removed.
             if !(e.kind is .NotFound || (e.kind is .NotDir && over is .Folder)) { fail e }
             missing = .Some(e)
-            []
+            // This can be remembered, too.
+            (Vec<Source.Entry>.new(), if folder.data is .Newest { since } else { 0 })
         }
     }
     let shown = if shows_changes(folders, i) { changed_entries(state, set, place, entries) } else { entries.clone() }
     if missing is .Some(e) && !(over is .Folder) && shown.is_empty() { fail e.clone() }
-    tell_listing(state, set, place, entries, shown, since, !(folder.data is .Newest), is_old)
+    tell_listing(state, set, place, entries, asked, since, is_old)
     dir_entries(move shown)
 }
 
@@ -98,8 +99,8 @@ priv fn everything_below(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<
             } }
         }
         (
-            files.values().filter { file => !(overlay(s, set, file) is .Gone | .Missing | .Folder) },
-            inner.values().filter { made => overlay(s, set, made) is .Folder | .Nothing },
+            files.values().filter { file => !(overlay(s, set, file) is .Gone | .Missing | .NoFile | .Folder) },
+            inner.values().filter { made => overlay(s, set, made) is .Folder | .NoFile | .Nothing },
         )
     }
 }
@@ -217,7 +218,7 @@ priv fn make_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     check_name_in_set(folders, log, state, set, op, path, place)?
     let leaving: Set<str> = Set.new()
     Shared.with_mutex(state) { mut s =>
-        for above in folders_above(place) { if overlay(s, set, above) is .Folder | .Gone | .Missing { let _ = leaving.insert(object_key(above)) } }
+        for above in folders_above(place) { if overlay(s, set, above) is .Folder | .Gone | .Missing | .NoFile { let _ = leaving.insert(object_key(above)) } }
     }
     check_above(folder, log, state, op, path, place, leaving)?
     mark_folders(log, state, op, path, set, [place], true)?
