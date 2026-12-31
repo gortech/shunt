@@ -21,7 +21,7 @@ pub struct Ending {
     pub counts: Map<str, u64> = Map.new()
     /// A folder can refuse to start.
     pub has_started: bool = false
-    /// The numbers of the steps that were left out or forgiven, with the known problem.
+    /// The numbers of the steps that were left out, with the known problem.
     pub left_out: Vec<(u64, str)> = []
     /// What happened, for the message.
     priv past: Vec<Past> = []
@@ -204,10 +204,6 @@ priv fn note_step(mut t: Telling, stage: Shared<Mutex<Stage>>, number: u64, step
         for mishap in step.mishaps { if mishap.at >= scene.asked.len() { count(mut t.ending, "a mishap for no request") } }
         count_step(mut t.ending, s.versions, scene, step.act, told)
         t.ending.breaches = judged(mut t.memory, s.versions, scene, step.act, told)
-        if !t.ending.breaches.is_empty() && has_shown_problem(t.problems, scene, told, t.ending.breaches) is .Some(problem) {
-            t.ending.left_out.push((number, problem))
-            t.ending.breaches = []
-        }
         t.ending.at = number
         t.ending.past.push(Past { step: number, act: step.act.clone(), told: told.clone(), scene })
     }
@@ -311,7 +307,7 @@ priv fn count_step(mut ending: Ending, h: Map<str, Vec<Version>>, scene: Scene, 
 pub fn message_for(story: Story, ending: Ending, how_to_repeat: str) -> str {
     let out = "$how_to_repeat\n"
     for one in ending.breaches { out.push("Step ${ending.at} breaks ${one.rule}: ${one.text}\n") }
-    for (step, problem) in ending.left_out { out.push("Step $step was left out or forgiven: $problem\n") }
+    for (step, problem) in ending.left_out { out.push("Step $step was left out: $problem\n") }
     out.push("The story:\n${in_blood(story)}\nWhat happened:\n")
     let lines: Vec<str> = []
     for one in ending.past { lines.push(in_words_of(ending, one)) }

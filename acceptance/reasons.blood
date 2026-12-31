@@ -43,7 +43,7 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
         },
         .OtherSource => match act {
             .Rename { from, to } => m.folders[placed(m.folders, from).0].source != m.folders[placed(m.folders, to).0].source,
-            // The set has changed the file through both, and once deleted or renamed it.
+            // The set has changed the file through both.
             .Publish => is_changed_twice(m, path),
             _ => false,
         },
@@ -73,7 +73,7 @@ priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act
     }
 }
 
-/// Whether a set has changed the file, or the one that it was copied from, through two sources. The change through one of
+/// Whether a set has changed the file, or the one that it was copied from, through another source as well. The change through one of
 /// them is somebody else's for the other one.
 priv fn is_changed_twice(m: Memory, path: str) -> bool {
     let (i, name) = placed(m.folders, path)

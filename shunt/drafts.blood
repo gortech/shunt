@@ -291,7 +291,7 @@ priv fn tell(state: Shared<Mutex<State>>, set: u64, file: Source.Place, seen: Se
     }
 }
 
-/// In a set, the first answer about a file counts, and the same one again.
+/// In a set, the first answer about a file counts, unless it can be old.
 priv fn takes_place_of(first: Answer, seen: Seen, is_old: bool) -> bool { (first.is_old && !is_old) || (first.is_old == is_old && same_seen(first.seen, seen)) }
 
 priv fn with_answer(told: Told, answer: Answer, opens: bool) -> Told {
@@ -325,7 +325,6 @@ priv fn tell_piece(state: Shared<Mutex<State>>, opened: Opened, has_arrived: boo
             let .Some(base) = draft.base else { return }
             base.file.clone()
         } else { opened.clone() }
-        let node = if opened.draft is .Some(_) { shows.object.clone() } else { "" }
         let version = Seen.There(shows.known.clone())
         let at = opened.set
         loop {
@@ -333,7 +332,8 @@ priv fn tell_piece(state: Shared<Mutex<State>>, opened: Opened, has_arrived: boo
             let _ = s.sets.modify(at) { mut changes =>
                 parent = changes.parent
                 let _ = changes.seen.modify(shows.object) { mut told => if told.opened is .Some(answer) && same_seen(answer.seen, version) { told.fails = !has_arrived } }
-                let _ = changes.nodes.modify(node) { mut own =>
+                if opened.draft is .None { return }
+                let _ = changes.nodes.modify(shows.object) { mut own =>
                     let .Some(before) = own.before.clone() else { return }
                     if own.fails != has_arrived || !same_seen(if own.fails { before } else { own.was }, version) { return }
                     own.before = .Some(std.mem.replace(mut own.was, before))
@@ -387,10 +387,9 @@ priv fn note_changed(changes: ChangeSet, at: u64, set: u64, folder: Source.Place
 
 /// The name in this folder that has this [[object_key]].
 priv fn name_in(folder: Source.Place, key: str) -> Option<str> {
-    let rest = std.text.strip_prefix(key, joined([folder.source.clone()])) ?? return .None
-    let path = (std.text.split_once(rest, ":") catch { _ => return .None }).after.clone()
+    let path = part_after(key, folder.source) ?? return .None
     let name = std.text.strip_prefix(path, "${object_path(folder)}/") ?? return .None
-    if name.contains("/") { .None } else { .Some(name[..name.len() - 1].clone()) }
+    if name.contains("/") { .None } else { .Some(name.clone()) }
 }
 
 /// What a program saw in a set still counts when the set is over.

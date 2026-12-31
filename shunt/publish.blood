@@ -43,7 +43,7 @@ priv fn start_in(state: Shared<Mutex<State>>, parent: u64) -> u64 needs { std.sy
 /// its drafts.
 priv fn detach(mut s: State, set: u64, changes: ChangeSet) -> Vec<u64> {
     pass_on(mut s, changes)
-    // The set does not ask for what it has seen any more.
+    // Nobody goes on with what this set has met.
     for object in changes.met.keys_view() { drop_old(mut s, object) }
     let drafts: Vec<u64> = []
     for node in changes.nodes.values_view() { if node.draft is .Some(id) { drafts.push(id) } }

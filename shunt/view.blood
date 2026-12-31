@@ -6,8 +6,8 @@ priv enum Viewed {
     Folder(Source.Place)
 }
 
-/// What a path is in this set: its own changes first, then what is at the source. This is not noted as something
-/// that the program has got: see [[view_for_program]].
+/// What a path is in this set: its own changes first, then what is at the source. The program has not got that yet:
+/// see [[view_for_program]].
 priv fn view(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> Viewed needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let .Some((i, file)) = place_of(folders, path) else { return look(folders, log, state, op, path)? }
     let folder: view Folder = folders.list[i]
@@ -78,7 +78,8 @@ priv fn see_draft(state: Shared<Mutex<State>>, set: u64, file: Source.Place, id:
     if seen is .Some(unsent) { tell(state, set, file, unsent, 0) }
 }
 
-/// What a change of this file relies on: what the program has seen, or else what is there now.
+/// What a change of this file relies on: what the program has seen, or the set has met, or else what is
+/// there now.
 priv fn basis(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, file: Source.Place) -> Seen needs { std.sys.Clock, Source } fails { std.sys.IoError } {
     if (Shared.with_mutex(state) { mut s => relied_on(s, set, file) }) is .Some(seen) { return seen }
     // The program did not ask, so this is not what it has seen.

@@ -7,6 +7,13 @@ priv fn joined(parts: Vec<str>) -> str {
     key
 }
 
+/// The part that comes after `first`, if [[joined]] has made the key of these two.
+priv fn part_after(key: str, first: str) -> Option<str> {
+    let rest = std.text.strip_prefix(key, joined([first.clone()])) ?? return .None
+    let part = (std.text.split_once(rest, ":") catch { _ => return .None }).after.clone()
+    .Some(part[..part.len() - 1].clone())
+}
+
 priv fn place_key(file: Source.Place) -> str {
     joined([file.source.clone(), file.address.clone(), file.name.clone()])
 }

@@ -151,7 +151,7 @@ priv fn open_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
             return fd
         }
         let node = if there is .Some(_) { copied_node(folders, log, state, set, op, path, i, file, true)? } else {
-            // Otherwise the set has just found nothing there, and goes on from that.
+            // Only a file that is emptied can have been there.
             let was = if access.empties { basis(folder, log, state, set, op, path, file)? } else { Seen.Missing }
             // An emptied file is still the same one for those who have it open.
             let same = if was is .There(known) { Option<std.sys.Stat>.Some(stat_of(file, known)) } else { Option<std.sys.Stat>.None }
@@ -388,7 +388,6 @@ priv fn rename_one(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
             let (nodes, expected) = moved_nodes(folders, log, state, set, op, from, to, i, old, j, new)?
             if put_names(log, state, op, from, set, nodes, expected, .None)? is .Some(_) { break }
         }
-        // From now on, the program knows that this version was there.
         if there is .Some(.File(found)) { tell_found(folders, state, set, found) }
         return
     }

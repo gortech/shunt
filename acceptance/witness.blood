@@ -188,7 +188,7 @@ priv fn seen_through(m: Memory, h: Map<str, Vec<Version>>, i: u64, name: str) ->
 priv fn seen_from(m: Memory, h: Map<str, Vec<Version>>, i: u64, name: str, lowest: u64) -> Option<Known> {
     let key = by_source(m, i, name)
     let is_listed = false
-    // What shunt can take for a newer answer, or not.
+    // Where a set has changed the file, the listing shows that, and nobody knows what else shunt takes from it.
     let (may_be_listed, may_be_missing) = (false, false)
     let at = m.levels.len()
     while at > lowest {
@@ -643,6 +643,8 @@ priv fn note_piece(mut m: Memory, number: u64, has_arrived: bool) {
     m.levels[at].openings.insert(key, Opening { fails: !has_arrived, ..opening })
 }
 
+priv fn changes_something(act: Act) -> bool { act is .Save { .. } | .Copy { .. } | .Rename { .. } | .Delete { .. } | .Patch { .. } | .DeleteFolder { .. } }
+
 /// Notes which versions a step has met. Only after an error is that more than what the program knows.
 priv fn note_met(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, told: Told) {
     for path in paths_of(act) {
@@ -957,6 +959,15 @@ priv fn end_level(mut m: Memory, h: Map<str, Vec<Version>>, is_published: bool) 
     m.levels[top].moves.append_move(moves)
 }
 
+/// The program can count on what it knew before, and on what came in this step.
+priv fn may_know(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name: str) -> Known {
+    let known = seen_through(m, h, i, name) ?? Known { versions: [], moment: scene.to }
+    known.versions.append_move(during(h, name, scene.from, scene.to))
+    let open = Known { is_open: true, ..known }
+    m.levels[0].seen.insert(by_source(m, i, name), open.clone())
+    open
+}
+
 /// The end of the outermost set, when everything is sent.
 priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, told: Told) -> Vec<Breach> {
     let wrong: Vec<Breach> = []
@@ -1014,19 +1025,11 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
             // The change through another source can have arrived all the same.
             for k in through.lookup(name) ?? [] {
                 if !(through.lookup(name) ?? []).any({ other => m.folders[other].source != m.folders[k].source }) { continue }
-                let known = seen_through(m, h, k, name) ?? Known { versions: [], moment: scene.to }
-                known.versions.append_move(during(h, name, scene.from, scene.to))
-                m.levels[0].seen.insert(by_source(m, k, name), Known { is_open: true, ..known.clone() })
-                if keeps_answers(m.folders[k]) { m.kept.insert(by_keeper(m, k, name), Known { is_open: true, ..known }) }
+                let known = may_know(mut m, h, scene, k, name)
+                if keeps_answers(m.folders[k]) { m.kept.insert(by_keeper(m, k, name), known) }
             }
             // The set may have deleted it, so that the program can count on that.
-            let first = through_first(through, name)
-            let key = by_source(m, first, name)
-            if !not_arrived.contains(name) {
-                let known = seen_through(m, h, first, name) ?? Known { versions: [], moment: scene.to }
-                known.versions.append_move(during(h, name, scene.from, scene.to))
-                m.levels[0].seen.insert(key, Known { is_open: true, ..known })
-            }
+            if !not_arrived.contains(name) { let _ = may_know(mut m, h, scene, through_first(through, name), name) }
             continue
         }
         let folders = through.lookup(name) ?? [0u64]
@@ -1036,11 +1039,7 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
         if folders.len() > 1 && keeps_answers(m.folders[last]) { let _ = m.own.remove(by_folder(last, name)) }
         for k in folders {
             // The last change through each source arrives.
-            if m.folders[k].source != m.folders[last].source {
-                let known = seen_through(m, h, k, name) ?? Known { versions: [], moment: scene.to }
-                known.versions.append_move(during(h, name, scene.from, scene.to))
-                m.levels[0].seen.insert(by_source(m, k, name), Known { is_open: true, ..known })
-            }
+            if m.folders[k].source != m.folders[last].source { let _ = may_know(mut m, h, scene, k, name) }
             if k != last && !keeps_answers(m.folders[k]) { m.own.insert(by_folder(k, name), scene.from) }
             if folders.len() == 1 || !keeps_answers(m.folders[k]) { continue }
             let found = versions_with(h, scene, name, contents)

@@ -6,7 +6,7 @@ const FIXED: u64 = 600
 priv fn fixed_stories(kind: str) needs { NoNetwork, std.sys.Stdio, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control, std.test.Asserts } {
     let tally = random_work(kind, 0, FIXED, 1)
     for message in tally.messages { std.test.fail_msg(message) }
-    for (problem, times) in tally.left_out.entries() { std.sys.Stdio.eprintln("$kind: left out or forgiven $times times: $problem") }
+    for (problem, times) in tally.left_out.entries() { std.sys.Stdio.eprintln("$kind: left out $times times: $problem") }
     let missing = not_tried(kind, tally.counts)
     if !missing.is_empty() { std.test.fail_msg("These stories have never tried: ${std.text.join(missing, ", ")}") }
 }

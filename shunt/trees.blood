@@ -151,7 +151,7 @@ priv fn remove_all(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
 
 priv fn rename_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, from: str, to: str, i: u64, old: Source.Place, j: u64, new: Source.Place) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let (folder, other): (view Folder, view Folder) = (folders.list[i], folders.list[j])
-    if new.source == old.source && object_path(new).starts_with("${object_path(old)}/") { fail refuse(log, op, from, folder.source, .NotSupported, std.os.EINVAL) }
+    if is_below(new, old) { fail refuse(log, op, from, folder.source, .NotSupported, std.os.EINVAL) }
     match viewed_or_missing(folders, log, state, set, op, "${other.path}/${new.name}")? {
         .None if other.listing => (),
         .None | .Some(.Folder(_)) => if !everything_below(other, log, state, set, op, to, new)?.0.is_empty() { fail refuse(log, op, to, other.source, .Exists, std.os.ENOTEMPTY) },

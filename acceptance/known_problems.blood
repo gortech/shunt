@@ -1,7 +1,7 @@
 namespace acceptance
 
 // Mistakes of shunt that nobody has corrected yet. Every story leaves out the steps that lead to one of them, so that
-// they do not hide others, or forgives what does no harm. When one is corrected, its test says so: then delete its entry
+// they do not hide others. When one is corrected, its test says so: then delete its entry
 // here, and add its story to the typical work.
 
 pub struct Problem {
@@ -10,30 +10,14 @@ pub struct Problem {
     pub story: Story
     pub at: u64
     pub rules: Vec<Rule>
-    found: Found
-}
-
-/// How to know a step that has to do with a problem.
-priv enum Found {
-    /// By what is known before the step. The step is then left out.
-    Before(fn(Memory, Map<str, Vec<Version>>, u64, Act) -> bool)
-    /// By what came of it. Only for a problem that costs nobody any data, so that the story can go on.
-    After(fn(Scene, Told, Vec<Breach>) -> bool)
+    /// How to know a step that leads to it, by what is known before the step.
+    leads_to: fn(Memory, Map<str, Vec<Version>>, u64, Act) -> bool
 }
 
 pub fn known_problems() -> Vec<Problem> { [] }
 
 /// The known problem that a step would lead to.
 priv fn leads_to_problem(problems: Vec<Problem>, m: Memory, h: Map<str, Vec<Version>>, now: u64, act: Act) -> Option<str> {
-    for problem in problems { if problem.found is .Before(leads_to) && leads_to(m, h, now, act) { return .Some(problem.name.clone()) } }
+    for problem in problems { if (problem.leads_to)(m, h, now, act) { return .Some(problem.name.clone()) } }
     .None
 }
-
-/// The known problem that a step has shown, if that explains all that is wrong.
-priv fn has_shown_problem(problems: Vec<Problem>, scene: Scene, told: Told, breaches: Vec<Breach>) -> Option<str> {
-    for problem in problems { if problem.found is .After(was_shown) && was_shown(scene, told, breaches) && breaches.all({ one => problem.rules.contains(one.rule) }) { return .Some(problem.name.clone()) } }
-    .None
-}
-
-priv fn changes_something(act: Act) -> bool { act is .Save { .. } | .Copy { .. } | .Rename { .. } | .Delete { .. } | .Patch { .. } | .DeleteFolder { .. } }
-
