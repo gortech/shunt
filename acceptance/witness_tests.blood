@@ -579,8 +579,12 @@ test "between two steps, only what was sent before can arrive" {
 }
 
 test "a late change may not replace what another program has saved since it was sent" {
-    for (since, want) in [(4u64, "1 Rule.NothingOverwritten"), (2, "")] {
-        assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (since, 3, false), (5, 2, true)]))], [
+    for (first, since, theirs, want) in [
+        (1u64, 4u64, 3u64, "1 Rule.NothingOverwritten"), (1, 2, 3, ""), (1, 4, GONE, "1 Rule.NothingOverwritten")
+        // It was missing before, and is missing again.
+        (2, 4, GONE, "")
+    ] {
+        assert broken(two_folders(plain()), [("a", versions([(first, 1, false), (since, theirs, false), (5, 2, true)]))], [
             Moment { from: 1, to: 4, act: saving("/one/a", 2), told: failed("/one/a", .MayHaveArrived(.Unreachable(""))), asked: [answered(2, "a"), sent(3, "a", [.WasLate]), answered(4, "a")] }
             Moment { from: 5, to: 6, act: reading("/one/a"), told: read_as(2), asked: [answered(6, "a")], arrivals: [Arrival { sent: 3, came: 5, about: ["a"] }] }
         ]) == want
