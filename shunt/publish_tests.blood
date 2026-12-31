@@ -164,7 +164,7 @@ test "a file that is still open for writing stops everything" {
                 std.sys.Fs.write_all(fd, bytes("half"))?
             }
         }
-        assert published(move changes, move result)? == ["/data/f: still open"]
+        assert published(move changes, move result)? == ["/data/g: held", "/data/f: still open"]
         assert done(server).is_empty()
         std.sys.Fs.close(std.os.from_raw(left[0]))?
 
@@ -258,7 +258,7 @@ test "a set in a set hands its changes over, all or none" {
                     }
                 }
                 let first = try published(move one, move by_one)
-                assert published(move two, move by_two)? == ["/data/a: changed"]
+                assert published(move two, move by_two)? == ["/data/a: changed", "/data/c: held"]
                 assert first?.is_empty()
                 assert text_at("/data/a") == "one" && text_at("/data/c") == "3"
                 assert done(server).is_empty()

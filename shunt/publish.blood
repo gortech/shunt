@@ -104,6 +104,7 @@ priv fn close_changes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
         if refused.is_empty() { refused = refusals(out) }
         let own = retired(mut s, set)
         if !refused.is_empty() {
+            refused = with_others(changed, refused)
             s.rests.insert(set, move own)
             return nothing_to_send()
         }
@@ -124,6 +125,13 @@ priv fn close_changes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
     remove_local(unused)
     out.failed = refused.map { found => cause_of(log, "publish", found.0.path, found.0.file.source, found.1.clone()) }
     out
+}
+
+/// A reason for each of the changes. Those that nothing is wrong with name the first one that is in the way.
+priv fn with_others(changed: Vec<Node>, refused: Vec<(Node, Cause.Why)>) -> Vec<(Node, Cause.Why)> {
+    let reasons: Map<str, Cause.Why> = Map.new()
+    for (node, why) in refused { reasons.insert(object_key(node.file), why.clone()) }
+    changed.map { node => (node.clone(), reasons.lookup(object_key(node.file)) ?? Cause.Why.Held("${refused[0].0.path} is in the way")) }
 }
 
 priv fn changed_nodes(s: State, set: u64) -> Vec<Node> {
@@ -202,7 +210,7 @@ priv fn conflicts_with(s: State, parent: u64, changed: Vec<Node>) -> Vec<(Node, 
         let seen = answer_in(around, parent, node.file).and_then { move answer => if answer.is_old { .None } else { .Some(answer.seen.clone()) } }
         let (now, is_open): (Option<Seen>, bool) = if around.nodes.get_view(object_key(node.file)) is .Some(theirs) { (.Some(state_of(s, theirs)), is_being_written(s, theirs.draft)) } else { (seen, false) }
         let is_same = if now is .Some(theirs) { same_seen(theirs, node.was) } else { true }
-        if is_open || !is_same { out.push((node.clone(), .Source(.Changed))) }
+        if !is_same { out.push((node.clone(), .Source(.Changed))) } else if is_open { out.push((node.clone(), .StillOpen)) }
     }
     out
 }

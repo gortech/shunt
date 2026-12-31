@@ -14,7 +14,7 @@ pub enum Cause.Why {
     Exists
     /// The set of changes was published or discarded, or belongs to another [[Remote]].
     SetIsOver
-    /// A changed file was still open for writing, so nothing of the set was sent.
+    /// The file was still open for writing, in this set or in the one around it, so nothing of the set was sent.
     StillOpen
     /// It was not sent, for this reason, which is about other files of the set.
     Held(str)
