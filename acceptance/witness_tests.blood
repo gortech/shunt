@@ -596,7 +596,7 @@ test "without a new reason, the next try has to send a file again" {
         let before: shunt.Cause.Why = if first is .WasBusy { .Source(.Busy("")) } else { why.clone() }
         let got = broken(two_folders(plain()), [("a", versions([(1, 1, false)]))], in_a_set([
             Moment { from: 1, to: 2, act: saving("/one/a", 2), told: .Done, asked: [answered(2, "a")] }
-            Moment { from: 2, to: 4, act: .Publish, told: failed("/one/a", before), asked: [sent(3, "a", [first.clone()]), answered(4, "a")] }
+            Moment { from: 2, to: 4, act: .Publish, told: failed("/one/a", before), asked: [sent(3, "a", [first]), answered(4, "a")] }
             Moment { from: 4, to: 6, act: .Again, told: failed("/one/a", why.clone()), asked: [Asked { fates: fates.clone(), ..answered(5, "a") }] }
         ]))
         assert "$why, $fates: $got" == "$why, $fates: $want"
