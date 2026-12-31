@@ -105,10 +105,38 @@ test "after a lost answer, another program's file is not taken for one's own" {
     provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
         assert kind_of(try std.sys.write_text("/data/f", "new")) is .Some(.Other { .. })
-        assert why_not("/data/f") == .Some(.Source(.Unreachable("gone")))
+        assert why_not("/data/f") == .Some(.MayHaveArrived(.Unreachable("gone")))
         writing(server) { mut w => w.before_next_change = .Some(("f", .Some("her"))) }
         assert kind_of(try std.sys.write_text("/data/f", "new")) is .Some(.Other { .. })
         assert why_not("/data/f") == .Some(.Source(.Changed))
+    }
+}
+
+/// The first try gets no answer, and the service is too busy for the others.
+priv layer Writer.Slow(is_first: Shared<Mutex<bool>>): Writer needs { Writer } {
+    fn change(_change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+        if (Shared.with_mutex(is_first) { mut first => std.mem.replace(mut first, false) }) { fail .Unreachable("no answer") }
+        fail .Busy("full")
+    }
+    ..
+}
+
+test "a change without an answer can still arrive after shunt has looked" {
+    for data in [Folder.Data.Newest, .Kept] {
+        for new in [Option<str>.Some("new"), .None] {
+            let server = serving_all([("f", "old")])
+            defer Shared.release_mutex<Server>(move server)
+            let is_first = Shared.new_mutex<bool>(true)
+            defer Shared.release_mutex<bool>(move is_first)
+            provide { std.sys.MemFs, Folders([Folder { data: data.clone(), ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), Writer.Slow(is_first), std.sys.Clock.Fixed, Remote } {
+                assert text_at("/data/f") == "old"
+                let failed = if new is .Some(text) { kind_of(try std.sys.write_text("/data/f", text)) } else { kind_of(try std.sys.Fs.remove("/data/f")) }
+                assert failed is .Some(.Other { .. })
+                assert why_not("/data/f") == .Some(.MayHaveArrived(.Busy("full")))
+                elsewhere(server, "f", new)
+                assert text_at("/data/f") == (new ?? "No such file or directory")
+            }
+        }
     }
 }
 
