@@ -658,14 +658,16 @@ priv fn local_of(state: Shared<Mutex<State>>, id: u64) -> Option<str> {
 priv fn draft_size(s: State, id: u64) -> u64 { if s.drafts.get_view(id) is .Some(draft) { draft.size } else { 0 } }
 
 /// Makes a piece the draft's own, for a write that does not cover all of it. The caller has the draft's turn.
-priv fn own_piece(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64, i: u64) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn own_piece(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, id: u64, i: u64) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let base = Shared.with_mutex(state) { mut s =>
         if s.drafts.get_view(id) is .Some(draft) && !draft.own.contains(i) && draft.base is .Some(old) && old.len > i * PIECE { Option<Base>.Some(old.clone()) } else { Option<Base>.None }
     }
     let .Some(Base { file, len }) = base else { return }
     let old = std.bytes.Bytes.new()
     let _ = read_range(folders, log, state, op, file, i * PIECE, std.num.min(PIECE, len - i * PIECE), 0, mut old)?
-    keep_written(log, state, op, path, id, i * PIECE, old.view_of())?
+    // The change builds on this version, as if the program had read it.
+    tell_piece(state, opened, true)
+    keep_written(log, state, op, opened.path, id, i * PIECE, old.view_of())?
 }
 
 /// Puts bytes into the draft, without saying that it has changed.
@@ -682,7 +684,7 @@ priv fn keep_written(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: s
 }
 
 /// Writes at `at`, or at the end.
-priv fn write_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64, at: Option<u64>, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn write_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, id: u64, at: Option<u64>, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     // Without any bytes, a position after the end must not make the file longer.
     if bytes.len == 0 { return }
     let now = std.sys.Clock.wall()
@@ -691,16 +693,16 @@ priv fn write_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     defer end_turn(state, turn)
     let start = at ?? (Shared.with_mutex(state) { mut s => draft_size(s, id) })
     let end = start + bytes.len
-    if start % PIECE != 0 { own_piece(folders, log, state, op, path, id, start / PIECE)? }
-    if end % PIECE != 0 { own_piece(folders, log, state, op, path, id, end / PIECE)? }
-    keep_written(log, state, op, path, id, start, bytes)?
+    if start % PIECE != 0 { own_piece(folders, log, state, op, opened, id, start / PIECE)? }
+    if end % PIECE != 0 { own_piece(folders, log, state, op, opened, id, end / PIECE)? }
+    keep_written(log, state, op, opened.path, id, start, bytes)?
     let is_there = Shared.with_mutex(state) { mut s =>
         s.drafts.modify(id) { mut draft =>
             draft.size = std.num.max(draft.size, end)
             touch(mut draft, now)
         }
     }
-    if !is_there { fail set_is_over(log, op, path) }
+    if !is_there { fail set_is_over(log, op, opened.path) }
 }
 
 priv fn cut_draft(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64, size: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {

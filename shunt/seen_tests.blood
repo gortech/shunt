@@ -159,6 +159,10 @@ test "when a piece of an open file does not arrive, what was known before counts
             ("open, open, piece of 1, theirs, cut, piece of 2, delete", "changed")
             ("start, open, open, piece of 1, theirs, cut, piece of 2, give up, save", "changed")
             ("open, cut, piece of 1, whole, open, theirs, save", "changed")
+            // So was what a write in the middle of the file has fetched.
+            ("start, change, edit, theirs, cut, piece of 1, give up, save", "changed")
+            ("start, change, edit, close, theirs, cut, change, piece of 1, give up, save", "changed")
+            ("start, change, cut, edit, give up, theirs, save", "arrived")
             // The program's own save, and a whole read, count more than a file that is still open.
             ("open, save, cut, piece of 1, save", "arrived")
             ("start, open, read, cut, piece of 1, theirs, look, save, publish", "changed")

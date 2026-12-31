@@ -277,7 +277,7 @@ priv fn write_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
 
 /// Writing a part of a piece first gets the rest of it, which can fail like reading it.
 priv fn write_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, id: u64, at: Option<u64>, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    write_draft(folders, log, state, op, opened.path, id, at, bytes) catch {
+    write_draft(folders, log, state, op, opened, id, at, bytes) catch {
         e => {
             tell_piece(state, opened, false)
             fail e
