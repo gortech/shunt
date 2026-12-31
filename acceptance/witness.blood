@@ -740,7 +740,7 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
                 let silent: Vec<str> = []
                 for level in m.levels { for (one, known) in level.seen.entries() { if known.moment > moment && one.starts_with("${m.folders[i].source} ") {
                     let name = one[m.folders[i].source.len() + 1..].clone()
-                    if (std.path.parent(name) ?? "") == folder { silent.push(std.path.file_name(name) ?? "") }
+                    if (std.path.parent(name) ?? "") == folder && !(known.versions.all({ one => !is_there_at(h, name, one) }) && !names.contains(std.path.file_name(name) ?? "")) { silent.push(std.path.file_name(name) ?? "") }
                 } } }
                 m.levels[top].listed.insert(key, Listing { moment, names: names.clone(), unclear, silent })
             }

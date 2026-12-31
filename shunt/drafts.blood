@@ -366,7 +366,7 @@ priv fn tell_listing(state: Shared<Mutex<State>>, set: u64, folder: Source.Place
         for at in sets_seen(s, set) {
             let .Some(changes) = s.sets.get_view(at) else { return }
             if at != set && changes.listed.get_view(key) is .Some(other) && other.asked > asked { return }
-            note_changed(changes, at, set, folder, asked, mut changed)
+            note_changed(changes, at, set, folder, names, asked, mut changed)
         }
         let _ = s.sets.modify(set) { mut changes =>
             let counts = if changes.listed.get_view(key) is .Some(other) { if set == 0 { other.asked <= asked } else { other.is_old && !is_old } } else { true }
@@ -376,8 +376,8 @@ priv fn tell_listing(state: Shared<Mutex<State>>, set: u64, folder: Source.Place
 }
 
 /// Adds the names in a folder that the set with the number `at` has changed, or about which it knows something newer than
-/// what the source said at `asked`.
-priv fn note_changed(changes: ChangeSet, at: u64, set: u64, folder: Source.Place, asked: u64, mut changed: Map<str, u64>) {
+/// what the source said at `asked`. That a name is missing is only new if the source had it then.
+priv fn note_changed(changes: ChangeSet, at: u64, set: u64, folder: Source.Place, there: Set<str>, asked: u64, mut changed: Map<str, u64>) {
     let names: Vec<str> = []
     if at != 0 {
         let key = object_key(folder)
@@ -386,8 +386,9 @@ priv fn note_changed(changes: ChangeSet, at: u64, set: u64, folder: Source.Place
     }
     // The answers in the set itself are compared later, one by one.
     if at != set {
-        for (key, told) in changes.seen.entries() { if latest(told) is .Some(answer) && answer.event > asked && name_in(folder, key) is .Some(name) { names.push(name) } }
-        for (key, answer) in changes.met.entries() { if answer.event > asked && name_in(folder, key) is .Some(name) { names.push(name) } }
+        let answers = [(key.clone(), answer) for (key, told) in changes.seen.entries() if latest(told) is .Some(answer)]
+        for (key, answer) in changes.met.entries() { answers.push((key.clone(), answer.clone())) }
+        for (key, answer) in answers { if answer.event > asked && name_in(folder, key) is .Some(name) && !(answer.seen is .Missing && !there.contains(name)) { names.push(name) } }
     }
     for name in names { if !changed.contains(name) { changed.insert(name.clone(), at) } }
 }

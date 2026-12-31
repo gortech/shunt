@@ -34,8 +34,7 @@ priv fn list_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
             // At the source, it can still be a file that the set has removed.
             if !(e.kind is .NotFound || (e.kind is .NotDir && over is .Folder)) { fail e }
             missing = .Some(e)
-            // This can be remembered, too.
-            (Vec<Source.Entry>.new(), if folder.data is .Newest { since } else { 0 })
+            (Vec<Source.Entry>.new(), if folder.data is .Newest { since } else { asked_at(folder, state, place) })
         }
     }
     let shown = if shows_changes(folders, i) { changed_entries(state, set, place, entries) } else { entries.clone() }

@@ -8,7 +8,7 @@ priv fn listing_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
     let folder: view Folder = folders.list[i]
     if !folder.listing { fail unsupported(folders, log, op, path) }
     // Before the note is read: a newer one can come meanwhile, but not an older one.
-    let asked = Shared.with_mutex(state) { mut s => s.asked.lookup(note_key(folder, inside(place))) ?? 0 }
+    let asked = asked_at(folder, state, place)
     match note_of(folder, log, state, op, path, inside(place))? {
         .Some(.Listing(entries)) => return (entries, asked),
         .Some(.Forbidden) => fail failure_as_told(log, op, path, folder, .Forbidden),
@@ -21,7 +21,10 @@ priv fn listing_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
     let since = moment_of_asking(state)
     let entries = whole_listing(folder, place) catch {
         failure => {
-            if failure is .Missing { fail no_listing(folders, folder, log, state, op, path, place, since)? }
+            if failure is .Missing {
+                put_asked(folder, state, place, since)
+                fail no_listing(folders, folder, log, state, op, path, place, since)?
+            }
             if failure is .Forbidden && folder.data is .Recording(_) { note_down(folder, log, state, op, path, inside(place), .Forbidden, since)? }
             fail failure_as_told(log, op, path, folder, failure)
         }
@@ -33,12 +36,18 @@ priv fn listing_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
 
 /// Notes when the source was asked for the listing that is remembered now, if it is this one.
 priv fn note_asked(folder: Folder, state: Shared<Mutex<State>>, place: Source.Place, entries: Vec<Source.Entry>, since: u64) {
+    let key = note_key(folder, inside(place))
+    if (Shared.with_mutex(state) { mut s => note_with(s.notes, key) is .Some(.Listing(now)) && now == entries }) { put_asked(folder, state, place, since) }
+}
+
+priv fn put_asked(folder: Folder, state: Shared<Mutex<State>>, place: Source.Place, since: u64) {
     if folder.data is .Newest { return }
     let key = note_key(folder, inside(place))
-    Shared.with_mutex(state) { mut s =>
-        if note_with(s.notes, key) is .Some(.Listing(now)) && now == entries && (s.asked.lookup(key) ?? 0) < since { s.asked.insert(key.clone(), since) }
-    }
+    Shared.with_mutex(state) { mut s => if (s.asked.lookup(key) ?? 0) < since { s.asked.insert(key.clone(), since) } }
 }
+
+/// When the source was asked for the listing that is remembered, or said that there is no such folder.
+priv fn asked_at(folder: Folder, state: Shared<Mutex<State>>, place: Source.Place) -> u64 { Shared.with_mutex(state) { mut s => s.asked.lookup(note_key(folder, inside(place))) ?? 0 } }
 
 /// Asks the source for everything in a folder, sorted by name.
 priv fn whole_listing(folder: Folder, place: Source.Place) -> Vec<Source.Entry> needs { std.sys.Clock, Source } fails { Source.Error } {

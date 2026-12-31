@@ -66,6 +66,10 @@ test "a listing in a set says nothing about what the sets around it have changed
         // And the other way round.
         (nothing.clone(), "list /kept, theirs, read /kept, start, list /kept, read /kept", "theirs")
         (nothing.clone(), "list /kept, theirs, read /kept, start, list /kept, save /kept, publish", "arrived")
+        // That the file is missing is what the listing says, too.
+        (nothing.clone(), "start, list /kept, look /kept/a, give-up, theirs, start, list /kept, look /kept/a", "false")
+        // The last file in a folder is gone, and with it the folder.
+        (nothing.clone(), "save /kept/dir, start, gone dir, save /kept/dir/sub, list /kept/dir, look /kept/dir/a", "false")
         // Another folder has asked since.
         (there.clone(), "list /kept, gone, list /new, list /kept, theirs, save /new", "changed")
         (there.clone(), "list /kept, gone, list /new, start, list /kept, theirs, save /new, publish", "changed")
