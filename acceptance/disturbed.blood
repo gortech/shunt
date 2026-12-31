@@ -80,7 +80,7 @@ pub layer Around(place: World.Place): World needs { Upstream } {
     fn there(name: str) -> Option<str> { text_there(place, name) }
     fn before(req: http.ClientRequest) -> World.Next {
         Shared.with_mutex(state) { mut s =>
-            let is_late = s.trouble is .Late && is_change(place.kind, req) && (place.kind != "hub" || req.url.contains("/commit/"))
+            let is_late = s.trouble is .Late && can_be_late(place.kind, req)
             if is_late { s.late.push(req.clone()) }
             let next: World.Next = if is_late { .Answer(cut_off()) } else { on_the_way(place, s, req) }
             if next is .Answer(_) || (s.trouble is .Refused && is_change(place.kind, req)) { s.has_happened = true }

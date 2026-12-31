@@ -1,7 +1,7 @@
 namespace acceptance
 
 /// These stories have the same numbers every time.
-const FIXED: u64 = 600
+const FIXED: u64 = 2_000
 
 priv fn fixed_stories(kind: str) needs { NoNetwork, std.sys.Stdio, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control, std.test.Asserts } {
     let tally = random_work(kind, 0, FIXED, 1)

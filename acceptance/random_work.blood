@@ -121,11 +121,12 @@ priv fn drawn_mishaps(mut d: Drawing, act: Act) -> Vec<Mishap> {
     let paths = paths_of(act)
     for _ in 0..1 + number_below(mut d, 2) {
         let path = if paths.is_empty() { drawn_path(mut d) } else { paths[number_below(mut d, paths.len())].clone() }
-        let trick: Trick = match number_below(mut d, if publishes { 6 } else { 8 }) {
+        let trick: Trick = match number_below(mut d, if publishes { 7 } else { 9 }) {
             0 => .NeverArrives
             1 => .LosesAnswer
             2 => .CutsAnswer
             3 => .Busy
+            4 => .Late
             _ => .Other { name: name_at_server(mut d, path), content: if one_in(mut d, 3) { .None } else { .Some(drawn_content(mut d)) } }
         }
         out.push(Mishap { at: number_below(mut d, if publishes { 6 } else if changes_something(act) { 8 } else { 5 }), for_good: !(trick is .Other { .. }) && one_in(mut d, if publishes { 2 } else { 4 }), trick })
@@ -180,6 +181,7 @@ pub fn not_tried(kind: str, counts: Map<str, u64>) -> Vec<str> {
         for op in ["start", "discard"] { expected.push("$op worked") }
     }
     for op in ops { for fate in [Fate.AfterOther, .NeverArrived, .AnswerLost, .AnswerCut, .WasBusy] { expected.push("$fate: $op") } }
+    if kind != "site" { for op in ["save", "copy", "rename", "delete", "publish", "again"] { expected.push("${Fate.WasLate}: $op") } }
     ops.push("piece")
     for op in ops { for how in ["worked", "failed"] { expected.push("$op $how") } }
     expected.filter { what => (counts.lookup(what) ?? 0) == 0 }

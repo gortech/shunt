@@ -34,6 +34,7 @@ priv struct Moment {
     act: Act
     told: Told
     asked: Vec<Asked> = []
+    arrivals: Vec<Arrival> = []
 }
 
 /// The number of each step that breaks a rule, with the rules.
@@ -43,7 +44,7 @@ priv fn broken(move m: Memory, history: Vec<(str, Vec<Version>)>, steps: Vec<Mom
     let out: Vec<str> = []
     for i in 0..steps.len() {
         let step: view Moment = steps[i]
-        for one in judged(mut m, h, Scene { from: step.from, to: step.to, asked: step.asked.clone() }, step.act, step.told) { out.push("$i ${one.rule}") }
+        for one in judged(mut m, h, Scene { from: step.from, to: step.to, asked: step.asked.clone(), arrivals: step.arrivals.clone() }, step.act, step.told) { out.push("$i ${one.rule}") }
     }
     std.text.join(out, ", ")
 }
@@ -564,6 +565,28 @@ test "the rest of a set is judged like a set with less in it" {
     // Only the list of one try may excuse the next one.
     assert published_again("s3", [first], [], failed("/one/b", .MayHaveArrived(.Unreachable("")))) == ""
     assert published_again("s3", [first], [], failed("/one/b", .Source(.Forbidden))) == "4 Rule.TrueReason"
+}
+
+test "between two steps, only what was sent before can arrive" {
+    let steps = [
+        Moment { from: 1, to: 3, act: saving("/one/a", 2), told: failed("/one/a", .MayHaveArrived(.Unreachable(""))), asked: [answered(2, "a"), sent(3, "a", [.WasLate])] }
+        Moment { from: 4, to: 5, act: reading("/one/a"), told: read_as(2), asked: [answered(5, "a")] }
+    ].to_vec()
+    let history = [("a", versions([(1, 1, false), (4, 2, true)]))].to_vec()
+    assert broken(two_folders(plain()), history, steps) == "1 Rule.Arrived"
+    steps[1].arrivals = [Arrival { sent: 3, came: 4, about: ["a"] }]
+    assert broken(two_folders(plain()), history, steps) == ""
+}
+
+test "a change that has arrived late is not in the list of the next try" {
+    let unsure = failed("/one/a", .MayHaveArrived(.Unreachable("")))
+    for (told, fates, want) in [(Told.Done, Vec<Fate>.new(), ""), (unsure.clone(), [.NeverArrived], ""), (unsure.clone(), [], "3 Rule.Arrived")] {
+        assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (5, 2, true)]))], in_a_set([
+            Moment { from: 1, to: 2, act: saving("/one/a", 2), told: .Done, asked: [answered(2, "a")] }
+            Moment { from: 2, to: 4, act: .Publish, told: unsure.clone(), asked: [sent(3, "a", [.WasLate]), answered(4, "a")] }
+            Moment { from: 5, to: 7, act: .Again, told: told.clone(), asked: [Asked { fates: fates.clone(), ..answered(6, "a") }], arrivals: [Arrival { sent: 3, came: 5, about: ["a"] }] }
+        ])) == want
+    }
 }
 
 test "at Hugging Face, nothing arrives when a file of the same commit does not" {

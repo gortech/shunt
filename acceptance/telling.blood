@@ -222,7 +222,7 @@ priv fn step_begins(mut s: Stage, mishaps: Vec<Mishap>) -> u64 {
 
 priv fn note_step(mut t: Telling, stage: Shared<Mutex<Stage>>, number: u64, step: Step, told: Told, from: u64) {
     Shared.with_mutex(stage) { mut s =>
-        let scene = Scene { from, to: s.moment, asked: s.asked[s.first..].to_vec() }
+        let scene = Scene { from, to: s.moment, asked: s.asked[s.first..].to_vec(), arrivals: s.arrivals.clone() }
         while t.ending.requests.len() <= number { t.ending.requests.push(0) }
         t.ending.requests[number] = scene.asked.len()
         for mishap in step.mishaps { if mishap.at >= scene.asked.len() { count(mut t.ending, "a mishap for no request") } }
@@ -234,6 +234,7 @@ priv fn note_step(mut t: Telling, stage: Shared<Mutex<Stage>>, number: u64, step
         }
         t.ending.at = number
         t.ending.past.push(Past { step: number, act: step.act.clone(), told: told.clone(), scene })
+        end_step(mut s)
     }
 }
 
@@ -359,10 +360,12 @@ priv fn in_words_of(ending: Ending, past: Past) -> str {
         other => "$other",
     }
     let out = "${past.step}. ${act_in_blood(past.act)}\n   got $told\n"
+    for one in past.scene.arrivals { out.push("   before, at ${one.came}, the request of ${one.sent} reached the server\n") }
     for one in past.scene.asked { out.push("   ${one.moment}: ${one.what}${if one.fates.is_empty() { "" } else { " ${one.fates}" }}\n") }
     for (name, all) in ending.versions.entries() {
         for one in all {
-            if one.since <= past.scene.from || one.since > past.scene.to { continue }
+            let is_late = past.scene.arrivals.any { arrival => arrival.came == one.since }
+            if !is_late && (one.since <= past.scene.from || one.since > past.scene.to) { continue }
             out.push("   ${one.since}: $name is ${if one.bytes is .Some(bytes) { in_label(bytes) } else { "gone" }}, by ${if one.maker is .Shunt { "shunt" } else { "another program" }}\n")
         }
     }

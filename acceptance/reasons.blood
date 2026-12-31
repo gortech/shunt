@@ -26,11 +26,11 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
     if paths.is_empty() && !path.is_empty() { paths.push(path.clone()) }
     let level: Option<shunt.Folder.Level> = if path.is_empty() { .None } else { .Some(m.folders[placed(m.folders, path).0].writes) }
     // With the rest of a set, a file keeps its reason as long as nobody can say more.
-    if m.earlier.causes.any({ cause => cause.path == path && cause.why == why }) && (why is .MayHaveArrived(_) || (why is .Source(.Unreachable(_) | .Busy(_) | .BadReply(_)) && has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut, .WasBusy]))) { return true }
+    if m.earlier.causes.any({ cause => cause.path == path && cause.why == why }) && (why is .MayHaveArrived(_) || (why is .Source(.Unreachable(_) | .Busy(_) | .BadReply(_)) && (has_met(scene, without_answer()) || has_met(scene, [.WasBusy])))) { return true }
     match why {
         .Source(failure) => explains_failure(m, h, scene, act, paths, failure),
         // The change was sent, and nobody has said what became of it.
-        .MayHaveArrived(failure) => (is_unsure(m, scene, paths) || m.odd is .CopiesWholeFiles | .FinishesAnyway) && ((failure is .Unreachable(_) && has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut])) || explains_failure(m, h, scene, act, paths, failure)),
+        .MayHaveArrived(failure) => (is_unsure(m, scene, paths) || m.odd is .CopiesWholeFiles | .FinishesAnyway) && ((failure is .Unreachable(_) && has_met(scene, without_answer())) || explains_failure(m, h, scene, act, paths, failure)),
         .BothNames(failure) => act is .Rename { to, .. } && during(h, placed(m.folders, to).1, scene.from, scene.to).any { i => is_there_at(h, placed(m.folders, to).1, i) } && explains_failure(m, h, scene, act, paths, failure),
         .Exists => paths.any { one => is_in_the_way(m, h, one) },
         .NotSupported => paths.any({ one => is_in_the_way(m, h, one) }) || (act is .Copy { from, to } && placed(m.folders, from).1 == placed(m.folders, to).1) || (act is .List { path } && (!m.folders[placed(m.folders, path).0].listing || may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).1)),
@@ -65,7 +65,7 @@ priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act
         .Missing => paths.any { path => may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).0 },
         .Changed => if act is .Piece { number, .. } { m.handles.get_view(number) is .Some(handle) && has_left(m, h, scene, handle) } else { paths.any { path => is_different(m, h, scene, path) || is_changed_twice(m, path) } },
         // shunt tries again. A busy server uses up the same tries, and at Hugging Face a commit by anybody else.
-        .Unreachable(_) => has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut]) && (act is .Piece { .. } || has_used_all_tries(m, scene, paths)),
+        .Unreachable(_) => has_met(scene, without_answer()) && (act is .Piece { .. } || has_used_all_tries(m, scene, paths)),
         // At Hugging Face, a commit by anybody else comes first.
         .Busy(_) => has_met(scene, [.WasBusy]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),
         .BadReply(_) => m.odd is .CopiesWholeFiles | .FinishesAnyway || has_met(scene, [.AnswerCut]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),

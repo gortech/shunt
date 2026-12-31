@@ -73,6 +73,29 @@ test "a service that ignores the condition of a delete is noticed at the start, 
     }
 }
 
+test "a late change reaches the server after its step, and only if its condition still holds" {
+    for (in_between, want) in [(Option<Vec<u8>>.None, "mine"), (.Some(std.bytes.of_str("theirs")), "theirs")] {
+        for (kind, address) in [("s3", "s3://b"), ("google", "gs://b"), ("hub", "hf://datasets/o/n")] {
+            let stage = new_stage(kind)
+            defer Shared.release_mutex<Stage>(move stage)
+            Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "f", .Some([1])) }
+            provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
+                provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: kind.clone(), address: address.clone(), writes: .Delete }]), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("google", from_token("t")), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
+                    Shared.with_mutex(stage) { mut s => begin_step(mut s, [Mishap { at: 0, for_good: true, trick: .Late }]) }
+                    assert (try std.sys.write_text("/data/f", "mine")).is_err()
+                    assert there(stage, "f") == .Some([1])
+                }
+            }
+            // Everything that was sent is still on its way.
+            Shared.with_mutex(stage) { mut s =>
+                if in_between is .Some(bytes) { changed_by_other(mut s, "f", .Some(bytes.clone())) }
+                end_step(mut s)
+            }
+            assert "$kind: ${std.text.from_utf8_lossy(there(stage, "f") ?? [])}" == "$kind: $want"
+        }
+    }
+}
+
 test "an upload is over when its condition does not hold, and shunt says what happened" {
     let stage = at_bucket(.EndsRefusedUploads)
     defer Shared.release_mutex<Stage>(move stage)
