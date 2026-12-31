@@ -125,6 +125,11 @@ pub struct Writer.Failure {
     pub base: Option<str> = .None
 }
 
+/// The change was not sent: the source refused it itself, or something that it had to ask first failed. shunt then does
+/// not have to say that it may have arrived.
+@derive(Eq, Show)
+pub struct Writer.NotSent { pub why: Source.Error }
+
 /// The other half of a [[Source]] that can write. It has the same name, belongs in the same layer, and
 /// passes on in the same way what is not for it. A source that only reads does without.
 pub shareable service Writer {
@@ -136,8 +141,8 @@ pub shareable service Writer {
     /// redirect.
     ///
     /// `Changed` means that something else was there, and that nothing was changed. After `Unreachable`, `Busy`
-    /// or `BadReply`, shunt looks at the file, because it may have arrived.
-    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error };
+    /// or `BadReply`, shunt looks at the file, because it may have arrived, except in a `NotSent`.
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error, Writer.NotSent };
 
     /// Whether each of these files, all in one place, must be stored before the change that names it. shunt
     /// asks this and the next two only when `checks` gave a text.
@@ -174,7 +179,7 @@ pub shareable service Writer {
 
     /// Puts the file together, and returns what is there now. The rules of [[Writer.change]] apply. If the file is
     /// already there because an earlier answer was lost, it gives that answer again, even when the parts are gone.
-    fn finish_parts(upload: Writer.Upload, names: Vec<str>) -> Source.Described fails { Source.Error };
+    fn finish_parts(upload: Writer.Upload, names: Vec<str>) -> Source.Described fails { Source.Error, Writer.NotSent };
 
     /// Removes the parts of an upload that will not be finished. It is fine if they are gone.
     fn drop_parts(upload: Writer.Upload) fails { Source.Error };

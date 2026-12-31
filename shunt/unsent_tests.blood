@@ -490,6 +490,58 @@ test "removing a folder leaves what another task has saved there meanwhile" {
     }
 }
 
+/// Two folders on one place, whose addresses are not written in the same way.
+priv fn two_spellings() -> Vec<Folder> {
+    let one = Folder { listing: true, ..open_to(.Delete) }
+    [one.clone(), Folder { path: "/again", address: "${one.address}/", ..one }]
+}
+
+test "a set can delete a file through one folder and save it again through another one" {
+    for text in ["old", "new"] {
+        let server = serving("f", "old")
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.sys.MemFs, std.tasks.PoolTasks, Folders(two_spellings()), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let changes = start()
+            let result = try {
+                provide { Unsent(changes.inside()) } {
+                    std.sys.Fs.remove("/data/f")?
+                    assert !std.sys.Fs.exists("/again/f")? && names_in("/again")? == ""
+                    std.sys.write_text("/again/f", text)?
+                    assert text_at("/data/f") == text
+                }
+            }
+            assert published(move changes, move result)?.is_empty()
+            assert at_source(server, "f") == .Some(text.clone())
+        }
+    }
+}
+
+test "a file that was saved through one folder is in the way of a folder in another one" {
+    let server = serving("dir/x", "1")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders(two_spellings()), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        std.sys.write_text("/data/dir/y", "2")?
+        for name in ["x", "y"] { std.sys.Fs.remove("/again/dir/$name")? }
+        std.sys.write_text("/again/dir", "3")?
+        assert kind_of(try std.sys.write_text("/data/dir/z", "4")) is .Some(.NotDir) && why_not("/data/dir/z") == .Some(.Exists)
+    }
+}
+
+test "in a set, a folder with an address like `x:///data` holds what was saved in it" {
+    let server = serving("a", "1")
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.sys.MemFs, Folders([Folder { address: "x:///data", listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
+                std.sys.write_text("/data/new/sub/f", "2")?
+                assert std.sys.Fs.exists("/data/new/sub")? && listed_at("/data/new") == "sub/" && listed_at("/data") == "a new/"
+            }
+        }
+        dropped(move changes, move result)?
+    }
+}
+
 const PLACES: str = "a b dir dir/a dir/b dir/sub dir/sub/a other other/a"
 
 priv fn drawn(mut seed: u64, below: u64) -> u64 {
@@ -505,7 +557,7 @@ priv fn drawn_step(top: str, mut seed: u64, mut open: Vec<i32>) -> str needs { s
     let (op, text) = (drawn(mut seed, 16), "x".repeat(drawn(mut seed, 9)))
     // A disk needs the folder first, and shunt does not.
     if op < 6 && (try std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")).is_err() { return "$name: no folder" }
-    if op is 7 | 8 && (try std.sys.Fs.make_dir_all(std.path.parent(other) ?? "")).is_err() { return "$other: no folder" }
+    if op is 7 | 8 && (try std.sys.Fs.make_dir_all(std.path.parent(other) ?? "")).is_err() { return "${other[top.len() + 1..]}: no folder" }
     // A disk also replaces a folder without files, but not one with an empty folder in it. Saving a file under
     // the name of a folder fails only when the set is published, and folders cannot be opened.
     let target = if op is 7 | 8 { other } else { path.clone() }
@@ -573,7 +625,7 @@ test "long random work in a set, and in one inside it, gives the same as on a di
             for (name, text) in tour_files() { std.sys.Fs.write("/data/$name", bytes(text))? }
             let seed = first
             let steps: Vec<str> = []
-            for _ in 0..3 { steps.append_move(drawn_work(mut seed)) }
+            for _ in 0..3 { steps.append_move(drawn_work(mut seed, ["/data"])) }
             (steps, tree_of("/data"), files_of("/data")?)
         }
         files.sort()
@@ -582,16 +634,18 @@ test "long random work in a set, and in one inside it, gives the same as on a di
         // A place whose files change together, and most of them are stored first.
         if round % 5 < 2 { in_one_step(server, 4) }
         let folder = Folder { listing: true, keep: if round % 2 == 0 { .Memory } else { .Folder("/kept") }, data: if round % 3 == 0 { .Kept } else { .Newest }, ..open_to(.Delete) }
-        provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Fixed, Waiting, Folders([folder]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+        // The same place once more, with its address in other words. What a folder remembers, it keeps for itself.
+        let tops: Vec<str> = if folder.data is .Kept { ["/data"] } else { ["/data", "/again"] }
+        provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Fixed, Waiting, Folders([folder.clone(), Folder { path: "/again", address: "${folder.address}/", ..folder.clone() }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
             let seed = first
             let own: Vec<str> = []
             let changes = start()
             let inside = changes.inside()
-            own.append_move(provide { Unsent(inside) } { drawn_work(mut seed) })
+            own.append_move(provide { Unsent(inside) } { drawn_work(mut seed, tops) })
             let inner = provide { Unsent(inside) } { start() }
-            own.append_move(provide { Unsent(inner.inside()) } { drawn_work(mut seed) })
+            own.append_move(provide { Unsent(inner.inside()) } { drawn_work(mut seed, tops) })
             let failed = not_arrived(try publish(move inner))
-            own.append_move(provide { Unsent(inside) } { drawn_work(mut seed) })
+            own.append_move(provide { Unsent(inside) } { drawn_work(mut seed, tops) })
             let own_tree = provide { Unsent(inside) } { tree_of("/data") }
             failed.append_move(not_arrived(try publish(move changes)))
             for i in 0..steps.len() { assert "$round, $i: ${own[i]}" == "$round, $i: ${steps[i]}" }
@@ -605,10 +659,11 @@ test "long random work in a set, and in one inside it, gives the same as on a di
     }
 }
 
-priv fn drawn_work(mut seed: u64) -> Vec<str> needs { std.sys.Fs } {
+/// Each step goes through the next one of these folders, which all lead to the same files.
+priv fn drawn_work(mut seed: u64, tops: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
     let open: Vec<i32> = []
     let steps: Vec<str> = []
-    for _ in 0..20 { steps.push(drawn_step("/data", mut seed, mut open)) }
+    for i in 0..20 { steps.push(drawn_step(tops[i % tops.len()], mut seed, mut open)) }
     for fd in open { let _ = try std.sys.Fs.close(std.os.from_raw(fd)) }
     steps
 }

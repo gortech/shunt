@@ -28,7 +28,7 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
     match why {
         .Source(failure) => explains_failure(m, h, scene, act, paths, failure),
         // The change was sent, and nobody has said what became of it.
-        .MayHaveArrived(failure) => (is_unsure(scene) || m.odd is .CopiesWholeFiles | .FinishesAnyway) && ((failure is .Unreachable(_) && has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut])) || explains_failure(m, h, scene, act, paths, failure)),
+        .MayHaveArrived(failure) => (is_unsure(m, scene, paths) || m.odd is .CopiesWholeFiles | .FinishesAnyway) && ((failure is .Unreachable(_) && has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut])) || explains_failure(m, h, scene, act, paths, failure)),
         .BothNames(failure) => act is .Rename { to, .. } && during(h, placed(m.folders, to).1, scene.from, scene.to).any { i => is_there_at(h, placed(m.folders, to).1, i) } && explains_failure(m, h, scene, act, paths, failure),
         .Exists => paths.any { one => is_in_the_way(m, h, one) },
         .NotSupported => paths.any({ one => is_in_the_way(m, h, one) }) || (act is .Copy { from, to } && placed(m.folders, from).1 == placed(m.folders, to).1) || (act is .List { path } && (!m.folders[placed(m.folders, path).0].listing || may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).1)),
@@ -41,7 +41,11 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
             .Some(.Replace) => act is .Delete { .. } | .Rename { .. } | .DeleteFolder { .. } | .Publish,
             _ => false,
         },
-        .OtherSource => act is .Rename { from, to } && m.folders[placed(m.folders, from).0].source != m.folders[placed(m.folders, to).0].source,
+        .OtherSource => match act {
+            .Rename { from, to } => m.folders[placed(m.folders, from).0].source != m.folders[placed(m.folders, to).0].source,
+            .Publish => may_delete_and_write(m, placed(m.folders, path).1),
+            _ => false,
+        },
         .Held(_) => act is .Publish && (is_other_failed || has_swapped(m)),
         .NotLocked => paths.any { one =>
             let (i, name) = placed(m.folders, one)
@@ -57,7 +61,7 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
 priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, paths: Vec<str>, failure: shunt.Source.Error) -> bool {
     match failure {
         .Missing => paths.any { path => may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).0 },
-        .Changed => if act is .Piece { number, .. } { m.handles.get_view(number) is .Some(handle) && has_left(m, h, scene, handle) } else { paths.any { path => is_different(m, h, scene, path) } },
+        .Changed => if act is .Piece { number, .. } { m.handles.get_view(number) is .Some(handle) && has_left(m, h, scene, handle) } else { paths.any { path => is_different(m, h, scene, path) || is_changed_twice(m, path) } },
         // shunt tries again. A busy server uses up the same tries, and at Hugging Face a commit by anybody else.
         .Unreachable(_) => has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut]) && (act is .Piece { .. } || has_used_all_tries(m, scene, paths)),
         // At Hugging Face, a commit by anybody else comes first.
@@ -66,6 +70,18 @@ priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act
         .CannotList(_) => paths.any { path => is_in_the_way(m, h, path) },
         .Forbidden | .Refused(_) | .BadAddress(_) | .NoSource => false,
     }
+}
+
+/// Whether a set has changed the file, or the one that it was copied from, through another source as well. The change through one of
+/// them is somebody else's for the other one.
+priv fn is_changed_twice(m: Memory, path: str) -> bool {
+    let (i, name) = placed(m.folders, path)
+    m.levels.len() > 1 && originals_of(m, name).any { one => changed_through(m, 1, i, one).1 }
+}
+
+priv fn may_delete_and_write(m: Memory, name: str) -> bool {
+    let all = m.folders.map { folder => m.levels[1].by_each.lookup("${folder.source} $name") ?? [] }
+    m.unclear.contains(name) || (all.any({ made => made.contains(.None) }) && all.any { made => made.any { one => one is .Some(_) } })
 }
 
 /// In a set, a copy is read through the folder of its original, which can be any.
@@ -77,7 +93,17 @@ priv fn has_used_all_tries(m: Memory, scene: Scene, paths: Vec<str>) -> bool {
 /// Whether there is another version than the one that an open file began with. Hugging Face still has every old one.
 priv fn has_left(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, handle: Handle) -> bool { m.kind != "hub" && handle.originals.any { name => during(h, name, m.levels[0].started, scene.to).len() > 1 } }
 
-priv fn is_unsure(scene: Scene) -> bool { scene.asked.any({ one => one.is_change }) && scene.asked.any({ one => one.fates.any { fate => fate != .AfterOther } }) }
+/// Whether something happened to a request that changes one of these files, or to a question after it. At Hugging
+/// Face, one request brings all files.
+priv fn is_unsure(m: Memory, scene: Scene, paths: Vec<str>) -> bool {
+    let names = paths.map { path => placed(m.folders, path).1 }
+    let was_sent = false
+    for one in scene.asked {
+        was_sent = was_sent || (one.is_change && (m.kind == "hub" || names.any { name => one.about.contains(name) }))
+        if was_sent && one.fates.any({ fate => fate != .AfterOther }) { return true }
+    }
+    false
+}
 
 priv fn has_met(scene: Scene, fates: Vec<Fate>) -> bool { scene.asked.any { one => one.fates.any { fate => fates.contains(fate) } } }
 

@@ -42,6 +42,8 @@ priv struct State {
     /// the source was asked about it.
     newest: Map<str, (u64, str)> = Map.new()
     notes: Map<str, (Source.Place, Note)> = Map.new()
+    /// When the source was asked for each listing in `notes`, by [[note_key]]. One from an earlier run is not here.
+    asked: Map<str, u64> = Map.new()
     /// Names, by [[note_key]], whose stored notes count for nothing, because they could not be removed.
     /// They have nothing in `notes`.
     doubts: Set<str> = Set.new()
@@ -59,7 +61,7 @@ priv struct State {
     sent: Map<str, u64> = Map.new()
     /// Names that a task is working on right now.
     turns: Set<str> = Set.new()
-    /// Names that are no files at the source, so that they can be folders.
+    /// Names that are no files at the source, by [[object_key]], so that they can be folders.
     not_files: Set<str> = Set.new()
     /// The folder with unsent content in each local folder.
     unsent_dirs: Map<str, str> = Map.new()
@@ -375,15 +377,18 @@ priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
             file.read_to = to
         }
     }
-    try {
+    let got = try {
         if opened.draft is .Some(id) { read_draft(folders, log, state, op, opened.path, id, at, len, extra, mut into)? ?? fail set_is_over(log, op, opened.path) } else { read_range(folders, log, state, op, opened, at, len, extra, mut into)? }
     } catch {
         e => {
             // What failed was not read, so it earns nothing extra.
             Shared.with_mutex(state) { mut s => let _ = s.files.modify(fd) { mut file => file.in_order = 0 } }
+            tell_piece(state, opened, false)
             fail e
         }
     }
+    if got > 0 && folders.changeable[opened.folder] { tell_piece(state, opened, true) }
+    got
 }
 
 /// Reads on from where the last such read ended. The position moves before the read, so two

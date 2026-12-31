@@ -132,19 +132,21 @@ priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<St
     // One of several tries can have arrived, even if the last one was refused.
     let is_unsure = false
     let lost: Option<Source.Error> = .None
-    let is_sent = false
     let is_open = false
     let failure = match try (ask_again(folder) { =>
+        let is_sent = false
         let answer = try send_once(folder, checks_deleting, change, mut is_sent)
-        if is_sent && answer is .Err(.Unreachable(_)) { is_open = true }
-        if answer is .Err(.Changed | .Missing | .Unreachable(_) | .Busy(_) | .BadReply(_)) { is_unsure = true }
-        if is_sent && answer is .Err(why) && why is .Unreachable(_) | .Busy(_) | .BadReply(_) { lost = .Some(why.clone()) }
+        if is_sent && answer is .Err(why) {
+            if why is .Unreachable(_) { is_open = true }
+            if why is .Changed | .Missing { is_unsure = true }
+            if why is .Unreachable(_) | .Busy(_) | .BadReply(_) { lost = .Some(why.clone()) }
+        }
         answer
     }) {
         .Ok(now) => return now,
         .Err(why) => why,
     }
-    if !is_unsure { fail not_sent(log, op, path, folder, failure) }
+    if !is_unsure && lost is .None { fail not_sent(log, op, path, folder, failure) }
     let now = there_now(folder, change.file) catch {
         _ => {
             let .Some(why) = lost else { fail not_sent(log, op, path, folder, failure) }
@@ -189,7 +191,13 @@ priv fn send_once(folder: Folder, checks_deleting: bool, change: Writer.Change, 
         if change.was is .Some(known) && !same_bytes(now, known) { fail .Changed }
     }
     is_sent = true
-    Writer.change(change)?
+    Writer.change(change) catch {
+        Writer.NotSent { why } => {
+            is_sent = false
+            fail why
+        },
+        why => fail why,
+    }
 }
 
 /// A service lets a file and a folder have the same name, but no local folder could hold both.
@@ -201,7 +209,7 @@ priv fn check_name(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
 /// No part of the path may be a file, except for those in `leaving`.
 priv fn check_above(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, file: Source.Place, leaving: Set<str>) needs { std.sys.Clock, Source } fails { std.sys.IoError } {
     for place in folders_above(file) {
-        let key = place_key(place)
+        let key = object_key(place)
         if leaving.contains(key) || (Shared.with_mutex(state) { mut s => s.not_files.contains(key) }) { continue }
         match try (ask_again(folder) { => try Source.describe(place) }) {
             .Ok(_) => fail refuse(log, op, path, folder.source, .Exists, std.os.ENOTDIR),
@@ -221,7 +229,7 @@ priv fn has_files(folder: Folder, place: Source.Place, leaving: Set<str>) -> boo
     if leaving.is_empty() { return true }
     for entry in entries {
         let there = Source.Place { name: "${place.name}/${entry.name}", ..place.clone() }
-        if if entry.is_folder { has_files(folder, there, leaving)? } else { !leaving.contains(place_key(there)) } { return true }
+        if if entry.is_folder { has_files(folder, there, leaving)? } else { !leaving.contains(object_key(there)) } { return true }
     }
     false
 }
@@ -242,17 +250,18 @@ priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
     let event = Shared.with_mutex(state) { mut s =>
         let event = next_number(mut s)
         s.sent.insert(object_key(file), event)
-        s.sent.insert(object_key(top_of(folder)), event)
-        for above in folders_above(file) { s.sent.insert(object_key(above), event) }
-        if now is .Some(_) { let _ = s.not_files.remove(place_key(file)) }
+        for above in all_above(file) { s.sent.insert(object_key(above), event) }
+        if now is .Some(_) { let _ = s.not_files.remove(object_key(file)) }
         let is_newest = s.newest.lookup(place_key(file)) is .Some((_, key)) && now is .Some(known) && key == file_key(file, known)
         if !is_newest && s.newest.remove(place_key(file)) is .Some(_) { drop_old(mut s, object_key(file)) }
         let _ = s.sets.modify(0) { mut changes =>
-            changes.seen.insert(object_key(file), (event, if now is .Some(known) { .There(known.clone()) } else { .Missing }))
+            changes.seen.insert(object_key(file), Told { whole: .Some(Answer { event, seen: if now is .Some(known) { .There(known.clone()) } else { .Missing } }) })
             // It can have been a folder before.
-            if now is .Some(_) { let _ = changes.folders.remove(place_key(file)) }
-            // Nobody can ask the source about a folder that is not listed, and some code syncs it after saving.
-            if now is .Some(_) && !folder.listing { for above in folders_above(file) { changes.folders.insert(place_key(above), (above.clone(), true)) } }
+            if now is .Some(_) {
+                let _ = changes.folders.remove(object_key(file))
+                let _ = changes.saved_in.remove(object_key(file))
+                if !folder.listing { for above in folders_above(file) { let _ = changes.saved_in.insert(object_key(above)) } }
+            }
         }
         event
     }
@@ -295,10 +304,11 @@ priv fn forget(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place) 
     Shared.with_mutex(state) { mut s =>
         let event = next_number(mut s)
         for place in places { s.sent.insert(object_key(place), event) }
-        let _ = s.not_files.remove(place_key(file))
+        let _ = s.not_files.remove(object_key(file))
         if !remembers(folder) { return }
         for name in names {
             let _ = s.notes.remove(note_key(folder, name))
+            let _ = s.asked.remove(note_key(folder, name))
             let _ = s.doubts.insert(note_key(folder, name))
         }
     }

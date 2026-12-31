@@ -60,7 +60,7 @@ pub layer Writer.Scripted(server: Shared<Mutex<Server>>): Writer needs { Writer 
             Writer.Checks { together: s.writer.places.lookup(folder.address), ..(s.writer.checks.clone()?) }
         }
     }
-    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error, Writer.NotSent } {
         Shared.with_mutex(server) { mut s => make_change(mut s, change)? }
     }
     fn large(_source: str, files: Vec<Writer.Sample>) -> Vec<bool> fails { Writer.Failure } {
@@ -126,7 +126,7 @@ pub layer Writer.Scripted(server: Shared<Mutex<Server>>): Writer needs { Writer 
             std.enc.hex_str(std.crypto.md5(bytes))
         }
     }
-    fn finish_parts(upload: Writer.Upload, names: Vec<str>) -> Source.Described fails { Source.Error } {
+    fn finish_parts(upload: Writer.Upload, names: Vec<str>) -> Source.Described fails { Source.Error, Writer.NotSent } {
         Shared.with_mutex(server) { mut s =>
             let is_lost = step(mut s, "finish ${upload.file.name}")?
             let now = finish_upload(mut s, upload, names)?

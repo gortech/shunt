@@ -3,8 +3,8 @@ namespace acceptance
 // Finds a small story that breaks the same rule as a long one.
 
 /// Takes away what is not needed, until nothing more can go. Without a broken rule, the story stays as it is.
-pub fn shrunk(story: Story, leaves_out: bool = true) -> Story needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
-    let .Some(rule) = first_broken(story, leaves_out) else { return story.clone() }
+pub fn shrunk(story: Story, problems: Vec<Problem> = known_problems()) -> Story needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
+    let .Some(rule) = first_broken(story, problems) else { return story.clone() }
     let best = story.clone()
     let is_done = false
     while !is_done {
@@ -13,7 +13,7 @@ pub fn shrunk(story: Story, leaves_out: bool = true) -> Story needs { NoNetwork,
         loop {
             let ways = smaller_ways(best)
             if i >= ways.len() { break }
-            if first_broken(ways[i], leaves_out) == .Some(rule) {
+            if first_broken(ways[i], problems) == .Some(rule) {
                 best = ways[i].clone()
                 is_done = false
             } else { i += 1 }
@@ -22,8 +22,8 @@ pub fn shrunk(story: Story, leaves_out: bool = true) -> Story needs { NoNetwork,
     best
 }
 
-priv fn first_broken(story: Story, leaves_out: bool) -> Option<Rule> needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
-    let breaches = told_to_the_end(story, leaves_out).breaches
+priv fn first_broken(story: Story, problems: Vec<Problem>) -> Option<Rule> needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.sys.Fs, shunt.Source, shunt.Writer, shunt.SetFiles, shunt.Control } {
+    let breaches = told_to_the_end(story, problems).breaches
     if breaches.is_empty() { .None } else { .Some(breaches[0].rule) }
 }
 

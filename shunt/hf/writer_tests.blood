@@ -362,11 +362,19 @@ test "the same content is recognized without a request" {
     }
 }
 
+priv fn why_refused(change: shunt.Writer.Change) -> Option<shunt.Source.Error> needs { shunt.Writer } {
+    let _ = shunt.Writer.change(change) catch {
+        shunt.Writer.NotSent { why } => return .Some(why),
+        why => return .Some(why),
+    }
+    .None
+}
+
 test "changes of other sources go on to them" {
     let other = shunt.Source.Place { source: "other", ..place("x://y", "f") }
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("t1")) } {
         assert (try shunt.Writer.checks(other, .Add)) == .Err(.NoSource)
-        assert (try shunt.Writer.change(shunt.Writer.Change { file: other.clone(), bytes: .None, was: .None, like: .None })) == .Err(.NoSource)
+        assert why_refused(shunt.Writer.Change { file: other.clone(), bytes: .None, was: .None, like: .None }) == .Some(.NoSource)
         assert (try shunt.Writer.large("other", [])) is .Err(_) && (try shunt.Writer.change_together("other", [], .None)) is .Err(_)
         assert (try shunt.Writer.store(other, [])) == .Err(.NoSource)
         assert (try shunt.Writer.same(other, shunt.Source.Described { size: 0, version: .None }, [])) == .Err(.NoSource)

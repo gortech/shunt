@@ -1,11 +1,16 @@
 namespace shunt
 
-priv fn list_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<Source.Entry> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn list_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> Vec<Source.Entry> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } { listing_of(folders, log, state, op, path)?.0 }
+
+/// What is in a folder, and when the source was asked.
+priv fn listing_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) -> (Vec<Source.Entry>, u64) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let (i, place) = place_of(folders, path) ?? return fail unsupported(folders, log, op, path)
     let folder: view Folder = folders.list[i]
     if !folder.listing { fail unsupported(folders, log, op, path) }
+    // Before the note is read: a newer one can come meanwhile, but not an older one.
+    let asked = asked_at(folder, state, inside(place))
     match note_of(folder, log, state, op, path, inside(place))? {
-        .Some(.Listing(entries)) => return entries,
+        .Some(.Listing(entries)) => return (entries, asked),
         .Some(.Forbidden) => fail failure_as_told(log, op, path, folder, .Forbidden),
         .Some(_) => fail nothing_inside(folder, log, op, path, place),
         .None => (),
@@ -13,17 +18,37 @@ priv fn list_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     if note_of(folder, log, state, op, path, place)? is .Some(.Missing) { fail no_folder(folder, log, state, op, path, place)? }
     // "Permission denied", which a file gives here, would let a walk skip the folder.
     if folder.data is .Locked(_) { fail refuse(log, op, path, folder.source, .NotLocked, std.os.EIO) }
-    let since = number_now(state)
+    let since = moment_of_asking(state)
     let entries = whole_listing(folder, place) catch {
         failure => {
-            if failure is .Missing { fail no_listing(folders, folder, log, state, op, path, place, since)? }
+            if failure is .Missing {
+                put_asked(folder, state, place, since)
+                fail no_listing(folders, folder, log, state, op, path, place, since)?
+            }
             if failure is .Forbidden && folder.data is .Recording(_) { note_down(folder, log, state, op, path, inside(place), .Forbidden, since)? }
             fail failure_as_told(log, op, path, folder, failure)
         }
     }
     note_down(folder, log, state, op, path, inside(place), .Listing(entries.clone()), since)?
-    entries
+    note_asked(folder, state, place, entries, since)
+    (entries, since)
 }
+
+/// Notes when the source was asked for the listing that is remembered now, if it is this one.
+priv fn note_asked(folder: Folder, state: Shared<Mutex<State>>, place: Source.Place, entries: Vec<Source.Entry>, since: u64) {
+    let key = note_key(folder, inside(place))
+    if (Shared.with_mutex(state) { mut s => note_with(s.notes, key) is .Some(.Listing(now)) && now == entries }) { put_asked(folder, state, inside(place), since) }
+}
+
+/// `about` is a listing, or a folder that is gone: at the same time, another task can have got a listing of it.
+priv fn put_asked(folder: Folder, state: Shared<Mutex<State>>, about: Source.Place, since: u64) {
+    if folder.data is .Newest { return }
+    let key = note_key(folder, about)
+    Shared.with_mutex(state) { mut s => if (s.asked.lookup(key) ?? 0) < since { s.asked.insert(key.clone(), since) } }
+}
+
+/// When the source was asked for the listing that is remembered, or said that there is no such folder.
+priv fn asked_at(folder: Folder, state: Shared<Mutex<State>>, about: Source.Place) -> u64 { Shared.with_mutex(state) { mut s => s.asked.lookup(note_key(folder, about)) ?? 0 } }
 
 /// Asks the source for everything in a folder, sorted by name.
 priv fn whole_listing(folder: Folder, place: Source.Place) -> Vec<Source.Entry> needs { std.sys.Clock, Source } fails { Source.Error } {

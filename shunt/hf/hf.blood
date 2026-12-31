@@ -54,7 +54,7 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
     }
 
     // All files here change together, so these two are for other sources.
-    fn change(change: shunt.Writer.Change) -> Option<shunt.Source.Described> fails { shunt.Source.Error } { shunt.Writer.change(change)? }
+    fn change(change: shunt.Writer.Change) -> Option<shunt.Source.Described> fails { shunt.Source.Error, shunt.Writer.NotSent } { shunt.Writer.change(change)? }
 
     fn large(source: str, files: Vec<shunt.Writer.Sample>) -> Vec<bool> fails { shunt.Writer.Failure } {
         if source != name { return shunt.Writer.large(source, files)? }
@@ -85,7 +85,7 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
     fn limits(folder: shunt.Source.Place, sample: Option<(shunt.Source.Place, shunt.Source.Described)>) -> shunt.Writer.Limits fails { shunt.Source.Error } { shunt.Writer.limits(folder, sample)? }
     fn start_parts(file: shunt.Source.Place, like: Option<shunt.Writer.Like>) -> str fails { shunt.Source.Error } { shunt.Writer.start_parts(file, like)? }
     fn send_part(upload: shunt.Writer.Upload, i: u64, content: shunt.Writer.PartContent) -> str fails { shunt.Source.Error } { shunt.Writer.send_part(upload, i, content)? }
-    fn finish_parts(upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described fails { shunt.Source.Error } { shunt.Writer.finish_parts(upload, names)? }
+    fn finish_parts(upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described fails { shunt.Source.Error, shunt.Writer.NotSent } { shunt.Writer.finish_parts(upload, names)? }
     fn drop_parts(upload: shunt.Writer.Upload) fails { shunt.Source.Error } { shunt.Writer.drop_parts(upload)? }
     fn version_of_parts(source: str, sums: Vec<Vec<u8>>) -> Option<str> fails { shunt.Source.Error } { shunt.Writer.version_of_parts(source, sums)? }
 }

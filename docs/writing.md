@@ -25,6 +25,10 @@ provide {
 and then your program saves its own: this fails with the reason `Changed`, and your colleague's file stays. What counts is
 the version that the program saw last. If it never looked at the file, that is the one from just before saving.
 
+A read that fails does not count. Say the program has read `index.json`, a colleague saves a new one, and the program's next
+read breaks off. If it saves the file anyway, this fails with `Changed`. If it never got anything of the file, the save goes
+through: the program got an error, and decides itself what to do.
+
 - It works for `write`, `write_text`, `write_atomic`, `write_durable`, `AtomicFile`, copying one file, and with `.Delete`
   also for `remove` and `rename`. Everything else needs [a set of changes](#many-changes-together), such as writing in
   the middle of a file, or deleting a whole folder.
@@ -81,7 +85,15 @@ fn add_month(rows: str) needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.t
   there is no `old.csv` yet. Otherwise the second run would replace `old.csv` with the new data.
 - Files are deleted last, and only if everything else has arrived. If you renamed a file and wrote a new one under its old
   name, the old content is safe under the new name first.
-- A set keeps each file as it saw it first. If somebody else changes it meanwhile, publishing gives `Changed` for it.
+- shunt cannot know whether two sources lead to one place. So what a set changes through one source, it does not show in the
+  folders of another one. If it deletes or renames a file through one source, and writes a file with the same address and
+  name through another one, `publish` refuses with `OtherSource`, and nothing is sent: if both were the same file, it would
+  be gone. If these really are two files, write in one set, and delete in a second one.
+- A set keeps each file as it saw it first. If somebody else changes it meanwhile, publishing gives `Changed` for it. Where
+  the program can change nothing, through this folder or another one of the same source, each read gives what is there then.
+- A set also shows its changes in read-only folders of the same source on the same place, except in `.Locked` ones. A file
+  that the set has not changed can be an old version in a folder with `.Kept` or `.Recording`. The set can still change the
+  newest one.
 - Close every changed file before publishing. Otherwise nothing is sent.
 - If you catch an error inside, shunt does not know that a file is only half written, and sends it.
 - A set inside another one gives its changes to the outer one.

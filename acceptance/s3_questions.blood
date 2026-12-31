@@ -8,12 +8,16 @@ const FIRST_PART: u64 = 5_242_880
 
 priv fn at_s3(address: str, name: str) -> shunt.Source.Place { shunt.Source.Place { source: "s3", address: address.clone(), name: name.clone() } }
 
+priv fn changed_at(change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { shunt.Writer } { shunt.Writer.change(change) catch { _ => .None } }
+
+priv fn finished_at(upload: shunt.Writer.Upload, names: Vec<str>) -> Option<shunt.Source.Described> needs { shunt.Writer } { .Some(shunt.Writer.finish_parts(upload, names) catch { _ => return .None }) }
+
 priv fn saved(file: shunt.Source.Place, text: str, was: Option<shunt.Source.Described>) -> Option<shunt.Source.Described> needs { shunt.Writer } {
-    shunt.Writer.change(shunt.Writer.Change { file: file.clone(), bytes: .Some(std.bytes.of_str(text)), was: was.clone(), like: .None }) catch { _ => .None }
+    changed_at(shunt.Writer.Change { file: file.clone(), bytes: .Some(std.bytes.of_str(text)), was: was.clone(), like: .None })
 }
 
 priv fn deleted(file: shunt.Source.Place, was: Option<shunt.Source.Described>) needs { shunt.Writer } {
-    let _ = try shunt.Writer.change(shunt.Writer.Change { file: file.clone(), bytes: .None, was: was.clone(), like: .None })
+    let _ = changed_at(shunt.Writer.Change { file: file.clone(), bytes: .None, was: was.clone(), like: .None })
 }
 
 priv fn looked(file: shunt.Source.Place) -> Option<shunt.Source.Described> needs { shunt.Source } { (try shunt.Source.describe(file)).ok() }
@@ -104,8 +108,8 @@ priv fn ask_about_parts(address: str) needs { Quiz, shunt.Source, shunt.Writer }
     let one = question("send a part", "PUT 200 etag") { => try shunt.Writer.send_part(upload, 0, .Bytes(Vec.filled<u8>(FIRST_PART, 65))) }
     let two = try shunt.Writer.send_part(upload, 1, .Bytes(std.bytes.of_str("last")))
     let names: Vec<str> = [part_name(one), part_name(two)]
-    let made = question("put a file together", "GET 200 parts 5242880, 4; GET 404 NoSuchKey; POST 200 etag of 2") { => (try shunt.Writer.finish_parts(upload, names)).ok() }
-    let _ = question("put a file together again", "GET 404 NoSuchUpload; GET 206 `A` bytes 0-0/5242884 etag of 2 date") { => try shunt.Writer.finish_parts(upload, names) }
+    let made = question("put a file together", "GET 200 parts 5242880, 4; GET 404 NoSuchKey; POST 200 etag of 2") { => finished_at(upload, names) }
+    let _ = question("put a file together again", "GET 404 NoSuchUpload; GET 206 `A` bytes 0-0/5242884 etag of 2 date") { => finished_at(upload, names) }
     let _ = question("remove the parts of a finished file", "DELETE 204") { => try shunt.Writer.drop_parts(upload) }
     let _ = question("compare a file in parts with its checksum", "HEAD 200 etag of 2 date") { => try shunt.Writer.same(large, or_never(made), []) }
 
@@ -118,16 +122,16 @@ priv fn ask_about_parts(address: str) needs { Quiz, shunt.Source, shunt.Writer }
     let _ = question("copy a part of a version that was replaced", "PUT 412 PreconditionFailed") { => try shunt.Writer.send_part(copies, 0, copy_of(small, old, 0, 10)) }
     let _ = question("copy a part of a missing file", "PUT 404 NoSuchKey") { => try shunt.Writer.send_part(copies, 0, copy_of(at_s3(address, "missing"), new, 0, 10)) }
     let _ = question("copy more than there is", "PUT 400 InvalidArgument") { => try shunt.Writer.send_part(copies, 0, copy_of(small, new, 0, 11)) }
-    let copy = (try shunt.Writer.finish_parts(copies, [part_name(copied)])).ok()
+    let copy = finished_at(copies, [part_name(copied)])
     // Some services copy no parts, and then the upload is still open.
     let _ = try shunt.Writer.drop_parts(copies)
 
     // The same upload in place of a version that was replaced, and of a file that is gone.
     let again = upload_of(small, try shunt.Writer.start_parts(small, .None), 5, old)
     let part = try shunt.Writer.send_part(again, 0, .Bytes(std.bytes.of_str("other")))
-    let _ = question("put a file together in place of a version that was replaced", "GET 200 parts 5; POST 412 PreconditionFailed; GET 206 `n` bytes 0-0/10 etag date") { => try shunt.Writer.finish_parts(again, [part_name(part)]) }
+    let _ = question("put a file together in place of a version that was replaced", "GET 200 parts 5; POST 412 PreconditionFailed; GET 206 `n` bytes 0-0/10 etag date") { => finished_at(again, [part_name(part)]) }
     deleted(small, new)
-    let _ = question("put a file together in place of one that is gone", "GET 200 parts 5; POST 404 NoSuchKey; GET 404 NoSuchKey") { => try shunt.Writer.finish_parts(again, [part_name(part)]) }
+    let _ = question("put a file together in place of one that is gone", "GET 200 parts 5; POST 404 NoSuchKey; GET 404 NoSuchKey") { => finished_at(again, [part_name(part)]) }
     let _ = question("remove the parts of an upload", "DELETE 204") { => try shunt.Writer.drop_parts(again) }
     let _ = question("remove parts that are gone", "DELETE 204") { => try shunt.Writer.drop_parts(again) }
     deleted(large, made)
@@ -154,7 +158,7 @@ priv fn ask_about_details(address: str) needs { Quiz, shunt.Source, shunt.Writer
     let known = looked(f)
     let like = shunt.Writer.Change { file: f.clone(), bytes: .Some(std.bytes.of_str("same details")), was: known.clone(), like: .Some(shunt.Writer.Like { file: f.clone(), known: or_never(known), is_same: false }) }
     let details = "image/png, max-age=60, two  spaces"
-    let _ = question("replace a file and keep its details", "GET 206 `w` bytes 0-0/12 etag date $details; PUT 200 etag") { => try shunt.Writer.change(like) }
+    let _ = question("replace a file and keep its details", "GET 206 `w` bytes 0-0/12 etag date $details; PUT 200 etag") { => changed_at(like) }
     let _ = question("look at the details that were kept", "GET 206 `s` bytes 0-0/12 etag date $details") { => looked(f) }
     deleted(f, looked(f))
 
@@ -163,7 +167,7 @@ priv fn ask_about_details(address: str) needs { Quiz, shunt.Source, shunt.Writer
     let _ = question("read a compressed file", "GET 200 `packed bytes` etag date gzip") { => try shunt.Source.fetch(packed, or_never(stored), .None) }
     let copy = at_s3("$address-ready", "copy")
     let same = shunt.Writer.Change { file: copy.clone(), bytes: .Some(std.bytes.of_str("packed bytes")), was: .None, like: .Some(shunt.Writer.Like { file: packed.clone(), known: or_never(stored), is_same: true }) }
-    let _ = question("copy a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip; PUT 200 etag") { => try shunt.Writer.change(same) }
+    let _ = question("copy a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip; PUT 200 etag") { => changed_at(same) }
     let _ = question("look at the copy of a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip") { => looked(copy) }
     deleted(packed, stored)
     deleted(copy, looked(copy))
@@ -177,7 +181,7 @@ priv fn ask_with_help(address: str, open: str, guarded: str) needs { Quiz, Upstr
     let upload = upload_of(late, try shunt.Writer.start_parts(late, .None), 4, nothing)
     let part = try shunt.Writer.send_part(upload, 0, .Bytes(std.bytes.of_str("mine")))
     Quiz.before("POST $open/late?uploadId", http.ClientRequest.put("$open/late").with_bytes_body(std.bytes.of_str("theirs")))
-    let _ = question("put a file together that somebody has added meanwhile", "GET 200 parts 4; GET 404 NoSuchKey; POST 412 PreconditionFailed; GET 206 `t` bytes 0-0/6 etag date") { => try shunt.Writer.finish_parts(upload, [part_name(part)]) }
+    let _ = question("put a file together that somebody has added meanwhile", "GET 200 parts 4; GET 404 NoSuchKey; POST 412 PreconditionFailed; GET 206 `t` bytes 0-0/6 etag date") { => finished_at(upload, [part_name(part)]) }
     let _ = try shunt.Writer.drop_parts(upload)
     deleted(late, looked(late))
 

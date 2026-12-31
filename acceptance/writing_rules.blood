@@ -8,6 +8,8 @@ pub enum Trouble {
     /// Another program saves the file, or adds it.
     Saved
     Deleted
+    /// Another program saves the file, and its bytes do not arrive when the program then reads it.
+    SavedAndCut
     /// The key may read, but not change anything.
     MayNotWrite
     /// The key is wrong from now on.
@@ -31,6 +33,8 @@ pub fn broken_writing_rules(source: str, address: str, asks_first: bool, strict:
     let lines: Vec<str> = []
     for which in [shunt.Folder.Data.Newest, .Kept, .Recording("/data.lock")] {
         for (op, trouble, want, left) in after_changes(asks_first, strict) {
+            // The others do not ask the server for a file that they remember.
+            if trouble is .SavedAndCut && !(which is .Newest) { continue }
             let name = if op == "add" { "n" } else { "f" }
             World.reset()
             let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), writes: .Delete, strict, data: which.clone(), retries: shunt.Folder.Retries { tries: 2 } }
@@ -65,6 +69,7 @@ priv fn after_changes(asks_first: bool, strict: bool) -> Vec<(str, Trouble, str,
     let out: Vec<(str, Trouble, str, str)> = [
         ("add", .None, "done", MINE), ("add", .Saved, "Changed", THEIRS), ("add", .LostAnswer, "done", MINE),
         ("replace", .None, "done", MINE), ("replace", .Saved, "Changed", THEIRS), ("replace", .Deleted, "Changed", "nothing"), ("replace", .LostAnswer, "done", MINE),
+        ("replace after reading", .SavedAndCut, "Changed", THEIRS),
         ("delete", .None, "done", "nothing"), ("delete", .Saved, "Changed", THEIRS), ("delete", .Deleted, "done", "nothing"), ("delete", .LostAnswer, "done", "nothing"),
         ("rename", .None, "done", "nothing"),
         ("add", .LostForGood, "nobody knows", MINE), ("replace", .LostForGood, "nobody knows", MINE), ("delete", .LostForGood, "nobody knows", "nothing"),
@@ -74,9 +79,9 @@ priv fn after_changes(asks_first: bool, strict: bool) -> Vec<(str, Trouble, str,
     for (op, left) in [("add", "nothing"), ("replace", OLD), ("delete", OLD)] {
         out.push((op.clone(), .MayNotWrite, "Forbidden", left.clone()))
         out.push((op.clone(), .Refused, "Refused", left.clone()))
-        // For a new name, shunt asks first whether it is a folder. Where the service does not check before deleting,
-        // shunt looks first. So nothing was sent.
-        out.push((op.clone(), .NoConnection, if op == "add" || asks_first || (op == "delete" && !strict) { "Unreachable" } else { "nobody knows" }, left.clone()))
+        // For a new name, shunt asks first whether it is a folder, and for one that is replaced, for its details. Where the
+        // service does not check before deleting, shunt looks first. So nothing was sent.
+        out.push((op.clone(), .NoConnection, if op != "delete" || asks_first || !strict { "Unreachable" } else { "nobody knows" }, left.clone()))
         for status in [409u16, 429, 500, 503] { out.push((op.clone(), .Busy(status), if asks_first && status >= 500 { "nobody knows" } else { "Busy $status" }, left.clone())) }
     }
     out
@@ -87,6 +92,10 @@ priv fn what_happens(op: str, path: str) -> str needs { shunt.Control, std.sys.F
         match op {
             "delete" => std.sys.Fs.remove(path)?,
             "rename" => std.sys.Fs.rename(path, "/data/new name")?,
+            "replace after reading" => {
+                if (try std.sys.Fs.read(path)).is_ok() { return "read" }
+                std.sys.write_text(path, MINE)?
+            },
             _ => std.sys.write_text(path, MINE)?,
         }
         "done"

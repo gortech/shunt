@@ -21,7 +21,18 @@ priv fn like(change: shunt.Writer.Change, origin: str) -> shunt.Writer.Change {
 }
 
 priv fn make(change: shunt.Writer.Change) -> Result<Option<shunt.Source.Described>, shunt.Source.Error> needs { shunt.Writer } {
-    try shunt.Writer.change(change)
+    .Ok(shunt.Writer.change(change) catch {
+        shunt.Writer.NotSent { why } => return .Err(why),
+        why => return .Err(why),
+    })
+}
+
+priv fn says_not_sent(change: shunt.Writer.Change) -> bool needs { shunt.Writer } {
+    let _ = shunt.Writer.change(change) catch {
+        shunt.Writer.NotSent { .. } => return true,
+        _ => return false,
+    }
+    false
 }
 
 priv fn sent_header(at: u64, name: str) -> Option<str> needs { http.ClientStubCtrl } {
@@ -148,6 +159,16 @@ test "the details of a file that is gone or replaced by then are not used" {
     }
 }
 
+test "S3 says whether the question about the details was not answered, or the change itself" {
+    let details = reply(206, [("Content-Range", "bytes 0-0/5"), ("ETag", "\"old\"")], "h")
+    let lost: http.StubReply = .Err { kind: .Transport { detail: "cut" } }
+    for (replies, want) in [([lost.clone(), lost.clone(), lost.clone()], true), ([details, lost.clone(), lost], false)] {
+        provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies.to_vec()), shunt.Folders([]), Source("s3", at_service()) } {
+            assert says_not_sent(like(put("f", .Some(known("\"old\""))), "f")) == want
+        }
+    }
+}
+
 test "the details of an empty file are taken too" {
     let replies: Vec<http.StubReply> = [reply(416, [], ""), reply(200, [("ETag", "\"old\""), ("Content-Type", "text/csv")], ""), written("\"v2\"")]
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies), shunt.Folders([]), Source("s3", at_service()) } {
@@ -240,13 +261,13 @@ test "what is for another source is passed on" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
         let elsewhere = shunt.Source.Place { source: "other", address: "s3://b", name: "f" }
         assert (try shunt.Writer.checks(elsewhere.clone(), .Add)) == .Err(.NoSource)
-        assert (try shunt.Writer.change(shunt.Writer.Change { file: elsewhere.clone(), ..put("f", .None) })) is .Err(.NoSource)
+        assert make(shunt.Writer.Change { file: elsewhere.clone(), ..put("f", .None) }) is .Err(.NoSource)
         assert (try shunt.Writer.same(elsewhere.clone(), known("\"v1\""), std.bytes.of_str("hello"))) == .Err(.NoSource)
         let upload = shunt.Writer.Upload { file: elsewhere.clone(), key: "u", size: 1, part: 1, was: .None }
         assert (try shunt.Writer.limits(elsewhere.clone(), .None)) == .Err(.NoSource)
         assert (try shunt.Writer.start_parts(elsewhere, .None)) == .Err(.NoSource)
         assert (try shunt.Writer.send_part(upload, 0, .Bytes([1]))) == .Err(.NoSource)
-        assert (try shunt.Writer.finish_parts(upload, ["a"])) is .Err(.NoSource)
+        assert finish(upload, ["a"]) is .Err(.NoSource)
         assert (try shunt.Writer.drop_parts(upload)) == .Err(.NoSource)
         assert (try shunt.Writer.version_of_parts("other", [])) == .Err(.NoSource)
         assert http.ClientStubCtrl.request_count() == 0

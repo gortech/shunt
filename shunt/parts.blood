@@ -99,6 +99,12 @@ priv fn is_touched(state: Shared<Mutex<State>>, load: Load, base: Base, range: S
     }
 }
 
+/// What shunt knows of a file can be out of date, so before that counts, the source has to say that it is still so.
+priv fn check_is_there(folder: Folder, file: Source.Place, known: Source.Described) needs { std.sys.Clock, Source } fails { Cause.Why } {
+    let now = there_now(folder, file) catch { failure => fail unsent(failure) }
+    if !is_as_before(now, .Some(known.clone())) { fail .Source(.Changed) }
+}
+
 /// Whether the file at the source has this content already. It looks no further than the first difference.
 /// `known` is as long as the content.
 priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, folder: Folder, op: str, path: str, load: Load, upload: Writer.Upload, known: Source.Described) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
@@ -108,6 +114,7 @@ priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, f
             let range = upload.range(i)
             if is_touched(state, load, old, range) && base_bytes(folders, state, op, old, range)? != Option<Vec<u8>>.Some(bytes_at(folders, state, op, path, load, range)?) { return false }
         }
+        check_is_there(folder, upload.file, known)?
         return true
     }
     // Copying it costs little, and comparing would download it. Where nothing may be replaced, the answer counts.
@@ -115,7 +122,10 @@ priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, f
     if base is .None {
         let sums = [std.crypto.md5(bytes_at(folders, state, op, path, load, upload.range(i))?).to_vec() for i in 0..upload.count()]
         let version = Writer.version_of_parts(upload.file.source, sums) catch { failure => fail unsent(failure) }
-        if version is .Some(_) && version == known.version { return true }
+        if version is .Some(_) && version == known.version {
+            check_is_there(folder, upload.file, known)?
+            return true
+        }
     }
     for i in 0..upload.count() {
         let range = upload.range(i)
@@ -175,8 +185,9 @@ priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Sour
     // One of several tries can have arrived, even if the last one was refused.
     let lost: Option<Source.Error> = .None
     let failure = match try (ask_again(folder) { =>
-        let answer = try Writer.finish_parts(upload, names)
-        if answer is .Err(why) && why is .Unreachable(_) | .Busy(_) | .BadReply(_) { lost = .Some(why.clone()) }
+        let is_sent = false
+        let answer = try finish_once(upload, names, mut is_sent)
+        if is_sent && answer is .Err(why) && why is .Unreachable(_) | .Busy(_) | .BadReply(_) { lost = .Some(why.clone()) }
         answer
     }) {
         .Ok(now) => return now,
@@ -187,6 +198,17 @@ priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Sour
     // If the file that is there is ours, the source says so now. The old file proves nothing: S3 can go on for
     // minutes without the connection, even after it has removed the parts.
     Writer.finish_parts(upload, names) catch { _ => fail .MayHaveArrived(unsure) }
+}
+
+priv fn finish_once(upload: Writer.Upload, names: Vec<str>, mut is_sent: bool) -> Source.Described needs { Writer } fails { Source.Error } {
+    is_sent = true
+    Writer.finish_parts(upload, names) catch {
+        Writer.NotSent { why } => {
+            is_sent = false
+            fail why
+        },
+        why => fail why,
+    }
 }
 
 /// The fingerprint of the content, if a later read asks for it and nothing has to be downloaded for it.

@@ -83,7 +83,7 @@ priv fn refresh_name(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sh
     }
     let is_top = place.name.is_empty()
     if is_top && !folder.listing { fail unsupported(folders, log, op, path) }
-    let since = number_now(state)
+    let since = moment_of_asking(state)
     let old = note_of(folder, log, state, op, path, place)?
     let was_listed = note_of(folder, log, state, op, path, inside(place))? is .Some(_)
 
@@ -117,6 +117,7 @@ priv fn refresh_name(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sh
         return drop_if_sent(folder, log, state, op, path, place, since)?
     }
     change_at(folder, log, state, op, path, inside(place), .Set(.Listing(entries.clone())))?
+    note_asked(folder, state, place, entries, since)
     let start = if is_top { "" } else { "${place.name}/" }
     for entry in entries {
         let there = Source.Place { name: "$start${entry.name}", ..place.clone() }
@@ -239,6 +240,7 @@ priv fn put_note(mut s: State, key: str, file: Source.Place, now: Option<Note>) 
         },
         .None => {
             let _ = s.notes.remove(key)
+            let _ = s.asked.remove(key)
             s.dropped += 1
         },
     }

@@ -24,7 +24,22 @@ priv fn put_together(tag: str) -> http.StubReply { reply(200, [], "<CompleteMult
 priv fn there(tag: str, size: u64) -> http.StubReply { reply(206, [("Content-Range", "bytes 0-0/$size"), ("ETag", tag.clone())], "h") }
 
 priv fn finished(upload: shunt.Writer.Upload, names: Vec<str>) -> str needs { shunt.Writer } {
-    match try shunt.Writer.finish_parts(upload, names) { .Ok(_) => "Ok", .Err(why) => "$why" }
+    match finish(upload, names) { .Ok(_) => "Ok", .Err(why) => "$why" }
+}
+
+priv fn finish(upload: shunt.Writer.Upload, names: Vec<str>) -> Result<shunt.Source.Described, shunt.Source.Error> needs { shunt.Writer } {
+    .Ok(shunt.Writer.finish_parts(upload, names) catch {
+        shunt.Writer.NotSent { why } => return .Err(why),
+        why => return .Err(why),
+    })
+}
+
+priv fn says_end_not_sent(upload: shunt.Writer.Upload, names: Vec<str>) -> bool needs { shunt.Writer } {
+    let _ = shunt.Writer.finish_parts(upload, names) catch {
+        shunt.Writer.NotSent { .. } => return true,
+        _ => return false,
+    }
+    false
 }
 
 /// The replies to a test that has started its upload.
@@ -96,7 +111,7 @@ test "a file is put together only where nothing is, or at its version" {
         for tag in ["\"e-2\"", "&#34;e-2&#34;"] {
             provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", on_amazon()) } {
                 answer(put_together(tag))
-                let now = try shunt.Writer.finish_parts(upload("f", was), ["\"a\"", "\"b\""])
+                let now = finish(upload("f", was), ["\"a\"", "\"b\""])
                 assert now is .Ok(there) && there.size == 8 && there.version == .Some("\"e-2\"")
                 assert asked() == ["POST https://s3.us-east-1.amazonaws.com/b/dir/f?uploadId=u%2F1%2B2"]
                 assert sent_header(0, name) == .Some(value.clone()) && sent_header(0, "x-amz-mp-object-size") == .Some("8")
@@ -115,7 +130,7 @@ test "after a refusal, a file that these parts give is the program's own" {
     for next in [refusal(412, "PreconditionFailed"), refusal(404, "NoSuchKey"), refusal(404, "NoSuchUpload"), refusal(200, "PreconditionFailed")] {
         for (now, is_ours) in [(there(version, 8), true), (there(version, 9), false), (there("\"theirs\"", 8), false), (refusal(404, "NoSuchKey"), false)] {
             provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn([next.clone(), now.clone()]), shunt.Folders([]), Source("s3", on_amazon()) } {
-                let got = try shunt.Writer.finish_parts(upload("f", .None), names)
+                let got = finish(upload("f", .None), names)
                 assert if is_ours { got is .Ok(found) && found.version == .Some(version.clone()) } else { got is .Err(.Changed) }
                 assert asked()[1] == "GET https://s3.us-east-1.amazonaws.com/b/dir/f"
             }
@@ -156,6 +171,17 @@ test "another service must have kept every part, and a new file is looked for on
         provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies), shunt.Folders([]), Source("s3", at_service()) } {
             let got = finished(upload("f", was), ["\"a\"", "\"b\""])
             assert got.contains(want) && http.ClientStubCtrl.request_count() == count
+        }
+    }
+}
+
+test "another service says whether a question before the end was not answered, or the end itself" {
+    let gone = refusal(404, "NoSuchKey")
+    let lost: http.StubReply = .Err { kind: .Transport { detail: "cut" } }
+    let cases: Vec<(Vec<http.StubReply>, bool)> = [([lost.clone()], true), ([parts([5, 3], false, 1), lost.clone()], true), ([parts([5, 3], false, 1), gone.clone(), lost.clone()], false), ([parts([5, 3], false, 1), gone, refusal(412, "PreconditionFailed"), lost], false)]
+    for (replies, want) in cases {
+        provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, InTurn(replies), shunt.Folders([]), Source("s3", at_service()) } {
+            assert says_end_not_sent(upload("f", .None), ["\"a\"", "\"b\""]) == want
         }
     }
 }
