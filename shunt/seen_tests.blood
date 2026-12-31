@@ -155,6 +155,7 @@ test "when a piece of an open file does not arrive, what was known before counts
             // The program's own save, and a whole read, count more than a file that is still open.
             ("open, save, cut, piece of 1, save", "arrived")
             ("start, open, read, cut, piece of 1, theirs, look, save, publish", "changed")
+            ("open, start, open, cut, piece of 2, give up, theirs, save", "changed")
             // The same for a file that a set has opened for changing.
             ("read, theirs, start, change, save, close, publish", "arrived")
             ("read, theirs, start, change, cut, piece of 1, save, whole, close, publish", "changed")

@@ -56,7 +56,7 @@ priv fn first_listing(state: Shared<Mutex<State>>, set: u64, place: Source.Place
 }
 
 priv fn changed_entries(state: Shared<Mutex<State>>, set: u64, place: Source.Place, entries: Vec<Source.Entry>) -> Vec<Source.Entry> {
-    let key = place_key(place)
+    let key = object_key(place)
     let names: Map<str, bool> = Map.new()
     for entry in entries { names.insert(entry.name.clone(), entry.is_folder) }
     Shared.with_mutex(state) { mut s =>
@@ -64,11 +64,11 @@ priv fn changed_entries(state: Shared<Mutex<State>>, set: u64, place: Source.Pla
             let .Some(changes) = s.sets.get_view(at) else { continue }
             for node in changes.nodes.values_view() {
                 // Outside of a set, there are only temporary files.
-                if at == 0 || place_key(above(node.file)) != key { continue }
+                if at == 0 || object_key(above(node.file)) != key { continue }
                 if node.draft is .Some(_) { names.insert(leaf(node.file), false) } else if names.lookup(leaf(node.file)) == .Some(false) { let _ = names.remove(leaf(node.file)) }
             }
             for (made, is_there) in changes.folders.values_view() {
-                if made.name.is_empty() || place_key(above(made)) != key { continue }
+                if made.name.is_empty() || object_key(above(made)) != key { continue }
                 if is_there { names.insert(leaf(made), true) } else if names.lookup(leaf(made)) == .Some(true) { let _ = names.remove(leaf(made)) }
             }
         }
@@ -83,12 +83,17 @@ priv fn everything_below(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<
     let files: Map<str, Source.Place> = Map.new()
     let inner: Map<str, Source.Place> = Map.new()
     collect(folder, place, mut files, mut inner) catch { failure => fail failure_as_told(log, op, path, folder, failure) }
-    let start = "${place.name}/"
     Shared.with_mutex(state) { mut s =>
         for at in sets_seen(s, set) {
             let .Some(changes) = s.sets.get_view(at) else { continue }
-            for node in changes.nodes.values_view() { if at != 0 && is_below(node.file, place, start) { files.insert(node.file.name.clone(), node.file.clone()) } }
-            for (made, _) in changes.folders.values_view() { if is_below(made, place, start) { inner.insert(made.name.clone(), made.clone()) } }
+            for node in changes.nodes.values_view() { if at != 0 && is_below(node.file, place) {
+                let file = as_named_in(place, node.file)
+                files.insert(file.name.clone(), file)
+            } }
+            for (made, _) in changes.folders.values_view() { if is_below(made, place) {
+                let folder = as_named_in(place, made)
+                inner.insert(folder.name.clone(), folder)
+            } }
         }
         (
             files.values().filter { file => !(overlay(s, set, file) is .Gone | .Missing | .Folder) },
@@ -97,7 +102,7 @@ priv fn everything_below(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<
     }
 }
 
-priv fn is_below(file: Source.Place, place: Source.Place, start: str) -> bool { file.source == place.source && file.address == place.address && file.name.starts_with(start) }
+priv fn is_below(file: Source.Place, place: Source.Place) -> bool { file.source == place.source && object_path(file).starts_with("${object_path(place)}/") }
 
 /// shortcut: one folder after the other, ask about several at a time when large folders take too long
 priv fn collect(folder: Folder, place: Source.Place, mut files: Map<str, Source.Place>, mut inner: Map<str, Source.Place>) needs { std.sys.Clock, Source } fails { Source.Error } {
@@ -180,14 +185,14 @@ priv fn mark_folders(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: s
 
 priv fn mark_folder(mut changes: ChangeSet, place: Source.Place, is_there: bool, is_outside: bool) {
     if is_there {
-        changes.folders.insert(place_key(place), (place.clone(), true))
-        for above in folders_above(place) { changes.folders.insert(place_key(above), (above.clone(), true)) }
+        changes.folders.insert(object_key(place), (place.clone(), true))
+        for above in all_above(place) { changes.folders.insert(object_key(above), (above.clone(), true)) }
     } else if is_outside {
         // From now on, only the source decides.
-        let _ = changes.folders.remove(place_key(place))
+        let _ = changes.folders.remove(object_key(place))
     } else if !has_drafts_below(changes, place) {
         // Otherwise another task has saved a file there meanwhile.
-        changes.folders.insert(place_key(place), (place.clone(), false))
+        changes.folders.insert(object_key(place), (place.clone(), false))
     }
 }
 
@@ -210,7 +215,7 @@ priv fn make_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     check_name_in_set(folders, log, state, set, op, path, place)?
     let leaving: Set<str> = Set.new()
     Shared.with_mutex(state) { mut s =>
-        for above in folders_above(place) { if overlay(s, set, above) is .Folder | .Gone | .Missing { let _ = leaving.insert(place_key(above)) } }
+        for above in folders_above(place) { if overlay(s, set, above) is .Folder | .Gone | .Missing { let _ = leaving.insert(object_key(above)) } }
     }
     check_above(folder, log, state, op, path, place, leaving)?
     mark_folders(log, state, op, path, set, [place], true)?

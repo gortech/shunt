@@ -80,7 +80,7 @@ priv fn name_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
 /// The same questions as [[check_name]] asks, as far as the set can answer them. The others come when it is
 /// published.
 priv fn check_name_in_set(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, file: Source.Place) fails { std.sys.IoError } {
-    let above = folders_above(file)
+    let above = all_above(file)
     let code = Shared.with_mutex(state) { mut s =>
         if overlay(s, set, file) is .Folder { return std.os.EISDIR }
         for place in above { if overlay(s, set, place) is .Draft(_) | .Known(_) { return std.os.ENOTDIR } }
@@ -175,7 +175,7 @@ priv fn open_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
 /// What was already open for reading in a set shows from now on what is written there.
 priv fn connect_readers(state: Shared<Mutex<State>>, set: u64, node: Node) {
     if set == 0 { return }
-    let key = place_key(node.file)
+    let key = object_key(node.file)
     Shared.with_mutex(state) { mut s =>
         let left: Vec<Opened> = []
         s.files.for_each_mut { _, mut opened =>
@@ -184,7 +184,7 @@ priv fn connect_readers(state: Shared<Mutex<State>>, set: u64, node: Node) {
                 (.Some(id), .Unsent { draft, .. }) => id == draft,
                 _ => false,
             }
-            if is_older && opened.set == set && place_key(opened.file) == key {
+            if is_older && opened.set == set && object_key(opened.file) == key {
                 left.push(opened.clone())
                 opened.draft = node.draft
                 opened.key = ""
@@ -361,7 +361,7 @@ priv fn gone_node(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
 priv fn forget_temporary(state: Shared<Mutex<State>>, file: Source.Place) needs { std.sys.Fs } {
     remove_local(Shared.with_mutex(state) { mut s =>
         let .Own(id) = slot(s, 0, file) else { return [] }
-        let _ = s.sets.modify(0) { mut changes => let _ = changes.nodes.remove(place_key(file)) }
+        let _ = s.sets.modify(0) { mut changes => let _ = changes.nodes.remove(object_key(file)) }
         let _ = s.drafts.modify(id) { mut draft => draft.names = 0 }
         drop_unused(mut s, id)
     })

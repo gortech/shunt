@@ -76,10 +76,10 @@ priv struct Listed {
 priv struct ChangeSet {
     /// The set around it, or 0.
     parent: u64 = 0
+    // Everything is by [[object_key]], because two local paths can lead to one file.
     nodes: Map<str, Node> = Map.new()
     /// Folders that the program has made, or removed.
     folders: Map<str, (Source.Place, bool)> = Map.new()
-    // By [[object_key]], because two local paths can lead to one file.
     seen: Map<str, Told> = Map.new()
     /// What a set goes on with, whether the program has got it or not: what shunt met first. Outside of sets, nothing.
     met: Map<str, (u64, Seen)> = Map.new()
@@ -99,7 +99,7 @@ priv enum Overlay {
 }
 
 priv fn overlay(s: State, set: u64, file: Source.Place) -> Overlay {
-    let key = place_key(file)
+    let key = object_key(file)
     let at = set
     loop {
         let .Some(changes) = s.sets.get_view(at) else { return .Closed }
@@ -145,7 +145,7 @@ priv fn same_seen(a: Seen, b: Seen) -> bool { if a is .There(one) && b is .There
 
 /// What a change in this set relies on: what the program has got, or else what the set goes on with.
 priv fn relied_on(s: State, set: u64, file: Source.Place) -> Option<Seen> {
-    let key = place_key(file)
+    let key = object_key(file)
     let at = set
     let is_listed = false
     let met: Option<Seen> = .None
@@ -166,7 +166,7 @@ priv fn state_of(s: State, node: Node) -> Seen {
 
 /// Whether publishing would delete something at the source when this name goes.
 priv fn is_at_source(s: State, set: u64, file: Source.Place) -> bool {
-    let key = place_key(file)
+    let key = object_key(file)
     let at = set
     loop {
         let .Some(changes) = s.sets.get_view(at) else { return false }
@@ -195,6 +195,23 @@ priv fn folders_above(file: Source.Place) -> Vec<Source.Place> {
     }
     out
 }
+
+/// The same, with those in the address of the folder, for which another folder can be set up. The last one is what
+/// comes directly after `://`.
+priv fn all_above(file: Source.Place) -> Vec<Source.Place> {
+    let path = object_path(file)
+    let start = if (try std.text.find(path, "://")) is .Ok(at) { at + 3 } else { 0 }
+    let parts = path[start..].clone().split("/")
+    let top = Source.Place { address: "${path[..start]}${parts[0]}", name: std.text.join(parts[1..].to_vec(), "/"), ..file.clone() }
+    let out = folders_above(top)
+    out.push(Source.Place { name: "", ..top })
+    out
+}
+
+/// The same place, but as the folder with this address names it, if it is below that.
+priv fn as_named_in(folder: Source.Place, file: Source.Place) -> Source.Place { Source.Place { address: folder.address.clone(), name: object_path(file)[object_path(top_place(folder)).len() + 1..].clone(), ..file.clone() } }
+
+priv fn top_place(place: Source.Place) -> Source.Place { Source.Place { name: "", ..place.clone() } }
 
 /// The same for two local paths that lead to one file at the source.
 priv fn object_key(file: Source.Place) -> str {
@@ -260,7 +277,7 @@ priv fn tell_piece(state: Shared<Mutex<State>>, opened: Opened, has_arrived: boo
             let .Some(base) = draft.base else { return }
             base.file.clone()
         } else { opened.clone() }
-        let node = if opened.draft is .Some(_) { place_key(shows.file) } else { "" }
+        let node = if opened.draft is .Some(_) { shows.object.clone() } else { "" }
         let at = opened.set
         loop {
             let parent: u64 = 0
@@ -307,7 +324,12 @@ priv fn pass_on(mut s: State, ended: ChangeSet) {
             let last = latest(known)
             // An unsent file is over with its set, or a change of the set around it.
             if told.whole is .Some((event, seen)) && !(seen is .Unsent { .. }) && counts_more(at, last, event) { known = with_answer(known, event, seen, false) }
-            if told.opened is .Some((event, version)) && counts_more(at, last, event) { known = Told { fails: told.fails, ..with_answer(known, event, .There(version.clone()), true) } }
+            if told.opened is .Some((event, version)) {
+                let shown = Seen.There(version.clone())
+                // A piece that did not arrive in the set takes nothing away from what is known around it.
+                let is_known = told.fails && latest(known) is .Some((_, seen)) && same_seen(seen, shown)
+                if !is_known && counts_more(at, last, event) { known = Told { fails: told.fails, ..with_answer(known, event, shown, true) } }
+            }
             if latest(known) is .Some(_) || known.opened is .Some(_) { around.seen.insert(key.clone(), known) }
         }
         if at != 0 { for (key, met) in ended.met.entries() { if !around.met.contains(key) { around.met.insert(key.clone(), met.clone()) } } }
@@ -649,7 +671,7 @@ priv enum Slot {
 }
 
 priv fn slot(s: State, set: u64, file: Source.Place) -> Slot {
-    if s.sets.get_view(set) is .Some(changes) && changes.nodes.get_view(place_key(file)) is .Some(node) {
+    if s.sets.get_view(set) is .Some(changes) && changes.nodes.get_view(object_key(file)) is .Some(node) {
         if node.draft is .Some(id) { .Own(id) } else { .Gone }
     } else { .Untouched }
 }
@@ -678,7 +700,7 @@ priv fn put_names(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str,
 priv fn is_open(s: State, set: u64) -> bool { sets_seen(s, set)[0] == 0 }
 
 priv fn put_name(mut s: State, set: u64, node: Node) -> Vec<str> {
-    let key = place_key(node.file)
+    let key = object_key(node.file)
     let old: Option<Node> = .None
     let _ = s.sets.modify(set) { mut changes =>
         old = changes.nodes.lookup(key)
@@ -687,7 +709,7 @@ priv fn put_name(mut s: State, set: u64, node: Node) -> Vec<str> {
         // Outside of a set, this is a temporary file, which does not make its folder one.
         if node.draft is .Some(_) && set != 0 {
             changes.folders.insert(key.clone(), (node.file.clone(), false))
-            for folder in folders_above(node.file) { changes.folders.insert(place_key(folder), (folder.clone(), true)) }
+            for folder in all_above(node.file) { changes.folders.insert(object_key(folder), (folder.clone(), true)) }
         }
     }
     if node.draft is .Some(id) {
@@ -704,5 +726,5 @@ priv fn put_name(mut s: State, set: u64, node: Node) -> Vec<str> {
 
 /// Whether a set has an unsent file in this folder.
 priv fn has_drafts_below(changes: ChangeSet, folder: Source.Place) -> bool {
-    changes.nodes.values_view().any { node => node.draft is .Some(_) && is_below(node.file, folder, "${folder.name}/") }
+    changes.nodes.values_view().any { node => node.draft is .Some(_) && is_below(node.file, folder) }
 }

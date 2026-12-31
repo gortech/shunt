@@ -77,6 +77,9 @@ priv fn then(story: Story, more: Vec<Step>) -> Story {
     Story { steps, ..story.clone() }
 }
 
+/// Deletes `/one/a`, and saves another file, which can be the same one.
+priv fn in_one_set(path: str, content: Content) -> Vec<Step> { steps([.Start, .Delete { path: "/one/a" }, .Save { path: path.clone(), content }, .Publish]) }
+
 /// What shunt has once done wrong, and what is close to it.
 priv fn corrected_work() -> Vec<(str, Story)> {
     let large = Content { number: 1, size: 600_000 }
@@ -92,7 +95,14 @@ priv fn corrected_work() -> Vec<(str, Story)> {
         ("save a file after reading somebody else's change", Story { files: [("d/a", one)], steps: steps([.Read { path: "/one/a" }, .Meanwhile { name: "d/a", content: .Some(two) }, .Read { path: "/one/a" }, .Save { path: "/one/a", content: small(3) }]), ..story.clone() })
         ("save a file after a delete that found nothing", Story { steps: steps([.Delete { path: "/one/a" }, .Meanwhile { name: "d/a", content: .Some(one) }, .Save { path: "/one/a", content: two }]), ..story.clone() })
         ("delete a file in a set that was missing before", Story { steps: steps([.Look { path: "/one/a" }, .Meanwhile { name: "d/a", content: .Some(one) }, .Start, .Delete { path: "/one/a" }, .Publish]), ..story.clone() })
-        ("delete and save one file through two folders", Story { files: [("d/a", one)], steps: steps([.Start, .Delete { path: "/one/a" }, .Save { path: "/two/a", content: one }, .Publish]), ..story.clone() })
+        ("delete and save one file through two folders", Story { files: [("d/a", one)], steps: in_one_set("/two/a", one), ..story.clone() })
+        ("delete and save one file through two spellings", Story { folders: twice_at_s3("s3://b/d/", "s3"), files: [("d/a", one)], steps: in_one_set("/two/a", one), ..story.clone() })
+        ("delete and save one file through a folder and the one above it", Story { folders: twice_at_s3("s3://b", "s3"), files: [("d/a", one)], steps: in_one_set("/two/d/a", one), ..story.clone() })
+        ("use what a set has made in the folder below", Story {
+            folders: twice_at_s3("s3://b", "s3"), files: [("e", one)]
+            steps: steps([.Start, .Save { path: "/one/a", content: one }, .Save { path: "/one/dir/b", content: two }, .List { path: "/two" }, .List { path: "/two/d" }, .Read { path: "/two/d/a" }, .Delete { path: "/two/d/a" }, .List { path: "/one" }, .DeleteFolder { path: "/two/d/dir" }, .Save { path: "/two/d/c", content: two }, .List { path: "/one" }, .Publish, .List { path: "/two/d" }])
+            ..story.clone()
+        })
     ]
 }
 

@@ -595,8 +595,17 @@ priv fn note_opened(mut m: Memory, h: Map<str, Vec<Version>>, number: u64, key: 
     if m.levels[top].openings.lookup(key) is .Some(old) && old.known.versions == now.versions && is_current(old, before) {
         m.levels[top].openings.insert(key.clone(), Opening { known: now.clone(), before: old.before })
     } else {
-        if before is .Some(old) && old.versions.any({ one => now.versions.any { other => is_same_version(m.kind, h, name, one, other) } }) { return }
-        m.levels[top].openings.insert(key.clone(), Opening { known: now.clone(), before: before.clone() })
+        let is_same = before is .Some(last) && last.versions.any { one => now.versions.any { other => is_same_version(m.kind, h, name, one, other) } }
+        let known_before = before.clone()
+        if is_same {
+            // It can also be another version than the one that was opened before, and nobody can tell.
+            let .Some(old) = m.levels[top].openings.lookup(key) else { return }
+            if !is_current(old, before) { return }
+            let either = old.before ?? Known { versions: [], moment: now.moment }
+            either.versions.append_cloned(now.versions)
+            known_before = .Some(Known { is_open: true, ..either })
+        }
+        m.levels[top].openings.insert(key.clone(), Opening { known: now.clone(), before: known_before })
     }
     let _ = m.handles.modify(number) { mut handle => handle.opens = .Some((top, key.clone(), now.versions.clone())) }
 }

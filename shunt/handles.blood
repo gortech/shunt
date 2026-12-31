@@ -59,7 +59,7 @@ priv struct State {
     sent: Map<str, u64> = Map.new()
     /// Names that a task is working on right now.
     turns: Set<str> = Set.new()
-    /// Names that are no files at the source, so that they can be folders.
+    /// Names that are no files at the source, by [[object_key]], so that they can be folders.
     not_files: Set<str> = Set.new()
     /// The folder with unsent content in each local folder.
     unsent_dirs: Map<str, str> = Map.new()
