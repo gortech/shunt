@@ -453,6 +453,7 @@ test "a real server follows the rules for changes" {
             // MinIO deletes a file without looking at its version, and then shunt does not start.
             if !on_floci() { assert broken_writing_rules("s3", "s3://written/changes", false).split("`strict: false`").len() == 113 }
             assert broken_writing_rules("s3", "s3://written/changes", false, on_floci()) == ""
+            assert broken_set_rules("s3", "s3://written/changes", false, on_floci()) == ""
         } }
     } } }
 }

@@ -1,0 +1,124 @@
+namespace acceptance
+
+/// One way in which a set does not arrive at once, and what its rest does then.
+priv struct SetRule {
+    /// Such as `add n, delete f`.
+    work: str
+    trouble: Trouble
+    first: str
+    /// What happens before the second try, after everything that is late has reached the server.
+    between: Trouble = .None
+    second: str
+    left: Vec<(str, str)>
+}
+
+/// The rules for the rest of a set that this source breaks, one per line. No line means that all is well.
+///
+/// `in_one_step` is for a source that makes all changes together, or none.
+pub fn broken_set_rules(source: str, address: str, in_one_step: bool, strict: bool = true) -> str needs { World, std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
+    let lines: Vec<str> = []
+    for which in [shunt.Folder.Data.Newest, .Kept, .Recording("/data.lock")] {
+        for rule in set_rules(in_one_step) {
+            World.reset()
+            let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), writes: .Delete, strict, data: which.clone(), retries: shunt.Folder.Retries { tries: 2 } }
+            let how = "${rule.work}, ${rule.trouble}, then ${rule.between}, ${data_name(which)}"
+            // One request after the other, so that a trouble always meets the same one.
+            provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
+                provide { shunt.FolderList = shunt.Folders([folder]), shunt.Remote } {
+                    let changes = shunt.start()
+                    let worked = provide { shunt.Unsent(changes.inside()) } { try work_in_set(rule.work) }
+                    World.cause(rule.trouble)
+                    let said = shunt.publish(move changes)
+                    if !World.has_happened() { lines.push("$how: this was not in the way") }
+                    // Now the server gets what is late.
+                    World.cause(.None)
+                    if !(rule.between is .None) { World.cause(rule.between) }
+                    let (first, second) = both_answers(move said)
+                    if worked is .Err(why) { lines.push("$how: the work in the set failed: $why") }
+                    if first != rule.first { lines.push("$how: $first, not ${rule.first}") }
+                    if second != rule.second { lines.push("$how: the second time $second, not ${rule.second}") }
+                    for (name, text) in rule.left {
+                        let there = World.there(name) ?? "nothing"
+                        if there != text { lines.push("$how: then the server has $there under $name, not $text") }
+                    }
+                }
+            } catch { shunt.Folder.Error { why, .. } => lines.push("$how: $why") }
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Files whose names come later are sent later, except that deletions are the last ones.
+priv fn set_rules(in_one_step: bool) -> Vec<SetRule> {
+    [
+        SetRule {
+            work: "add new name, replace f"
+            trouble: .LostForGood
+            first: if in_one_step { "new name nobody knows, f nobody knows" } else { "new name nobody knows, f Unreachable" }
+            second: "everything"
+            left: [("new name", MINE), ("f", MINE)]
+        }
+        SetRule { work: "replace f", trouble: .MayNotWrite, first: "f Forbidden", second: "everything", left: [("f", MINE)] }
+        SetRule { work: "replace f", trouble: .MayNotWrite, first: "f Forbidden", between: .Saved, second: "f Changed", left: [("f", THEIRS)] }
+        SetRule { work: "add n", trouble: .MayNotWrite, first: "n Forbidden", between: .Saved, second: "n Changed", left: [("n", THEIRS)] }
+        SetRule { work: "delete f", trouble: .MayNotWrite, first: "f Forbidden", between: .Saved, second: "f Changed", left: [("f", THEIRS)] }
+        // What is deleted waits until the rest has arrived.
+        SetRule {
+            work: "replace f, delete sub/x"
+            trouble: .MayNotWrite
+            first: if in_one_step { "f Forbidden, sub/x Forbidden" } else { "f Forbidden, sub/x held" }
+            between: .Saved
+            second: "f Changed, sub/x held"
+            left: [("f", THEIRS), ("sub/x", "x")]
+        }
+        SetRule { work: "add n", trouble: .Late, first: "n nobody knows", second: "everything", left: [("n", MINE)] }
+        SetRule { work: "replace f", trouble: .Late, first: "f nobody knows", second: "everything", left: [("f", MINE)] }
+        SetRule { work: "delete f", trouble: .Late, first: "f nobody knows", second: "everything", left: [("f", "nothing")] }
+        SetRule { work: "add n", trouble: .Late, first: "n nobody knows", between: .Saved, second: "n nobody knows", left: [("n", THEIRS)] }
+        SetRule { work: "replace f", trouble: .Late, first: "f nobody knows", between: .Saved, second: "f nobody knows", left: [("f", THEIRS)] }
+        SetRule {
+            work: "add new name, replace f"
+            trouble: .Late
+            first: "new name nobody knows, f nobody knows"
+            between: .Saved
+            second: "f nobody knows"
+            left: [("new name", MINE), ("f", THEIRS)]
+        }
+    ]
+}
+
+priv fn work_in_set(work: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for step in work.split(", ") {
+        let (op, name) = if step.starts_with("delete ") { ("delete", step["delete ".len()..].clone()) } else { ("save", step[(std.text.find(step, " ") ?? 0) + 1..].clone()) }
+        if op == "delete" { std.sys.Fs.remove("/data/$name")? } else { std.sys.write_text("/data/$name", MINE)? }
+    }
+}
+
+/// What did not arrive the first time, and with the second try, which publishes the rest.
+priv fn both_answers(move said: shunt.Published) -> (str, str) needs { shunt.SetFiles, std.tasks.Tasks } {
+    match move said {
+        .Everything => ("everything", "nothing was left"),
+        .Rest { failed, rest } => {
+            let first = answer_of(failed)
+            (first, match shunt.publish(move rest) {
+                .Everything => "everything",
+                .Rest { failed, rest } => {
+                    shunt.discard(move rest)
+                    answer_of(failed)
+                },
+            })
+        },
+    }
+}
+
+priv fn answer_of(failed: Vec<shunt.Cause>) -> str {
+    std.text.join(failed.map { cause =>
+        let why = match cause.why {
+            .Source(failure) => name_of(failure),
+            .MayHaveArrived(_) => "nobody knows",
+            .Held(_) => "held",
+            other => "$other",
+        }
+        "${std.text.strip_prefix(cause.path, "/data/") ?? ""} $why"
+    }, ", ")
+}

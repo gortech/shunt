@@ -19,6 +19,8 @@ pub enum Trouble {
     LostAnswer
     /// The same, and there is no connection from then on.
     LostForGood
+    /// The connection breaks at every change, and the server gets the changes only when this trouble is over.
+    Late
     NoConnection
 }
 

@@ -288,6 +288,7 @@ test "a server for Hugging Face follows both sets of rules" {
             provide { Around(World.Place { kind: "hub", at: "datasets/$repo", folder: "rules/", token: token.clone() }) } { provide { NoWait, Disturbed, ToUpstream, shunt.Folders([]), Lister, shunt.hf.Source("hub", hub_token(token)) } {
                 assert broken_rules("hub", address, "s3://b") { now, later => World.bring(now, later) } == NOT_AT_HUB
                 assert broken_writing_rules("hub", address, true) == ""
+                assert broken_set_rules("hub", address, true) == ""
             } }
         } }
     } } }
