@@ -190,7 +190,6 @@ test "a large file whose parts were all sent is found when it arrives late" {
         for what in ["arrives", "never arrives", "arrives, and is replaced"] {
             let server = with_large("f", old)
             defer Shared.release_mutex<Server>(move server)
-            // All requests to finish it, but not the one between them that removes the parts.
             writing(server) { mut w => for n in 0u64..3 { w.mishaps.insert(finish + n, .Refused(.Unreachable("no route"))) } }
             provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
                 let changes = start()

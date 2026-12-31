@@ -26,7 +26,7 @@ priv struct Miss {
 }
 
 priv enum Look {
-    /// The change is at the source, and noted.
+    /// The change has arrived, and there is nothing left to do.
     Arrived
     /// It is not there, so it can be sent.
     NotThere
@@ -114,8 +114,9 @@ priv fn arrived_late(folders: CheckedFolders, state: Shared<Mutex<State>>, node:
     match there {
         .None => if load is .Gone { return .Some(.None) },
         .Some(known) => if !(load is .Gone) && node.trace.finishing is .None && known.size == size_of_load(state, load) {
-            let bytes = bytes_of(folders, state, "publish", parcel_of(node))?
-            if has_same(folder, node.file, known, bytes) catch { failure => fail unsent(failure) } { return .Some(there) }
+            take_turn(state, WHOLE_FILE)
+            defer end_turn(state, WHOLE_FILE)
+            if is_same(folders, state, "publish", parcel_of(node), known)? { return .Some(there) }
         },
     }
     // Something else is there. It can have replaced the change, and otherwise the source refuses the change now.
@@ -132,6 +133,9 @@ priv fn finish_again(folder: Folder, last: Finishing) -> Source.Described needs 
     }?
 }
 
+/// Many files are looked for at the same time, but only one of them may be in memory, because each can be large.
+const WHOLE_FILE: str = "one whole file"
+
 priv fn parcel_of(node: Node) -> Parcel { Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: load_of(node) } }
 
 /// Everything that follows a change that has arrived. Returns why it could not be noted.
@@ -139,7 +143,11 @@ priv fn note_late(folders: CheckedFolders, state: Shared<Mutex<State>>, node: No
     let load = load_of(node)
     let size = size_of_load(state, load)
     let is_large = goes_in_parts(folders.checks[node.folder], size, base_of_load(state, load) is .Some(_))
-    if !is_large { return arrived(folders, state, "publish", parcel_of(node), if load is .Gone { .Gone } else { .Bytes([]) }, now) }
+    if !is_large {
+        take_turn(state, WHOLE_FILE)
+        defer end_turn(state, WHOLE_FILE)
+        return arrived(folders, state, "publish", parcel_of(node), now)
+    }
     let folder: view Folder = folders.list[node.folder]
     let sent = Sent.Sum { size, sha256: sum_of(folders, state, folder, "publish", node.path, load, size) }
     try { quietly { log => try after_change(folder, log, state, "publish", node.path, node.file, now, sent) }? } catch { why => return .Some(why) }

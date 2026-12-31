@@ -89,7 +89,7 @@ pub layer Around(place: World.Place): World needs { Upstream } {
     }
     fn after(req: http.ClientRequest, reply: http.StubReply) -> http.StubReply {
         let (now, next, is_lost) = Shared.with_mutex(state) { mut s =>
-            let is_lost = s.trouble is .LostAnswer | .LostForGood && is_change(place.kind, req) && !(place.kind == "hub" && !req.url.contains("/commit/")) && reply is .Ok { status, .. } && status < 300
+            let is_lost = s.trouble is .LostAnswer | .LostForGood && can_be_late(place.kind, req) && reply is .Ok { status, .. } && status < 300
             if is_lost {
                 s.trouble = if s.trouble is .LostForGood { .NoConnection } else { .None }
                 s.has_happened = true

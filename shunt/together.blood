@@ -206,7 +206,7 @@ priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut ship
         },
     }
     let out: Vec<Option<Cause.Why>> = []
-    for i in 0..answers.len() { out.push(arrived(folders, state, op, shipment.list[i], shipment.parts[i].content, answers[i])) }
+    for i in 0..answers.len() { out.push(arrived(folders, state, op, shipment.list[i], answers[i])) }
     out
 }
 
@@ -217,10 +217,10 @@ priv fn answers_each(shipment: Shipment, now: Vec<Option<Source.Described>>) -> 
 
 /// Brings what shunt remembers in line with a file that was changed. The others have arrived, whatever
 /// happens here.
-priv fn arrived(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel, content: Writer.Content, now: Option<Source.Described>) -> Option<Cause.Why> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn arrived(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel, now: Option<Source.Described>) -> Option<Cause.Why> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     let folder: view Folder = folders.list[parcel.folder]
     try {
-        let bytes: Option<Vec<u8>> = if content is .Gone || !remembers(folder) { .None } else { .Some(bytes_of(folders, state, op, parcel)?) }
+        let bytes: Option<Vec<u8>> = if parcel.load is .Gone || !remembers(folder) { .None } else { .Some(bytes_of(folders, state, op, parcel)?) }
         // Some services change a file of their own that is sent to them, so these are not its bytes.
         if bytes is .Some(sent) && now is .Some(known) && (try Writer.same(parcel.file, known, sent)) is .Ok(.Some(false)) { bytes = .None }
         let sent = sent_as(move bytes)

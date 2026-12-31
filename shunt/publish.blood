@@ -302,9 +302,8 @@ priv fn steps_of(units: Vec<Unit>) -> Vec<Vec<u64>> {
 
 priv fn pack_departures(folders: CheckedFolders, state: Shared<Mutex<State>>, list: Vec<Departure>) -> Shipment needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     packed(folders, state, "publish", list.map { change =>
-        let node: view Node = change.node
         let origin = change.like.clone().map { move found => found.file }
-        Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: load_of(node), origin, was: .Some(node.was.clone()) }
+        Parcel { origin, was: .Some(change.node.was.clone()), ..parcel_of(change.node) }
     })
 }
 

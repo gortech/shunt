@@ -1092,8 +1092,8 @@ priv fn is_from_a_try(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, name: 
     let .Some(all) = h.get_view(name) else { return false }
     let now = at_moment(h, name, scene.to)
     if now == NOT_YET || !(all[now].maker is .Shunt) { return false }
+    if is_from_shunt_in(all[now], scene) { return true }
     let since = all[now].since
-    if since > scene.from && since <= scene.to { return true }
     let sent = since
     for arrival in m.arrivals { if arrival.came == since { sent = arrival.sent } }
     m.earlier.tries.any { one => sent > one.0 && sent <= one.1 }
