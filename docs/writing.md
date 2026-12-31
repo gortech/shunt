@@ -140,8 +140,8 @@ provide { shunt.Unsent(changes.inside()) } {
 - After renaming a file that was never read, a lockfile of a `.Whole` folder has no checksum for it. Read it once more
   with `.Recording`. A recording downloads a file that it copies for the first time, so that a locked run can read it.
 
-**Unfinished uploads.** If a program crashes while it sends parts, they stay in the bucket. Nobody sees them, but they cost
-storage. This rule of the bucket removes them after 7 days. Set it with
+**Unfinished uploads.** If a program crashes or loses its connection while it sends parts, they can stay in the bucket.
+Nobody sees them, but they cost storage. This rule of the bucket removes them after 7 days. Set it with
 `aws s3api put-bucket-lifecycle-configuration --bucket my-bucket --lifecycle-configuration file://rule.json`, which replaces
 the rules that are there:
 

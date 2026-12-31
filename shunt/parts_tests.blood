@@ -184,17 +184,18 @@ test "wherever an answer about parts gets lost, the file arrives" {
 }
 
 test "without any answer to the end of an upload, nobody knows whether the file arrived" {
-    for (tells, arrives) in [(true, true), (false, true), (true, false)] {
+    for (tells, arrives, is_removed, is_sure) in [(true, true, true, true), (false, true, true, false), (true, false, true, false), (true, false, false, true)] {
         let server = with_large("f", numbered(10 * TWO))
         defer Shared.release_mutex<Server>(move server)
         writing(server) { mut w =>
             w.tells_version = tells
             for n in 12..=14 { w.mishaps.insert(n, if arrives && (n == 12 || !tells) { .Lost } else { .Refused(.Unreachable("no route")) }) }
+            if !is_removed { w.mishaps.insert(15, .Refused(.Forbidden)) }
         }
         provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
             let failed = unsent_after([.Write { path: "/data/f", at: 5, len: 1, byte: 250 }])?
-            // It looks at the file in the end: ours, not known, and still the old one.
-            if arrives && tells { assert failed.is_empty() } else { assert failed.len() == 1 && failed[0].contains("MayHaveArrived") == arrives && !failed[0].contains("hanged") }
+            // It asks once more in the end: ours, not known, still the old one, and put together only now.
+            if is_sure { assert failed.is_empty() && bytes_at_source(server, "f")[5] == 250 } else { assert failed.len() == 1 && failed[0].contains("MayHaveArrived") && !failed[0].contains("hanged") }
             assert parts_left(server) == 0
         }
     }
