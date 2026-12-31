@@ -72,6 +72,7 @@ test "a key that has lost its rights does not make a file look deleted" {
         for is_deleted in [false, true] {
             let server = serving_all([("f", "old")])
             defer Shared.release_mutex<Server>(move server)
+            checking(server, .Ok(Writer.Checks { replacing: true, deleting: strict }))
             provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, strict, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
                 writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
                 let changes = start()
