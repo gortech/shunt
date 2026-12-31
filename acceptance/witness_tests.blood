@@ -578,6 +578,31 @@ test "between two steps, only what was sent before can arrive" {
     assert broken(two_folders(plain()), history, steps) == ""
 }
 
+test "a late change may not replace what another program has saved since it was sent" {
+    for (since, want) in [(4u64, "1 Rule.NothingOverwritten"), (2, "")] {
+        assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (since, 3, false), (5, 2, true)]))], [
+            Moment { from: 1, to: 4, act: saving("/one/a", 2), told: failed("/one/a", .MayHaveArrived(.Unreachable(""))), asked: [answered(2, "a"), sent(3, "a", [.WasLate]), answered(4, "a")] }
+            Moment { from: 5, to: 6, act: reading("/one/a"), told: read_as(2), asked: [answered(6, "a")], arrivals: [Arrival { sent: 3, came: 5, about: ["a"] }] }
+        ]) == want
+    }
+}
+
+test "without a new reason, the next try has to send a file again" {
+    for (why, first, fates, want) in [
+        (shunt.Cause.Why.MayHaveArrived(.Unreachable("")), Fate.NeverArrived, Vec<Fate>.new(), "3 Rule.TrueReason")
+        (.MayHaveArrived(.Unreachable("")), .NeverArrived, [.NeverArrived], "")
+        (.Source(.Changed), .WasBusy, [], "3 Rule.TrueReason")
+    ] {
+        let before: shunt.Cause.Why = if first is .WasBusy { .Source(.Busy("")) } else { why.clone() }
+        let got = broken(two_folders(plain()), [("a", versions([(1, 1, false)]))], in_a_set([
+            Moment { from: 1, to: 2, act: saving("/one/a", 2), told: .Done, asked: [answered(2, "a")] }
+            Moment { from: 2, to: 4, act: .Publish, told: failed("/one/a", before), asked: [sent(3, "a", [first.clone()]), answered(4, "a")] }
+            Moment { from: 4, to: 6, act: .Again, told: failed("/one/a", why.clone()), asked: [Asked { fates: fates.clone(), ..answered(5, "a") }] }
+        ]))
+        assert "$why, $fates: $got" == "$why, $fates: $want"
+    }
+}
+
 test "a change that has arrived late is not in the list of the next try" {
     let unsure = failed("/one/a", .MayHaveArrived(.Unreachable("")))
     for (told, fates, want) in [(Told.Done, Vec<Fate>.new(), ""), (unsure.clone(), [.NeverArrived], ""), (unsure.clone(), [], "3 Rule.Arrived")] {

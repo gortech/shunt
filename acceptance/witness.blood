@@ -730,13 +730,23 @@ priv fn came_between(m: Memory, h: Map<str, Vec<Version>>, scene: Scene) -> Vec<
     for name in h.keys_view() {
         if name.contains(".shunt-check") { continue }
         let .Some(all) = h.get_view(name) else { continue }
-        for one in all {
+        for i in 0..all.len() {
+            let one: view Version = all[i]
             if !(one.maker is .Shunt) || one.since <= m.last || one.since > scene.from { continue }
-            if !scene.arrivals.any({ arrival => arrival.came == one.since && arrival.about.contains(name) }) { wrong.push(Breach { rule: .Arrived, text: "$name was changed between two steps, and shunt had sent nothing" }) }
+            let late = scene.arrivals.filter { arrival => arrival.came == one.since && arrival.about.contains(name) }
+            if late.is_empty() {
+                wrong.push(Breach { rule: .Arrived, text: "$name was changed between two steps, and shunt had sent nothing" })
+                continue
+            }
+            if i == 0 || all[i - 1].maker is .Shunt || all[i - 1].since <= late[0].sent || all[i - 1].bytes == one.bytes || ignores_condition(m, one, all[i - 1]) { continue }
+            wrong.push(Breach { rule: .NothingOverwritten, text: "another program had changed $name since, and a late request has replaced that" })
         }
     }
     wrong
 }
+
+/// Whether the service itself makes a change that it had to refuse.
+priv fn ignores_condition(m: Memory, one: Version, before: Version) -> bool { (m.odd is .DeletesAnyVersion && one.bytes is .None) || (m.odd is .ReplacesNewFiles && before.bytes is .None) || m.odd is .ReplacesAnyVersion }
 
 priv fn judged_again(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, told: Told) -> Vec<Breach> {
     let .Some(rest) = std.mem.take(mut m.rest) else { return [] }

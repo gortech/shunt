@@ -26,7 +26,7 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
     if paths.is_empty() && !path.is_empty() { paths.push(path.clone()) }
     let level: Option<shunt.Folder.Level> = if path.is_empty() { .None } else { .Some(m.folders[placed(m.folders, path).0].writes) }
     // With the rest of a set, a file keeps its reason as long as nobody can say more.
-    if m.earlier.causes.any({ cause => cause.path == path && cause.why == why }) && (why is .MayHaveArrived(_) || (why is .Source(.Unreachable(_) | .Busy(_) | .BadReply(_)) && (has_met(scene, without_answer()) || has_met(scene, [.WasBusy])))) { return true }
+    if m.earlier.causes.any({ cause => cause.path == path && cause.why == why }) && ((why is .MayHaveArrived(_) && is_disturbed(m, h, scene)) || (why is .Source(.Unreachable(_) | .Busy(_) | .BadReply(_)) && (has_met(scene, without_answer()) || has_met(scene, [.WasBusy])))) { return true }
     match why {
         .Source(failure) => explains_failure(m, h, scene, act, paths, failure),
         // The change was sent, and nobody has said what became of it.
@@ -107,6 +107,11 @@ priv fn is_unsure(m: Memory, scene: Scene, paths: Vec<str>) -> bool {
     false
 }
 
+/// Whether something went wrong in this step, or another program has changed any file since the set began.
+priv fn is_disturbed(m: Memory, h: Map<str, Vec<Version>>, scene: Scene) -> bool {
+    scene.asked.any({ one => one.fates.any { fate => fate != .AfterOther } }) || h.keys().any({ other => by_others(h, scene, other, m.levels[1].started).len() > 1 })
+}
+
 priv fn has_met(scene: Scene, fates: Vec<Fate>) -> bool { scene.asked.any { one => one.fates.any { fate => fates.contains(fate) } } }
 
 /// Whether a file is not as this folder has shown it, or as the set has seen it, or changes just now.
@@ -117,7 +122,8 @@ priv fn is_different(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: s
     if keeps_answers(m.folders[i]) { for other in h.keys_view() { if name.is_empty() || other.starts_with("$name/") || name.starts_with("$other/") { names.push(other.clone()) } } }
     let start = if m.levels.len() > 1 { m.levels[1].started } else if keeps_answers(m.folders[i]) { m.levels[0].started } else { scene.from }
     for one in names {
-        if m.unsure.contains(one) || m.unclear.contains(one) { return true }
+        // What an earlier try has left open says nothing about the next one: whatever has arrived is in the history.
+        if m.earlier.tries.is_empty() && (m.unsure.contains(one) || m.unclear.contains(one)) { return true }
         let now = by_others(h, scene, one, start)
         if now.len() > 1 { return true }
         for k in 0..m.folders.len() {
