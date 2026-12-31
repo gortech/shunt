@@ -16,7 +16,7 @@ priv fn published(count: u64, mishaps: Vec<Mishap>) -> Vec<str> needs { NoNetwor
                 for i in 1..count { let _ = try std.sys.write_text("/${if i % 2 == 0 { "one" } else { "two" }}/$i", "text $i") }
             }
             Shared.with_mutex(stage) { mut s => begin_step(mut s, mishaps.clone()) }
-            let _ = try shunt.publish(move changes)
+            let _ = not_arrived(shunt.publish(move changes))
         }
     }
     Shared.with_mutex(stage) { mut s =>

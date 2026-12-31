@@ -188,7 +188,13 @@ priv fn ended(mut t: Telling, mut sets: Vec<shunt.Changes>, mut insides: Vec<shu
         shunt.discard(move changes)
         return .Done
     }
-    match try shunt.publish(move changes) { .Ok(_) => .Done, .Err(why) => .Failed { is_missing: false, causes: why.failed.clone() } }
+    match shunt.publish(move changes) {
+        .Everything => .Done,
+        .Rest { failed, rest } => {
+            shunt.discard(move rest)
+            .Failed { is_missing: false, causes: failed }
+        },
+    }
 }
 
 priv fn step_begins(mut s: Stage, mishaps: Vec<Mishap>) -> u64 {

@@ -1,5 +1,14 @@
 namespace shunt
 
+/// What [[publish]] has done.
+// Not `linear` itself, because then only shunt could look into it. A rest has to be used all the same.
+pub enum Published {
+    Everything
+    /// `failed` are the changes that did not arrive, each with its reason, and `rest` holds exactly these. Give it to
+    /// [[publish]] again, or to [[discard]]. It takes no new work: its files cannot be read or changed any more.
+    Rest { failed: Vec<Cause>, rest: Changes }
+}
+
 /// How [[Unsent]], [[publish]] and [[discard]] reach a set. [[Remote]] provides it, and programs only have to
 /// name it. A descriptor knows its set.
 pub shareable service SetFiles {
@@ -34,7 +43,8 @@ pub shareable service SetFiles {
     fn store_file(shipment: Shipment, i: u64) -> Result<Writer.Content, Cause.Why>;
     fn deliver(shipment: Shipment) -> Vec<Option<Cause>>;
     fn hold(change: Departure, why: str) -> Cause;
-    fn end_changes(all: Departures);
+    /// Takes what has arrived out of the set, and returns the reasons for the rest.
+    fn settle(set: u64, all: Departures, failed: Map<u64, Cause>) -> Vec<Cause>;
 }
 
 /// Changes that are sent together, or never. Give them to [[publish]] or to [[discard]]: a program that
@@ -56,25 +66,19 @@ pub fn start() -> Changes needs { Control } { Changes { set: Control.start_set()
 
 pub fn Changes.inside(changes: Changes) -> Inside { Inside { set: changes.set } }
 
-/// Changes that did not arrive, each with its reason.
-@derive(Eq, Show)
-pub struct Changes.Error {
-    pub failed: Vec<Cause>
-}
-
-/// Throws the changes away. The remote files stay as they were.
+/// Throws the changes away. The remote files stay as they are.
 pub fn discard(move changes: Changes) needs { SetFiles } {
     let Changes { set } = move changes
     SetFiles.discard_set(set)
 }
 
-/// Sends the changes, and fails with those that did not arrive. Some sources, such as
+/// Sends the changes, and gives back those that did not arrive. Some sources, such as
 /// Hugging Face, get all their files in one step, or none. The others get 32 files at a time, and a failure
-/// does not stop the rest. Files are deleted only if everything else has arrived. Files that arrived stay. Run
-/// the work again to send the rest, but work that renames or deletes must first look what is already done.
+/// does not stop the rest. Files are deleted only if everything else has arrived. Files that arrived stay, and
+/// are not sent again with the rest.
 ///
-/// Nothing is sent while a changed file is still open for writing. Afterwards the set is over in any case.
-pub fn publish(move changes: Changes) needs { SetFiles, std.tasks.Tasks } fails { Changes.Error } {
+/// Nothing is sent while a changed file is still open for writing.
+pub fn publish(move changes: Changes) -> Published needs { SetFiles, std.tasks.Tasks } {
     let Changes { set } = move changes
     let all = SetFiles.close_set(set)
     let failed: Map<u64, Cause> = Map.new()
@@ -97,10 +101,8 @@ pub fn publish(move changes: Changes) needs { SetFiles, std.tasks.Tasks } fails 
             for n in 0..said.len() { if said[n] is .Some(cause) { failed.insert(unit.files[n], cause.clone()) } }
         }
     }
-    SetFiles.end_changes(all)
-    let out = all.failed.clone()
-    for i in 0..all.list.len() { if failed.lookup(i) is .Some(cause) { out.push(cause) } }
-    if !out.is_empty() { fail Changes.Error { failed: out } }
+    let left = if all.failed.is_empty() { SetFiles.settle(set, all, failed) } else { all.failed.clone() }
+    if left.is_empty() { .Everything } else { .Rest { failed: left, rest: Changes { set } } }
 }
 
 /// Sends one large file, with some of its parts at a time, so that it can be larger than the memory.

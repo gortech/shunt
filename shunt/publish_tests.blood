@@ -1,11 +1,17 @@
 namespace shunt
 
-priv fn not_arrived(move said: Result<(), Changes.Error>) -> Vec<Cause> {
-    match move said { .Ok(_) => [], .Err(why) => why.failed.clone() }
+priv fn not_arrived(move said: Published) -> Vec<Cause> needs { SetFiles } {
+    match move said {
+        .Everything => [],
+        .Rest { failed, rest } => {
+            discard(move rest)
+            failed
+        },
+    }
 }
 
 priv fn published(move changes: Changes, move result: Result<(), std.sys.IoError>) -> Vec<str> needs { SetFiles, std.tasks.Tasks } fails { std.sys.IoError } {
-    if result.is_err() { discard(move changes) } else { return not_arrived(try publish(move changes)).map { cause => "${cause.path}: ${reason(cause.why)}" } }
+    if result.is_err() { discard(move changes) } else { return not_arrived(publish(move changes)).map { cause => "${cause.path}: ${reason(cause.why)}" } }
     result?
     []
 }
@@ -357,7 +363,7 @@ test "a set without changes sends nothing" {
     let server = serving_all([("f", "same")])
     defer Shared.release_mutex<Server>(move server)
     provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
-        assert not_arrived(try publish(start())).is_empty()
+        assert not_arrived(publish(start())).is_empty()
         let changes = start()
         let result = try {
             provide { Unsent(changes.inside()) } {
@@ -408,7 +414,7 @@ test "what a program saw in a set still counts after it" {
                 let _ = try std.sys.Fs.write("/data/blind", bytes("mine"))
             }
             for name in ["read", "blind"] { elsewhere(server, name, .Some("theirs")) }
-            if ends == "discard" { discard(move changes) } else { assert not_arrived(try publish(move changes)).len() == 1 }
+            if ends == "discard" { discard(move changes) } else { assert not_arrived(publish(move changes)).len() == 1 }
             assert kind_of(try std.sys.write_text("/data/read", "mine")) is .Some(.Other { .. })
             assert at_source(server, "read") == .Some("theirs")
             // The program has never looked at this one, so running the same work again is enough.
@@ -660,7 +666,7 @@ test "publishing beside tasks that still save sends no empty and no temporary fi
                 let task_1: std.tasks.Task<(), std.tasks.NoError> = fork { save_many(inside, round, 1) }
                 let task_2: std.tasks.Task<(), std.tasks.NoError> = fork { save_many(inside, round, 2) }
                 std.sys.Clock.sleep(std.time.nanos(round * 20_000))
-                let _ = try publish(move changes)
+                let _ = not_arrived(publish(move changes))
                 let _ = std.tasks.Task.join(move task_0)
                 let _ = std.tasks.Task.join(move task_1)
                 let _ = std.tasks.Task.join(move task_2)

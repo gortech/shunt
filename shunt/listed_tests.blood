@@ -34,7 +34,7 @@ priv fn after_listings(files: Vec<(str, str)>, steps: str, earlier: bool = false
                     "give-up" => SetFiles.discard_set(sets.pop() ?? 0),
                     "publish" | "fail" => {
                         if what == "fail" { writing(server) { mut w => w.broken.insert("a", .Forbidden) } }
-                        let failed = not_arrived(try publish(Changes { set: sets.pop() ?? 0 }))
+                        let failed = not_arrived(publish(Changes { set: sets.pop() ?? 0 }))
                         if !failed.is_empty() { said = reason(failed[0].why) }
                         writing(server) { mut w => let _ = w.broken.remove("a") }
                     },

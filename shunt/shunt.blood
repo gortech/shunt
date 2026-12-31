@@ -33,7 +33,7 @@ pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Cloc
     fn store_file(shipment: Shipment, i: u64) -> Result<Writer.Content, Cause.Why> { try store_large(folders, state, shipment, i) }
     fn deliver(shipment: Shipment) -> Vec<Option<Cause>> { deliver_departures(folders, log, state, shipment.clone()) }
     fn hold(change: Departure, why: str) -> Cause { cause_of(log, "publish", change.node.path, change.node.file.source, .Held(why.clone())) }
-    fn end_changes(all: Departures) { end_departures(state, all.list) }
+    fn settle(set: u64, all: Departures, failed: Map<u64, Cause>) -> Vec<Cause> { settle_set(state, set, all.list, failed) }
 
     fn read_in(set: u64, op: str, path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, set, op, path, mut into)? }
     fn open_in(set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 fails { std.sys.IoError } { open_file(folders, log, state, set, op, path, how)? }

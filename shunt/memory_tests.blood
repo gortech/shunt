@@ -202,7 +202,7 @@ test "a published file and what it was based on leave the memory once there is a
         close_file(log, state, fd)?
         let all = close_changes(folders, log, state, set)
         assert in_memory(state) == "00 1" && all.list.len() == 1
-        end_departures(state, all.list)
+        assert settle_set(state, set, all.list, Map.new()).is_empty()
         assert in_memory(state) == "00 0"
         change(server, "f", long("11"), "v11")
         let _ = read_file(folders, log, state, 0, "read", "/data/f")?

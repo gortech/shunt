@@ -324,7 +324,7 @@ test "an inner set does not take away what the outer one has open" {
                     let inner = start()
                     let opened = provide { Unsent(inner.inside()) } { try std.sys.Fs.open("/data/f", .Read) }
                     match move opened { .Ok(fd) => left.push(std.os.into_raw(move fd)), .Err(_) => () }
-                    if ends == "discard" { discard(move inner) } else { let _ = try publish(move inner) }
+                    if ends == "discard" { discard(move inner) } else { let _ = not_arrived(publish(move inner)) }
                     assert left.len() == 1 && text_at("/data/f") == ends
                 }
             }
@@ -644,10 +644,10 @@ test "long random work in a set, and in one inside it, gives the same as on a di
             own.append_move(provide { Unsent(inside) } { drawn_work(mut seed, tops) })
             let inner = provide { Unsent(inside) } { start() }
             own.append_move(provide { Unsent(inner.inside()) } { drawn_work(mut seed, tops) })
-            let failed = not_arrived(try publish(move inner))
+            let failed = not_arrived(publish(move inner))
             own.append_move(provide { Unsent(inside) } { drawn_work(mut seed, tops) })
             let own_tree = provide { Unsent(inside) } { tree_of("/data") }
-            failed.append_move(not_arrived(try publish(move changes)))
+            failed.append_move(not_arrived(publish(move changes)))
             for i in 0..steps.len() { assert "$round, $i: ${own[i]}" == "$round, $i: ${steps[i]}" }
             assert "$round: $own_tree" == "$round: $tree"
             assert "$round: $failed" == "$round: []"

@@ -1,7 +1,13 @@
 namespace acceptance
 
-priv fn not_arrived(move said: Result<(), shunt.Changes.Error>) -> Vec<shunt.Cause> {
-    match move said { .Ok(_) => [], .Err(why) => why.failed.clone() }
+priv fn not_arrived(move said: shunt.Published) -> Vec<shunt.Cause> needs { shunt.SetFiles } {
+    match move said {
+        .Everything => [],
+        .Rest { failed, rest } => {
+            shunt.discard(move rest)
+            failed
+        },
+    }
 }
 
 priv fn new_bucket(files: Vec<(str, Vec<u8>)>) -> Shared<Mutex<Bucket>> {
@@ -81,7 +87,7 @@ test "a database in a bucket gets new rows, in a set of changes" {
                     let changes = shunt.start()
                     let said = provide { shunt.Unsent(changes.inside()) } { two_connections("/data/items.db") }
                     let outside = row_count("/data/items.db")
-                    let failed = not_arrived(try shunt.publish(move changes))
+                    let failed = not_arrived(shunt.publish(move changes))
                     assert said == "busy, then 2003 rows"
                     assert outside == "2000 1999 \n"
                     assert failed.is_empty()
@@ -90,7 +96,7 @@ test "a database in a bucket gets new rows, in a set of changes" {
 
                     let open = shunt.start()
                     let db = provide { shunt.Unsent(open.inside()) } { left_open_with_change("/data/items.db") }
-                    let refused = not_arrived(try shunt.publish(move open))
+                    let refused = not_arrived(shunt.publish(move open))
                     match move db { .Some(left) => bsqlite.Database.close(move left), .None => () }
                     assert !refused.is_empty() && refused.all { cause => cause.why is .StillOpen }
                     assert row_count("/data/items.db") == "2003 5000 \n"
