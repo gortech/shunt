@@ -34,7 +34,8 @@ the version that the program saw last. If it never looked at the file, that is t
   an S3 website redirect are lost.
 - On S3, if somebody edits these details at the same moment as the program replaces the file, their edit is lost.
 - A file that already has the same content is not sent again.
-- If the answer to an upload gets lost, shunt looks whether the file has arrived.
+- If the answer to an upload gets lost, shunt looks whether the file has arrived. If it has not, the reason is
+  `MayHaveArrived`, because a slow service can still be saving it.
 - Renaming and copying download the file and send it again, except for [large files on S3](#large-files-on-s3). The old
   name is deleted last.
 - A file can only be renamed within one source, because two sources can lead to the same file. Copy it instead, and delete

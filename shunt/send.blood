@@ -133,8 +133,10 @@ priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<St
     let is_unsure = false
     let lost: Option<Source.Error> = .None
     let is_sent = false
+    let is_open = false
     let failure = match try (ask_again(folder) { =>
         let answer = try send_once(folder, checks_deleting, change, mut is_sent)
+        if is_sent && answer is .Err(.Unreachable(_)) { is_open = true }
         if answer is .Err(.Changed | .Missing | .Unreachable(_) | .Busy(_) | .BadReply(_)) { is_unsure = true }
         if is_sent && answer is .Err(why) && why is .Unreachable(_) | .Busy(_) | .BadReply(_) { lost = .Some(why.clone()) }
         answer
@@ -159,7 +161,12 @@ priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<St
         },
         _ => (),
     }
-    if is_as_before(now, change.was) { fail not_sent(log, op, path, folder, failure) }
+    if is_as_before(now, change.was) {
+        // shortcut: a proxy's 502 or 504 counts as an answer, tell them apart when somebody has a slow service behind one
+        if !is_open { fail not_sent(log, op, path, folder, failure) }
+        // Without an answer, a slow service can still be saving the file.
+        can_tell = false
+    }
     if lost is .Some(why) {
         forget(folder, state, change.file)
         if !can_tell { fail refuse(log, op, path, folder.source, .MayHaveArrived(why), std.os.EIO) }
