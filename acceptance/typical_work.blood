@@ -96,6 +96,7 @@ priv fn corrected_work() -> Vec<(str, Story)> {
         ("save a file after a delete that found nothing", Story { steps: steps([.Delete { path: "/one/a" }, .Meanwhile { name: "d/a", content: .Some(one) }, .Save { path: "/one/a", content: two }]), ..story.clone() })
         ("delete a file in a set that was missing before", Story { steps: steps([.Look { path: "/one/a" }, .Meanwhile { name: "d/a", content: .Some(one) }, .Start, .Delete { path: "/one/a" }, .Publish]), ..story.clone() })
         ("delete and save one file through two folders", Story { files: [("d/a", one)], steps: in_one_set("/two/a", one), ..story.clone() })
+        ("delete and save one file through two sources", Story { folders: twice_at_s3("s3://b/d", "s3 too"), files: [("d/a", one)], steps: in_one_set("/two/a", one), ..story.clone() })
         ("delete and save one file through two spellings", Story { folders: twice_at_s3("s3://b/d/", "s3"), files: [("d/a", one)], steps: in_one_set("/two/a", one), ..story.clone() })
         ("delete and save one file through a folder and the one above it", Story { folders: twice_at_s3("s3://b", "s3"), files: [("d/a", one)], steps: in_one_set("/two/d/a", one), ..story.clone() })
         ("use what a set has made in the folder below", Story {

@@ -84,6 +84,10 @@ fn add_month(rows: str) needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.t
   there is no `old.csv` yet. Otherwise the second run would replace `old.csv` with the new data.
 - Files are deleted last, and only if everything else has arrived. If you renamed a file and wrote a new one under its old
   name, the old content is safe under the new name first.
+- shunt cannot know whether two sources lead to one place. So what a set changes through one source, it does not show in the
+  folders of another one. If it deletes or renames a file through one source, and writes a file with the same address and
+  name through another one, `publish` refuses with `OtherSource`, and nothing is sent: if both were the same file, it would
+  be gone. If these really are two files, write in one set, and delete in a second one.
 - A set keeps each file as it saw it first. If somebody else changes it meanwhile, publishing gives `Changed` for it.
 - Close every changed file before publishing. Otherwise nothing is sent.
 - If you catch an error inside, shunt does not know that a file is only half written, and sends it.

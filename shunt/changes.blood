@@ -120,7 +120,6 @@ priv fn open_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
     let folder: view Folder = folders.list[i]
     if set == 0 && !(access.only_new && is_temporary(leaf(file))) { fail refuse(log, op, path, folder.source, .NeedsChanges, std.os.EROFS) }
     loop {
-        let since = number_now(state)
         let before = Shared.with_mutex(state) { mut s => slot(s, set, file) }
         // A program that empties a file does not see what is in it now, so what it saw before still counts.
         let there: Option<Viewed> = if before is .Own(id) { .Some(.Draft(id)) } else if set == 0 || access.empties { .None } else { viewed_or_missing(folders, log, state, set, op, path)? }
@@ -132,10 +131,7 @@ priv fn open_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
         }
         if there is .Some(.Folder(_)) { fail refuse(log, op, path, folder.source, .NotSupported, std.os.EISDIR) }
         if there is .None {
-            if !access.creates {
-                tell_missing(folders, state, set, path, since)
-                fail source_failed(log, op, path, folder, .Missing)
-            }
+            if !access.creates { fail source_failed(log, op, path, folder, .Missing) }
             if set != 0 { check_name_in_set(folders, log, state, set, op, path, file)? }
         }
         let opened = Opened { folder: i, path: path.clone(), file: file.clone(), known: Source.Described { size: 0, version: .None }, key: "", set, draft: .None, may_write: access.writes, appends: access.appends }
@@ -303,6 +299,10 @@ priv fn cut_fd(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, si
 }
 
 priv fn remove_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+    knowing_missing(folders, state, set, path) { => try remove_one(folders, log, state, set, op, path) }?
+}
+
+priv fn remove_one(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     let (i, file) = target(folders, log, op, path)?
     let folder: view Folder = folders.list[i]
     let since = number_now(state)
@@ -318,14 +318,7 @@ priv fn remove_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
     }
     // Only looking for a folder: what the program has seen of the file stays as it is.
     if folder.listing && over is .Nothing && (try look(folders, log, state, op, path)) is .Ok(.Folder(_)) { return remove_empty(folder, log, state, set, op, path, file)? }
-    if set == 0 {
-        return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, load: .Gone }) catch {
-            e => {
-                if e.kind is .NotFound { tell_missing(folders, state, set, path, since) }
-                fail e
-            }
-        }
-    }
+    if set == 0 { return send(folders, log, state, op, Outgoing { folder: i, path: path.clone(), file, load: .Gone })? }
     let was_known = (Shared.with_mutex(state) { mut s => relied_on(s, set, file) }) is .Some(_)
     let node = gone_node(folders, log, state, set, op, path, i, file)?
     if node.was is .Missing && !(over is .Draft(_)) {
@@ -333,7 +326,6 @@ priv fn remove_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
         let now = if was_known { there_now(folder, file) catch { failure => fail failure_as_told(log, op, path, folder, failure) } } else { Option<Source.Described>.None }
         if now is .Some(_) { fail source_failed(log, op, path, folder, .Changed) }
         meet(state, set, file, .Missing, since)
-        tell_missing(folders, state, set, path, since)
         fail source_failed(log, op, path, folder, .Missing)
     }
     let _ = put_names(log, state, op, path, set, [node], [], .None)?
@@ -368,22 +360,22 @@ priv fn forget_temporary(state: Shared<Mutex<State>>, file: Source.Place) needs 
 }
 
 priv fn rename_path(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, from: str, to: str) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+    knowing_missing(folders, state, set, from) { => try rename_one(folders, log, state, set, op, from, to) }?
+}
+
+priv fn rename_one(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, from: str, to: str) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
     let (i, old) = target_or_folder(folders, log, op, from)?
     let (j, new) = target_or_folder(folders, log, op, to)?
     // Both names can lead to one file, and nobody can tell. Not EXDEV: programs then copy and delete by themselves.
     if old.source != new.source { fail refuse(log, op, from, old.source, .OtherSource, std.os.ENOTSUP) }
     let folder: view Folder = folders.list[i]
-    let since = number_now(state)
     let there = viewed_or_missing(folders, log, state, set, op, "${folder.path}/${old.name}")?
     if there is .Some(.Folder(_)) || (there is .None && set != 0 && is_folder_without_listing(folder, log, state, set, op, from, old)?) {
         if object_key(old) == object_key(new) { return }
         if set == 0 { fail refuse(log, op, from, old.source, .NeedsChanges, std.os.EROFS) }
         return rename_folder(folders, log, state, set, op, from, to, i, old, j, new)?
     }
-    if there is .None {
-        tell_missing(folders, state, set, from, since)
-        fail source_failed(log, op, from, folder, .Missing)
-    }
+    if there is .None { fail source_failed(log, op, from, folder, .Missing) }
     // Deleting the old name would delete the only copy.
     if object_key(old) == object_key(new) {
         if there is .Some(.File(found)) { tell_found(folders, state, set, found) }

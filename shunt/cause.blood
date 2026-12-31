@@ -25,7 +25,8 @@ pub enum Cause.Why {
     /// Remote folders cannot do this. Listing needs `listing: true`.
     NotSupported
     /// A file cannot be renamed between two sources, because both can lead to the same file. Copy it, and
-    /// delete the old one only if these are two files.
+    /// delete the old one only if these are two files. For the same reason, a set cannot delete a file through one
+    /// source and write it through another one.
     OtherSource
     /// The descriptor is not a file that is open here.
     NotOpen

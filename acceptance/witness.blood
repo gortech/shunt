@@ -271,6 +271,13 @@ priv fn may_replace(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act
     out
 }
 
+/// Whether a set has changed this file through the source of this folder, and through another one. "What a set changes
+/// through one source, it does not show in the folders of another one."
+priv fn changed_through(m: Memory, at: u64, i: u64, name: str) -> (bool, bool) {
+    let all = m.levels[at].through.lookup(name) ?? []
+    (all.is_empty() || all.any({ k => m.folders[k].source == m.folders[i].source }), all.any { k => m.folders[k].source != m.folders[i].source })
+}
+
 /// What a read in this step may give.
 priv struct Allowed {
     /// What the set has made of the file.
@@ -293,8 +300,9 @@ priv fn allowed(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name
         // A step that failed can have changed the set, or not.
         if m.levels[at].maybe.lookup(name) is .Some(more) { out.own.append_cloned(more) }
         if m.levels[at].unsent.lookup(name) is .Some(made) {
-            out.own.append_cloned(made)
-            return out
+            let (here, elsewhere) = changed_through(m, at, i, name)
+            if here { out.own.append_cloned(made) }
+            if !elsewhere { return out }
         }
     }
     // A set, or a folder, can keep what it has met in a step that failed.
@@ -333,10 +341,12 @@ priv fn may_be(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name:
     let at = m.levels.len()
     while at > 1 && own.is_empty() {
         at -= 1
-        own = (m.levels[at].unsent.lookup(name) ?? []).clone()
+        let (here, elsewhere) = changed_through(m, at, i, name)
+        if here && elsewhere { return (true, true) }
+        if here { own = (m.levels[at].unsent.lookup(name) ?? []).clone() }
         if m.levels[at].maybe.lookup(name) is .Some(more) {
             own.append_cloned(more)
-            if !m.levels[at].unsent.contains(name) { return (true, true) }
+            if elsewhere || !m.levels[at].unsent.contains(name) { return (true, true) }
         }
     }
     if !own.is_empty() { return (own.any { one => one is .None }, own.any { one => one is .Some(_) }) }
@@ -814,11 +824,18 @@ priv fn keep_unsent(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u
         if known.is_open { known.versions.append_move(looks_at(h, scene, name)) }
         m.levels[top].seen.insert(key, Known { versions: known.versions.clone(), moment: known.moment, is_silent: true })
     }
-    m.levels[top].unsent.insert(name.clone(), contents.clone())
+    put_unsent(mut m, top, i, name, contents)
     let folders = (m.levels[top].through.lookup(name) ?? []).filter { k => k != i }
     folders.push(i)
     m.levels[top].through.insert(name.clone(), folders)
     let _ = m.levels[top].maybe.remove(name)
+}
+
+/// Of two changes through two sources, either one can arrive.
+priv fn put_unsent(mut m: Memory, at: u64, i: u64, name: str, contents: Vec<Option<Vec<u8>>>) {
+    let all = if changed_through(m, at, i, name).1 { m.levels[at].unsent.lookup(name) ?? [] } else { [] }
+    all.append_cloned(contents)
+    m.levels[at].unsent.insert(name.clone(), all)
 }
 
 /// What the set finds now is what it relies on, whatever the program had seen before the set. With `is_open`, the set
@@ -938,7 +955,7 @@ priv fn end_level(mut m: Memory, h: Map<str, Vec<Version>>, is_published: bool) 
             // The next change of this file starts again with what is there then.
             let key = by_source(m, through_first(m.levels[top].through, name), name)
             if m.levels[top].seen.lookup(key) is .Some(known) && known.is_silent { m.levels[top].seen.insert(key, Known { is_open: true, ..known }) }
-        } else { m.levels[top].unsent.insert(name.clone(), contents.clone()) }
+        } else { put_unsent(mut m, top, through_first(m.levels[top].through, name), name, contents) }
     }
     for (name, contents) in maybe.into_entries() { for one in contents { add_maybe(mut m, name, one) } }
     for (name, all) in origins.into_entries() { for from in all { m.levels[top].origins.push_entry(name.clone(), from.clone()) } }
@@ -961,7 +978,7 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
     for cause in failed { let _ = not_arrived.insert(placed(m.folders, cause.path).1.clone()) }
     for (name, contents) in wanted.entries() {
         // What the set has made and deleted itself was never there, and publishing does not name it.
-        if contents.contains(.None) && !not_arrived.contains(name) && !has_arrived(h, scene, name, contents.filter { one => one is .Some(_) }) && !(h.lookup(name) ?? []).any({ one => is_from_shunt_in(one, scene) }) && seen_through(m, h, through_first(through, name), name) is .Some(known) && known.versions.any({ one => !is_there_at(h, name, one) }) {
+        if contents.contains(.None) && !not_arrived.contains(name) && !has_arrived(h, scene, name, contents.filter { one => one is .Some(_) }) && !(h.lookup(name) ?? []).any({ one => is_from_shunt_in(one, scene) }) && (through.lookup(name) ?? [0u64]).any({ k => seen_through(m, h, k, name) is .Some(known) && known.versions.any { one => !is_there_at(h, name, one) } }) {
             let _ = own_only.insert(name.clone())
             continue
         }
@@ -1002,6 +1019,14 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
         if not_arrived.contains(name) || !wanted.contains(name) {
             note_failure(mut m, h, scene, name)
             let _ = m.unclear.insert(name.clone())
+            // The change through another source can have arrived all the same.
+            for k in through.lookup(name) ?? [] {
+                if !(through.lookup(name) ?? []).any({ other => m.folders[other].source != m.folders[k].source }) { continue }
+                let known = seen_through(m, h, k, name) ?? Known { versions: [], moment: scene.to }
+                known.versions.append_move(during(h, name, scene.from, scene.to))
+                m.levels[0].seen.insert(by_source(m, k, name), Known { is_open: true, ..known.clone() })
+                if keeps_answers(m.folders[k]) { m.kept.insert(by_keeper(m, k, name), Known { is_open: true, ..known }) }
+            }
             // The set may have deleted it, so that the program can count on that.
             let first = through_first(through, name)
             let key = by_source(m, first, name)

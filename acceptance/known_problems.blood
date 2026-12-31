@@ -26,11 +26,6 @@ pub fn known_problems() -> Vec<Problem> {
     let (one, two) = (Content { number: 1, size: 6 }, Content { number: 2, size: 6 })
     [
         Problem {
-            name: "a set does not know that two sources are one place"
-            story: Story { kind: "s3", folders: twice_at_s3("s3://b/d", "s3 too"), files: [("d/a", one)], steps: in_one_set("/two/a", one) }
-            at: 3, rules: [.NothingGone, .Arrived], found: .Before(uses_two_sources)
-        }
-        Problem {
             name: "a read-only folder takes no part in sets, and what it shows does not count for another folder on the same place"
             story: Story {
                 kind: "s3", folders: [Story.Folder { path: "/one", source: "s3", address: "s3://b/d" }, Story.Folder { path: "/two", source: "s3", address: "s3://b/d", writes: .Nothing }], files: [("d/a", one)]
@@ -155,39 +150,6 @@ priv fn touches(m: Memory, act: Act, noted: Set<str>) -> bool {
         let key = by_source(m, i, name)
         noted.items().any { one => one == key || one.starts_with("$key/") }
     }
-}
-
-priv fn uses_two_sources(m: Memory, _h: Map<str, Vec<Version>>, _now: u64, act: Act) -> bool { has_changed_elsewhere(m, act) || changes_original_elsewhere(m, act) }
-
-/// A set reads the original of a copy again when it is published. shunt cannot know that the set itself has changed it
-/// through another source, before or after it was copied.
-priv fn changes_original_elsewhere(m: Memory, act: Act) -> bool {
-    if act is .Copy { from, to } | .Rename { from, to } {
-        let (old, k) = (placed(m.folders, from).1, placed(m.folders, to).0)
-        for one in originals_of(m, old) { if one != old && is_changed_through_another(m, one, k) { return true } }
-    }
-    if !changes_something(act) { return false }
-    let copies: Set<str> = Set.new()
-    for level in m.levels { for copy in level.origins.keys_view() { let _ = copies.insert(copy.clone()) } }
-    paths_of(act).any { path =>
-        let (i, name) = placed(m.folders, path)
-        copies.items().any { copy => copy != name && is_changed_through_another(m, copy, i) && originals_of(m, copy).any { one => one == name || name.is_empty() || one.starts_with("$name/") } }
-    }
-}
-
-priv fn is_changed_through_another(m: Memory, name: str, k: u64) -> bool { m.levels.any { level => (level.through.lookup(name) ?? []).any { one => m.folders[one].source != m.folders[k].source } } }
-
-/// Whether the step needs a file that the set has changed through another source.
-priv fn has_changed_elsewhere(m: Memory, act: Act) -> bool {
-    for path in paths_of(act) {
-        let (i, name) = placed(m.folders, path)
-        for level in m.levels {
-            for (changed, k) in level.through.entries() {
-                if k.any({ one => m.folders[i].source != m.folders[one].source }) && (name.is_empty() || changed == name || changed.starts_with("$name/")) { return true }
-            }
-        }
-    }
-    false
 }
 
 priv fn changes_something(act: Act) -> bool { act is .Save { .. } | .Copy { .. } | .Rename { .. } | .Delete { .. } | .Patch { .. } | .DeleteFolder { .. } }

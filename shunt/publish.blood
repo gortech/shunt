@@ -111,6 +111,12 @@ priv fn close_changes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
     }
     remove_local(unused)
     let failed = blocked.map { found => cause_of(log, "publish", found.0.path, found.0.file.source, found.1.clone()) }
+    let twice = deleted_and_written(list)
+    if !twice.is_empty() {
+        failed = list.map { change => cause_of(log, "publish", change.node.path, change.node.file.source, if twice.contains(object_path(change.node.file)) { .OtherSource } else { .Held("the set deletes a file through one source and writes it through another one") }) }
+        end_departures(state, list)
+        list = []
+    }
     list.sort_by_key { change => change.node.draft is .None }
     let units = units_of(folders, list)
     let steps = steps_of(units)
@@ -122,6 +128,16 @@ priv fn close_changes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
     let leaving: Set<str> = Set.new()
     for change in list { if change.node.draft is .None { let _ = leaving.insert(object_key(change.node.file)) } }
     Departures { list, leaving, units, steps, failed }
+}
+
+/// The addresses that a set deletes through one source and writes through another one. Both can lead to the same file,
+/// and deletions come last.
+priv fn deleted_and_written(list: Vec<Departure>) -> Set<str> {
+    // Within one source, a set has only one change for each address.
+    let (deleted, written): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    for change in list { let _ = if change.node.draft is .None { deleted.insert(object_path(change.node.file)) } else { written.insert(object_path(change.node.file)) } }
+    deleted.retain { path => written.contains(path) }
+    deleted
 }
 
 priv fn is_changed(s: State, node: Node) -> bool {
@@ -193,15 +209,15 @@ priv fn units_of(folders: CheckedFolders, list: Vec<Departure>) -> Vec<Unit> {
         if node.draft is .None { units[at].deletes = true }
         unit_of.push(at)
     }
-    // The units that bring the content of a file to another name.
+    // The units that bring the content of a file to another name. Another source can lead to the same file.
     let moved: Map<str, Vec<u64>> = Map.new()
-    for i in 0..list.len() { if list[i].like is .Some(from) { moved.push_entry(object_key(from.file), unit_of[i]) } }
+    for i in 0..list.len() { if list[i].like is .Some(from) { moved.push_entry(object_path(from.file), unit_of[i]) } }
     for i in 0..list.len() {
         let node: view Node = list[i].node
         let at = unit_of[i]
         // Deletions of single files go last in any case.
         if node.was is .Missing || is_last(units[at]) { continue }
-        for other in moved.lookup(object_key(node.file)) ?? [] { if other != at && !units[at].after.contains(other) { units[at].after.push(other) } }
+        for other in moved.lookup(object_path(node.file)) ?? [] { if other != at && !units[at].after.contains(other) { units[at].after.push(other) } }
     }
     units
 }

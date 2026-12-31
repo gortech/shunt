@@ -44,20 +44,21 @@ priv fn view(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
 /// The same for a program that asks: from now on it knows when a file is missing. What it gets of a file that is there
 /// is up to the caller, who then calls [[tell_found]].
 priv fn view_for_program(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> Viewed needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
-    let since = number_now(state)
-    view(folders, log, state, set, op, path) catch {
-        e => {
-            if e.kind is .NotFound { tell_missing(folders, state, set, path, since) }
-            fail e
-        }
-    }
+    knowing_missing(folders, state, set, path) { => try view(folders, log, state, set, op, path) }?
 }
 
-priv fn tell_missing(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, path: str, since: u64) {
-    let .Some((i, file)) = place_of(folders, path) else { return }
-    if folders.list[i].writes is .Nothing || file.name.is_empty() { return }
-    // What the set has removed itself can still be at the source.
-    if (Shared.with_mutex(state) { mut s => overlay(s, set, file) is .Missing | .Nothing }) { tell(state, set, file, .Missing, since) }
+/// Does something for the program that needs the file at `path`. If that says "not found", the program knows that now.
+priv fn knowing_missing<T>(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, path: str, work: () -> Result<T, std.sys.IoError>) -> T fails { std.sys.IoError } {
+    let since = number_now(state)
+    let e = match work() {
+        .Ok(done) => return done,
+        .Err(why) => why,
+    }
+    if e.kind is .NotFound && place_of(folders, path) is .Some((i, file)) && !(folders.list[i].writes is .Nothing) && !file.name.is_empty() {
+        // What the set has removed itself can still be at the source.
+        if (Shared.with_mutex(state) { mut s => overlay(s, set, file) is .Missing | .Nothing }) { tell(state, set, file, .Missing, since) }
+    }
+    fail e
 }
 
 /// Notes that the program has got this version, or has opened it to read it in pieces.
