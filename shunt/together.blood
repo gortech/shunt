@@ -31,6 +31,8 @@ priv struct Shipment {
     large: Vec<(u64, u64)>
     /// Why files could not be sent. With one of these, nothing is.
     failed: Map<u64, Cause.Why>
+    /// What the source has for each file, once they have arrived.
+    now: Vec<Option<Source.Described>> = []
 }
 
 /// The text of the place that the folder belongs to, if its files change together.
@@ -192,6 +194,7 @@ priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut ship
                 fail_all(mut shipment, .MayHaveArrived(.BadReply("the source did not say for each file what is there now")))
                 return held_back(folders, state, shipment)
             }
+            shipment.now = now.clone()
             now
         },
         .Err(failure) => {

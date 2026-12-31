@@ -32,19 +32,22 @@ pub shareable service SetFiles {
     fn is_changed_in(set: u64, path: str) -> bool;
     fn discard_set(set: u64);
     fn close_set(set: u64) -> Departures;
-    fn send_change(change: Departure, leaving: Set<str>) -> Option<Cause>;
+    /// The changes that may have arrived after an earlier try, or were not noted.
+    fn unclear(set: u64) -> Vec<Departure>;
+    fn look_again(change: Departure) -> Look;
+    fn send_change(change: Departure, leaving: Set<str>) -> Option<Miss>;
     /// For a large file, first [[start_large]], then [[send_large_part]] for each part, then [[end_large]]. Without
     /// an answer from the first one, the file has arrived.
-    fn start_large(change: Departure, leaving: Set<str>) -> Option<Sending> fails { Cause };
+    fn start_large(change: Departure, leaving: Set<str>) -> Option<Sending> fails { Miss };
     fn send_large_part(sending: Sending, i: u64) -> Result<str, Cause.Why>;
-    fn end_large(sending: Sending, sent: Vec<Result<str, Cause.Why>>) fails { Cause };
+    fn end_large(sending: Sending, sent: Vec<Result<str, Cause.Why>>) fails { Miss };
     /// First [[pack]], then [[store_file]] for each large one, then [[deliver]].
     fn pack(list: Vec<Departure>) -> Shipment;
     fn store_file(shipment: Shipment, i: u64) -> Result<Writer.Content, Cause.Why>;
-    fn deliver(shipment: Shipment) -> Vec<Option<Cause>>;
+    fn deliver(shipment: Shipment) -> Vec<Option<Miss>>;
     fn hold(change: Departure, why: str) -> Cause;
-    /// Takes what has arrived out of the set, and returns the reasons for the rest.
-    fn settle(set: u64, all: Departures, failed: Map<u64, Cause>) -> Vec<Cause>;
+    /// Takes those of these changes that did not fail out of the set, and returns the reasons for the others.
+    fn settle(set: u64, list: Vec<Departure>, failed: Map<u64, Miss>) -> Vec<Cause>;
 }
 
 /// Changes that are sent together, or never. Give them to [[publish]] or to [[discard]]: a program that
@@ -80,33 +83,74 @@ pub fn discard(move changes: Changes) needs { SetFiles } {
 /// Nothing is sent while a changed file is still open for writing.
 pub fn publish(move changes: Changes) -> Published needs { SetFiles, std.tasks.Tasks } {
     let Changes { set } = move changes
+    let kept_back = found_late(set)
     let all = SetFiles.close_set(set)
-    let failed: Map<u64, Cause> = Map.new()
+    let failed: Map<u64, Miss> = Map.new()
+    for i in 0..all.list.len() { if kept_back.lookup(object_key(all.list[i].node.file)) is .Some(miss) { failed.insert(i, miss) } }
     for step in all.steps {
         let ready: Vec<u64> = []
         let alone: Vec<u64> = []
-        let together: Vec<Unit> = []
+        let together: Vec<Vec<u64>> = []
         for at in step {
             let unit: view Unit = all.units[at]
             let missing = if unit.deletes { failed.keys().get_cloned(0) } else { first_failed(all, unit, failed) }
+            let files = unit.files.filter { i => !failed.contains(i) }
+            if files.is_empty() { continue }
             if missing is .Some(other) {
-                for i in unit.files { failed.insert(i, SetFiles.hold(all.list[i], "${all.list[other].node.path} did not arrive")) }
-            } else if unit.together { together.push(unit.to_owned()) } else if all.list[unit.files[0]].alone { alone.push(unit.files[0]) } else { ready.push(unit.files[0]) }
+                for i in files { failed.insert(i, Miss { cause: SetFiles.hold(all.list[i], "${all.list[other].node.path} did not arrive") }) }
+            } else if unit.together { together.push(files) } else if all.list[files[0]].alone { alone.push(files[0]) } else { ready.push(files[0]) }
         }
         let answers = std.tasks.for_n_bounded(ready.len(), 32) { n => SetFiles.send_change(all.list[ready[n]], all.leaving) }
-        for n in 0..ready.len() { if answers[n] is .Some(cause) { failed.insert(ready[n], cause.clone()) } }
-        for i in alone { try { send_large(all.list[i], all.leaving)? } catch { cause => failed.insert(i, cause) } }
-        for unit in together {
-            let said = send_unit(unit.files.map { i => all.list[i].clone() })
-            for n in 0..said.len() { if said[n] is .Some(cause) { failed.insert(unit.files[n], cause.clone()) } }
+        for n in 0..ready.len() { if answers[n] is .Some(miss) { failed.insert(ready[n], miss.clone()) } }
+        for i in alone { try { send_large(all.list[i], all.leaving)? } catch { miss => failed.insert(i, miss) } }
+        for files in together {
+            let said = send_unit(files.map { i => all.list[i].clone() })
+            for n in 0..said.len() { if said[n] is .Some(miss) { failed.insert(files[n], miss.clone()) } }
+            find_in_step(all.list, files, mut failed)
         }
     }
-    let left = if all.failed.is_empty() { SetFiles.settle(set, all, failed) } else { all.failed.clone() }
-    if left.is_empty() { .Everything } else { .Rest { failed: left, rest: Changes { set } } }
+    let left = if all.failed.is_empty() { SetFiles.settle(set, all.list, failed) } else { all.failed.clone() }
+    if !left.is_empty() { return .Rest { failed: left, rest: Changes { set } } }
+    SetFiles.discard_set(set)
+    .Everything
+}
+
+/// Takes the changes that have arrived since the last try out of the set. Returns those that cannot be sent now, by
+/// [[object_key]].
+priv fn found_late(set: u64) -> Map<str, Miss> needs { SetFiles, std.tasks.Tasks } {
+    let unclear = SetFiles.unclear(set)
+    let looks = std.tasks.for_n_bounded(unclear.len(), 32) { n => SetFiles.look_again(unclear[n]) }
+    let arrived: Vec<Departure> = []
+    let kept_back: Map<str, Miss> = Map.new()
+    for n in 0..unclear.len() {
+        match looks[n] {
+            .Arrived => arrived.push(unclear[n].clone()),
+            .NotThere => (),
+            .Unclear(miss) => kept_back.insert(object_key(unclear[n].node.file), miss.clone()),
+        }
+    }
+    let _ = SetFiles.settle(set, arrived, Map.new())
+    kept_back
+}
+
+/// One file that somebody else has changed stops a whole step, also when an earlier try of it has arrived late. So
+/// after a failure, shunt looks for each file that may have arrived.
+priv fn find_in_step(list: Vec<Departure>, files: Vec<u64>, mut failed: Map<u64, Miss>) needs { SetFiles, std.tasks.Tasks } {
+    // Without an answer to the step, there would be none to this either.
+    if (files.any { i => failed.lookup(i) is .Some(miss) && miss.cause.why is .Source(why) | .MayHaveArrived(why) && passes(why) }) { return }
+    let unclear = files.filter { i => failed.lookup(i) is .Some(miss) && miss.trace.arrived is .None && may_have_arrived(list[i].node) }
+    let looks = std.tasks.for_n_bounded(unclear.len(), 32) { n => SetFiles.look_again(list[unclear[n]]) }
+    for n in 0..unclear.len() {
+        match looks[n] {
+            .Arrived => { let _ = failed.remove(unclear[n]) },
+            .NotThere => (),
+            .Unclear(miss) => failed.insert(unclear[n], miss.clone()),
+        }
+    }
 }
 
 /// Sends one large file, with some of its parts at a time, so that it can be larger than the memory.
-priv fn send_large(change: Departure, leaving: Set<str>) needs { SetFiles, std.tasks.Tasks } fails { Cause } {
+priv fn send_large(change: Departure, leaving: Set<str>) needs { SetFiles, std.tasks.Tasks } fails { Miss } {
     let .Some(sending) = SetFiles.start_large(change, leaving)? else { return }
     let count = sending.upload.count()
     let sent: Vec<Result<str, Cause.Why>> = []
@@ -118,14 +162,14 @@ priv fn send_large(change: Departure, leaving: Set<str>) needs { SetFiles, std.t
     SetFiles.end_large(sending, sent)?
 }
 
-priv fn first_failed(all: Departures, unit: Unit, failed: Map<u64, Cause>) -> Option<u64> {
+priv fn first_failed(all: Departures, unit: Unit, failed: Map<u64, Miss>) -> Option<u64> {
     for other in unit.after { for i in all.units[other].files { if failed.contains(i) { return .Some(i) } } }
     .None
 }
 
 /// Sends the files of a place that changes in one step. The large ones are stored first, in groups, so that
 /// a set can be larger than the memory.
-priv fn send_unit(list: Vec<Departure>) -> Vec<Option<Cause>> needs { SetFiles, std.tasks.Tasks } {
+priv fn send_unit(list: Vec<Departure>) -> Vec<Option<Miss>> needs { SetFiles, std.tasks.Tasks } {
     let shipment = SetFiles.pack(list)
     for group in groups_of(shipment.large) {
         if !shipment.failed.is_empty() { break }

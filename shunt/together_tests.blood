@@ -495,7 +495,7 @@ test "what arrived counts, even if shunt cannot write it down" {
                 let changes = start()
                 let result = provide { Unsent(changes.inside()) } { try { for name in ["a", "b"] { std.sys.write_text("/data/$name", name)? } } }
                 let failed = published(move changes, move result)?
-                assert failed.len() == 2 && failed.all { line => line.contains("Lockfile") }
+                assert failed.len() == 2 && failed.all { line => line.contains("the change has arrived, but this could not be noted: /lock") }
                 assert all_files(server) == "a=a b=b"
             }
         }

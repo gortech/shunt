@@ -171,7 +171,10 @@ priv fn end_upload(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
     }
     let now = finished(folder, all.upload, names) catch {
         why => {
-            if why is .MayHaveArrived(_) { forget(folder, state, all.upload.file) }
+            if why is .MayHaveArrived(_) {
+                forget(folder, state, all.upload.file)
+                leave_trace(log) { mut trace => trace.finishing = .Some(Finishing { upload: all.upload.clone(), names: names.clone() }) }
+            }
             fail refuse_as(log, all.op, all.path, folder.source, why)
         }
     }

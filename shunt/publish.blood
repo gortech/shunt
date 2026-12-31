@@ -160,18 +160,27 @@ priv fn refusals(all: Departures) -> Vec<(Node, Cause.Why)> {
 }
 
 /// Takes the changes that have arrived out of a set, together with their drafts, and returns why the others have not.
-priv fn settle_set(state: Shared<Mutex<State>>, set: u64, list: Vec<Departure>, failed: Map<u64, Cause>) -> Vec<Cause> needs { std.sys.Fs } {
+priv fn settle_set(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, list: Vec<Departure>, failed: Map<u64, Miss>) -> Vec<Cause> needs { std.sys.Fs } {
     let done: Set<str> = Set.new()
     let drafts: Vec<u64> = []
     let left: Vec<Cause> = []
+    let nodes: Vec<Node> = []
     for i in 0..list.len() {
-        if failed.lookup(i) is .Some(cause) { left.push(cause) } else {
-            let _ = done.insert(object_key(list[i].node.file))
-            if list[i].node.draft is .Some(id) { drafts.push(id) }
+        let node: view Node = list[i].node
+        if failed.lookup(i) is .Some(miss) {
+            let after = after_miss(node, miss)
+            left.push(if after.why is .Some(why) && why != miss.cause.why { cause_of(log, "publish", node.path, node.file.source, why.clone()) } else { miss.cause.clone() })
+            nodes.push(after)
+        } else {
+            let _ = done.insert(object_key(node.file))
+            if node.draft is .Some(id) { drafts.push(id) }
         }
     }
     remove_local(Shared.with_mutex(state) { mut s =>
-        if left.is_empty() { let _ = s.rests.remove(set) } else { let _ = s.rests.modify(set) { mut rest => rest.nodes.retain { key, _ => !done.contains(key) } } }
+        let _ = s.rests.modify(set) { mut rest =>
+            rest.nodes.retain { key, _ => !done.contains(key) }
+            for node in nodes { rest.nodes.insert(object_key(node.file), node.clone()) }
+        }
         drop_drafts(mut s, drafts)
     })
     left
@@ -299,21 +308,32 @@ priv fn pack_departures(folders: CheckedFolders, state: Shared<Mutex<State>>, li
     })
 }
 
-priv fn deliver_departures(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, move shipment: Shipment) -> Vec<Option<Cause>> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn deliver_departures(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, move shipment: Shipment) -> Vec<Option<Miss>> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     let turns = shipment.list.map { parcel => object_key(parcel.file) }
     take_turns(state, turns)
     defer end_turns(state, turns)
     let answers = delivered(folders, state, mut shipment)
-    [if answers[i] is .Some(why) { .Some(cause_of(log, "publish", shipment.list[i].path, shipment.list[i].file.source, why.clone())) } else { Option<Cause>.None } for i in 0..answers.len()]
+    let out: Vec<Option<Miss>> = []
+    for i in 0..answers.len() {
+        let .Some(why) = answers[i].clone() else {
+            out.push(.None)
+            continue
+        }
+        // Once the source has made the change, only the notes can fail.
+        let arrived: Option<Option<Source.Described>> = if shipment.now.is_empty() { .None } else { .Some(shipment.now[i].clone()) }
+        if arrived is .Some(_) { why = not_noted(why) }
+        out.push(.Some(Miss { cause: cause_of(log, "publish", shipment.list[i].path, shipment.list[i].file.source, why), trace: Trace { arrived } }))
+    }
+    out
 }
 
-priv fn send_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Cause> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn send_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Miss> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     try {
         send(folders, log, state, "publish", outgoing(change), leaving)?
-        Option<Cause>.None
-    } catch { _ => .Some(passed_on(all, log)) }
+        Option<Miss>.None
+    } catch { _ => .Some(missed(all, log)) }
 }
 
 priv fn load_of(node: Node) -> Load { if node.draft is .Some(id) { .Draft(id) } else { .Gone } }
@@ -324,20 +344,20 @@ priv fn outgoing(change: Departure) -> Outgoing {
 }
 
 /// Does the first step for a large file, and says whether there are parts to send.
-priv fn start_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause } {
+priv fn start_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Miss } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let turn = object_key(change.node.file)
     take_turn(state, turn)
     defer end_turn(state, turn)
-    send_or_start(folders, log, state, "publish", outgoing(change), leaving) catch { _ => fail passed_on(all, log) }
+    send_or_start(folders, log, state, "publish", outgoing(change), leaving) catch { _ => fail missed(all, log) }
 }
 
-priv fn end_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, sending: Sending, sent: Vec<Result<str, Cause.Why>>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause } {
+priv fn end_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, sending: Sending, sent: Vec<Result<str, Cause.Why>>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Miss } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let turn = object_key(sending.upload.file)
     take_turn(state, turn)
     defer end_turn(state, turn)
-    end_upload(folders, log, state, sending, sent) catch { _ => fail passed_on(all, log) }
+    end_upload(folders, log, state, sending, sent) catch { _ => fail missed(all, log) }
 }

@@ -146,6 +146,7 @@ priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<St
         .Ok(now) => return now,
         .Err(why) => why,
     }
+    if lost is .Some(_) { leave_trace(log) { mut trace => trace.is_unsure = true } }
     if !is_unsure && lost is .None { fail not_sent(log, op, path, folder, failure) }
     let now = there_now(folder, change.file) catch {
         _ => {
@@ -269,6 +270,7 @@ priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
     note_change(folder, log, state, op, path, file, now, sent, event) catch {
         e => {
             forget(folder, state, file)
+            leave_trace(log) { mut trace => trace.arrived = .Some(now.clone()) }
             fail e
         }
     }

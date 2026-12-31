@@ -61,6 +61,8 @@ const REMEMBERED: u64 = 1_000
 
 priv struct Log {
     causes: std.VecDeque<Cause>
+    /// Only publishing looks at this. It gives each change a log of its own.
+    trace: Trace = Trace {}
 }
 
 priv fn new_log() -> Shared<Mutex<Log>> {

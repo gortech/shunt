@@ -1,0 +1,147 @@
+namespace shunt
+
+// A change can still arrive after shunt has given up on it. So before the rest of a set is sent, shunt looks for what
+// has arrived since the last try.
+
+/// What a try to make a change has left behind.
+priv struct Trace {
+    /// The change has arrived, and this is what the source had then. Only the note about it is missing.
+    arrived: Option<Option<Source.Described>> = .None
+    /// It was sent, and there was no clear answer.
+    is_unsure: bool = false
+    /// The same for the last request about a file in parts.
+    finishing: Option<Finishing> = .None
+}
+
+priv struct Finishing {
+    upload: Writer.Upload
+    /// What the source calls the parts.
+    names: Vec<str>
+}
+
+/// Why a change stays in its set, and what the next try has to know.
+priv struct Miss {
+    cause: Cause
+    trace: Trace = Trace {}
+}
+
+priv enum Look {
+    /// The change is at the source, and noted.
+    Arrived
+    /// It is not there, so it can be sent.
+    NotThere
+    /// It cannot be sent now.
+    Unclear(Miss)
+}
+
+priv fn leave_trace(log: Shared<Mutex<Log>>, change: (mut Trace) -> ()) { Shared.with_mutex(log) { mut l => change(mut l.trace) } }
+
+/// The failure in `log`, which is added to `all`, too.
+priv fn missed(all: Shared<Mutex<Log>>, log: Shared<Mutex<Log>>) -> Miss {
+    let trace = Shared.with_mutex(log) { mut l => l.trace.clone() }
+    let cause = last_in(log, 1)[0].clone()
+    if trace.arrived is .Some(_) { cause.why = not_noted(cause.why) }
+    add(all, cause)
+    Miss { cause, trace }
+}
+
+priv fn not_noted(why: Cause.Why) -> Cause.Why {
+    .Keep("the change has arrived, but this could not be noted: ${match why { .Keep(text) | .Lockfile(text) => text.clone(), other => "$other" }}")
+}
+
+priv fn may_have_arrived(node: Node) -> bool { node.trace.is_unsure || node.trace.finishing is .Some(_) }
+
+/// The node after another failure, with the reason that the program gets. Once nobody knows whether a change has arrived,
+/// a later failure says nothing about that.
+priv fn after_miss(node: Node, miss: Miss) -> Node {
+    let (old, new) = (node.trace.clone(), miss.trace.clone())
+    let arrived = if new.arrived is .Some(_) { new.arrived } else { old.arrived }
+    let stays_unsure = arrived is .None && node.why is .Some(.MayHaveArrived(_))
+    Node {
+        trace: Trace {
+            arrived
+            is_unsure: old.is_unsure || new.is_unsure || miss.cause.why is .MayHaveArrived(_)
+            finishing: if new.finishing is .Some(_) { new.finishing } else { old.finishing }
+        }
+        why: if stays_unsure { node.why.clone() } else { .Some(miss.cause.why.clone()) }
+        ..node.clone()
+    }
+}
+
+/// The changes of a rest to look for. A place that changes in one step finds out itself what is done.
+priv fn unclear_changes(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64) -> Vec<Departure> {
+    Shared.with_mutex(state) { mut s =>
+        let .Some(rest) = s.rests.get_view(set) else { return [] }
+        departures_of(folders, s, rest.nodes.values().filter { node => node.trace.arrived is .Some(_) || (may_have_arrived(node) && folders.checks[node.folder].together is .None) })
+    }
+}
+
+/// Looks whether a change has arrived since the last try, and notes it then.
+priv fn look_for(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, node: Node) -> Look needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+    let turn = object_key(node.file)
+    take_turn(state, turn)
+    defer end_turn(state, turn)
+    let now: Option<Source.Described> = if node.trace.arrived is .Some(answer) {
+        let there = there_now(folders.list[node.folder], node.file) catch { _ => return still_unclear(log, node) }
+        // Somebody has changed it since, so there is nothing left to note.
+        if !is_as_before(there, answer) { return .Arrived }
+        answer.clone()
+    } else {
+        match arrived_late(folders, state, node) catch { _ => return still_unclear(log, node) } {
+            .Some(there) => there,
+            .None => return .NotThere,
+        }
+    }
+    let .Some(why) = note_late(folders, state, node, now) else { return .Arrived }
+    .Unclear(Miss { cause: cause_of(log, "publish", node.path, node.file.source, not_noted(why)), trace: Trace { arrived: .Some(now.clone()) } })
+}
+
+/// The reason stays the one that the program has got before.
+priv fn still_unclear(log: Shared<Mutex<Log>>, node: Node) -> Look {
+    .Unclear(Miss { cause: cause_of(log, "publish", node.path, node.file.source, node.why.clone() ?? Cause.Why.Held("an earlier try had no clear answer")) })
+}
+
+/// What is at the source, if that is the change. It fails when nobody can tell.
+priv fn arrived_late(folders: CheckedFolders, state: Shared<Mutex<State>>, node: Node) -> Option<Option<Source.Described>> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
+    let folder: view Folder = folders.list[node.folder]
+    let finished = if node.trace.finishing is .Some(last) { (try finish_again(folder, last)).ok() } else { Option<Source.Described>.None }
+    let there = there_now(folder, node.file) catch { failure => fail unsent(failure) }
+    // Amazon can repeat an old success, so what it says counts only if the file is there now.
+    if finished is .Some(_) && is_as_before(there, finished) { return .Some(there) }
+    let was: Option<Source.Described> = if node.was is .There(known) { .Some(known.clone()) } else { .None }
+    if is_as_before(there, was) { return .None }
+    let load = load_of(node)
+    match there {
+        .None => if load is .Gone { return .Some(.None) },
+        .Some(known) => if !(load is .Gone) && node.trace.finishing is .None && known.size == size_of_load(state, load) {
+            let bytes = bytes_of(folders, state, "publish", parcel_of(node))?
+            if has_same(folder, node.file, known, bytes) catch { failure => fail unsent(failure) } { return .Some(there) }
+        },
+    }
+    // Something else is there. It can have replaced the change, and otherwise the source refuses the change now.
+    if node.why is .Some(.MayHaveArrived(why)) { fail .MayHaveArrived(why.clone()) }
+    .None
+}
+
+/// Finishes the upload, or finds out that this has happened already. A function of its own, because Blood 0.0.28 otherwise
+/// does not build programs with several such sources.
+priv fn finish_again(folder: Folder, last: Finishing) -> Source.Described needs { std.sys.Clock, Writer } fails { Source.Error } {
+    ask_again(folder) { =>
+        let is_sent = false
+        try finish_once(last.upload, last.names, mut is_sent)
+    }?
+}
+
+priv fn parcel_of(node: Node) -> Parcel { Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: load_of(node) } }
+
+/// Everything that follows a change that has arrived. Returns why it could not be noted.
+priv fn note_late(folders: CheckedFolders, state: Shared<Mutex<State>>, node: Node, now: Option<Source.Described>) -> Option<Cause.Why> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+    let load = load_of(node)
+    let size = size_of_load(state, load)
+    let is_large = goes_in_parts(folders.checks[node.folder], size, base_of_load(state, load) is .Some(_))
+    if !is_large { return arrived(folders, state, "publish", parcel_of(node), if load is .Gone { .Gone } else { .Bytes([]) }, now) }
+    let folder: view Folder = folders.list[node.folder]
+    let sent = Sent.Sum { size, sha256: sum_of(folders, state, folder, "publish", node.path, load, size) }
+    try { quietly { log => try after_change(folder, log, state, "publish", node.path, node.file, now, sent) }? } catch { why => return .Some(why) }
+    .None
+}

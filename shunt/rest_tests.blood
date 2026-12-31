@@ -392,9 +392,9 @@ test "what has arrived takes no more room, and what has not does until it is dis
             for name in ["a", "b"] { write_path(folders, log, state, set, "write", "/data/$name", numbered(3 * PIECE), .None)? }
             assert drafts_left(state) == (2, if in_folder { 2 } else { 0 })
             let all = close_changes(folders, log, state, set)
-            let failed: Map<u64, Cause> = Map.new()
-            failed.insert(1, cause_of(log, "publish", "/data/b", "x", .Held("a test")))
-            assert texts(settle_set(state, set, all.list, failed)) == ["/data/b: held"]
+            let failed: Map<u64, Miss> = Map.new()
+            failed.insert(1, Miss { cause: cause_of(log, "publish", "/data/b", "x", .Held("a test")) })
+            assert texts(settle_set(log, state, set, all.list, failed)) == ["/data/b: held"]
             assert drafts_left(state) == (1, if in_folder { 1 } else { 0 })
             forget_set(state, set)
             assert drafts_left(state) == (0, 0)

@@ -72,6 +72,9 @@ priv struct Node {
     /// The file is open for changing in pieces. When one does not arrive, this is `was` until a later one does.
     before: Option<Seen> = .None
     fails: bool = false
+    /// From earlier tries to publish it, with the reason that the program has got.
+    trace: Trace = Trace {}
+    why: Option<Cause.Why> = .None
 }
 
 priv struct Listed {
