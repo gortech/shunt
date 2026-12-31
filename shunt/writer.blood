@@ -125,8 +125,8 @@ pub struct Writer.Failure {
     pub base: Option<str> = .None
 }
 
-/// The change was not sent, because something that the source had to ask before it failed. shunt then does not have to
-/// say that it may have arrived.
+/// The change was not sent: the source refused it itself, or something that it had to ask first failed. shunt then does
+/// not have to say that it may have arrived.
 @derive(Eq, Show)
 pub struct Writer.NotSent { pub why: Source.Error }
 
