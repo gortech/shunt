@@ -185,8 +185,9 @@ priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Sour
     // One of several tries can have arrived, even if the last one was refused.
     let lost: Option<Source.Error> = .None
     let failure = match try (ask_again(folder) { =>
-        let answer = try Writer.finish_parts(upload, names)
-        if answer is .Err(why) && why is .Unreachable(_) | .Busy(_) | .BadReply(_) { lost = .Some(why.clone()) }
+        let is_sent = false
+        let answer = try finish_once(upload, names, mut is_sent)
+        if is_sent && answer is .Err(why) && why is .Unreachable(_) | .Busy(_) | .BadReply(_) { lost = .Some(why.clone()) }
         answer
     }) {
         .Ok(now) => return now,
@@ -198,6 +199,17 @@ priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Sour
     if is_as_before(now, upload.was) { fail unsent(failure) }
     // If the file that is there is ours, the source says so now.
     Writer.finish_parts(upload, names) catch { _ => fail .MayHaveArrived(unsure) }
+}
+
+priv fn finish_once(upload: Writer.Upload, names: Vec<str>, mut is_sent: bool) -> Source.Described needs { Writer } fails { Source.Error } {
+    is_sent = true
+    Writer.finish_parts(upload, names) catch {
+        Writer.NotSent { why } => {
+            is_sent = false
+            fail why
+        },
+        why => fail why,
+    }
 }
 
 /// The fingerprint of the content, if a later read asks for it and nothing has to be downloaded for it.

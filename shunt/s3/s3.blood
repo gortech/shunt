@@ -33,7 +33,7 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
         provide { Signed(config) } { s3_checks(config, folder, level)? }
     }
 
-    fn change(change: shunt.Writer.Change) -> Option<shunt.Source.Described> fails { shunt.Source.Error } {
+    fn change(change: shunt.Writer.Change) -> Option<shunt.Source.Described> fails { shunt.Source.Error, shunt.Writer.NotSent } {
         if change.file.source != name { return shunt.Writer.change(change)? }
         provide { Signed(config) } { s3_change(config, change)? }
     }
@@ -63,7 +63,7 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
         provide { Signed(config) } { s3_send_part(config, upload, i, content)? }
     }
 
-    fn finish_parts(upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described fails { shunt.Source.Error } {
+    fn finish_parts(upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described fails { shunt.Source.Error, shunt.Writer.NotSent } {
         if upload.file.source != name { return shunt.Writer.finish_parts(upload, names)? }
         provide { Signed(config) } { s3_finish(config, upload, names)? }
     }

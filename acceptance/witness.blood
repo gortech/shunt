@@ -325,7 +325,8 @@ priv fn allowed(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, i: u64, name
     if seen_from(m, h, i, name, 1) is .Some(known) {
         out.versions.append_cloned(known.versions)
         if known.is_open || !takes_part(m, i) { out.versions.append_move(during(h, name, scene.from, scene.to)) }
-        return out
+        // It can be from a listing that shows a change through another source.
+        if !known.is_open { return out }
     }
     let kept: Option<Known> = if keeps_answers(m.folders[i]) { m.kept.lookup(by_keeper(m, i, name)) } else { .None }
     if kept is .Some(known) { out.versions.append_cloned(known.versions) }
@@ -1034,6 +1035,12 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
         // It is not said which of the folders keeps it, if the set has used several.
         if folders.len() > 1 && keeps_answers(m.folders[last]) { let _ = m.own.remove(by_folder(last, name)) }
         for k in folders {
+            // The last change through each source arrives.
+            if m.folders[k].source != m.folders[last].source {
+                let known = seen_through(m, h, k, name) ?? Known { versions: [], moment: scene.to }
+                known.versions.append_move(during(h, name, scene.from, scene.to))
+                m.levels[0].seen.insert(by_source(m, k, name), Known { is_open: true, ..known })
+            }
             if k != last && !keeps_answers(m.folders[k]) { m.own.insert(by_folder(k, name), scene.from) }
             if folders.len() == 1 || !keeps_answers(m.folders[k]) { continue }
             let found = versions_with(h, scene, name, contents)

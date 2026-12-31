@@ -296,7 +296,7 @@ test "a deletion that was lost on its way back does not delete another program's
 
 /// Another task of the program saves `dir/new` directly after the first change.
 priv layer Writer.Between(folders: CheckedFolders, state: Shared<Mutex<State>>, waiting: Shared<Mutex<bool>>): Writer needs { std.sys.Clock, std.sys.Fs, Source, Writer } {
-    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error, Writer.NotSent } {
         let now = Writer.change(change)?
         save_first(folders, state, waiting)?
         now
@@ -325,7 +325,7 @@ test "a rename does not delete what another task has just saved under the old na
 
 /// Once the old file of a rename is deleted, the lockfile is damaged, or the connection ends.
 priv layer Writer.Spoiled(server: Shared<Mutex<Server>>, is_cut: bool): Writer needs { std.sys.Fs, Writer } {
-    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error, Writer.NotSent } {
         let now = Writer.change(change)?
         if change.bytes is .Some(_) { return now }
         if is_cut {
@@ -385,7 +385,7 @@ priv fn version_relied_on(state: Shared<Mutex<State>>, set: u64, file: Source.Pl
 
 /// The first change arrives, but its answer is lost, and all later ones are refused.
 priv layer Writer.LostOnce(calls: Shared<Mutex<u64>>): Writer needs { Writer } {
-    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error, Writer.NotSent } {
         let call = Shared.with_mutex(calls) { mut n =>
             n += 1
             n

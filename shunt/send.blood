@@ -132,17 +132,19 @@ priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<St
     // One of several tries can have arrived, even if the last one was refused.
     let is_unsure = false
     let lost: Option<Source.Error> = .None
-    let is_sent = false
     let failure = match try (ask_again(folder) { =>
+        let is_sent = false
         let answer = try send_once(folder, checks_deleting, change, mut is_sent)
-        if answer is .Err(.Changed | .Missing | .Unreachable(_) | .Busy(_) | .BadReply(_)) { is_unsure = true }
-        if is_sent && answer is .Err(why) && why is .Unreachable(_) | .Busy(_) | .BadReply(_) { lost = .Some(why.clone()) }
+        if is_sent && answer is .Err(why) {
+            if why is .Changed | .Missing { is_unsure = true }
+            if why is .Unreachable(_) | .Busy(_) | .BadReply(_) { lost = .Some(why.clone()) }
+        }
         answer
     }) {
         .Ok(now) => return now,
         .Err(why) => why,
     }
-    if !is_unsure { fail not_sent(log, op, path, folder, failure) }
+    if !is_unsure && lost is .None { fail not_sent(log, op, path, folder, failure) }
     let now = there_now(folder, change.file) catch {
         _ => {
             let .Some(why) = lost else { fail not_sent(log, op, path, folder, failure) }
@@ -182,7 +184,13 @@ priv fn send_once(folder: Folder, checks_deleting: bool, change: Writer.Change, 
         if change.was is .Some(known) && !same_bytes(now, known) { fail .Changed }
     }
     is_sent = true
-    Writer.change(change)?
+    Writer.change(change) catch {
+        Writer.NotSent { why } => {
+            is_sent = false
+            fail why
+        },
+        why => fail why,
+    }
 }
 
 /// A service lets a file and a folder have the same name, but no local folder could hold both.

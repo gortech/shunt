@@ -164,21 +164,25 @@ priv fn ask_to_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<st
     with_inner_error(shunt.https.send_change(request.with_bytes_body(body), WORK_MS)?)
 }
 
-priv fn s3_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {
-    let condition = condition_for(upload.was)?
-    if config.endpoint is .Some(_) {
-        let sizes = part_sizes(config, upload) catch { why => if why is .Missing { return ours(config, upload, names)? } else { fail why } }
-        for i in 0..names.len() { if i >= sizes.len() || sizes[i] != upload.range(i).len { fail .BadReply("the service did not keep part ${i + 1} as it was asked to") } }
-        // shortcut: only the other condition was tested, so a file that is added between this look and the end can be
-        // replaced by a service that ignores this one. Test it when that is possible without changing a file.
-        if upload.was is .None {
-            match try s3_describe(config, upload.file) {
-                .Ok(_) => return ours(config, upload, names)?,
-                .Err(.Missing | .Forbidden) => (),
-                .Err(why) => fail why,
-            }
-        }
+/// The file, if it is there already. An earlier answer was lost then.
+priv fn finished_before(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> Option<shunt.Source.Described> needs { http.Client } fails { shunt.Source.Error } {
+    if config.endpoint is .None { return .None }
+    let sizes = part_sizes(config, upload) catch { why => if why is .Missing { return .Some(ours(config, upload, names)?) } else { fail why } }
+    for i in 0..names.len() { if i >= sizes.len() || sizes[i] != upload.range(i).len { fail .BadReply("the service did not keep part ${i + 1} as it was asked to") } }
+    // shortcut: only the other condition was tested, so a file that is added between this look and the end can be
+    // replaced by a service that ignores this one. Test it when that is possible without changing a file.
+    if upload.was is .Some(_) { return .None }
+    match try s3_describe(config, upload.file) {
+        .Ok(_) => .Some(ours(config, upload, names)?),
+        .Err(.Missing | .Forbidden) => .None,
+        .Err(why) => fail why,
     }
+}
+
+priv fn s3_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error, shunt.Writer.NotSent } {
+    let condition = condition_for(upload.was) catch { why => fail shunt.Writer.NotSent { why } }
+    let before = finished_before(config, upload, names) catch { why => fail shunt.Writer.NotSent { why } }
+    if before is .Some(now) { return now }
     let reply = ask_to_finish(config, upload, names, condition)?
     if reply.status == 412 || (reply.status == 404 && reason_in(reply) is "NoSuchKey" | "NoSuchUpload") { return ours(config, upload, names)? }
     s3_refusal(reply)?
@@ -186,7 +190,7 @@ priv fn s3_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) 
     shunt.Source.Described { size: upload.size, version: .Some(tag_in(reply) ?? fail .BadReply("the service did not give the file's ETag")) }
 }
 
-/// The file that is there, if it is the one that these parts give. An earlier answer was lost then.
+/// The file that is there, if it is the one that these parts give.
 // shortcut: with a KMS key, the version is not made from MD5 sums, so nobody knows after a lost answer. Compare in
 // another way when such buckets are used.
 priv fn ours(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> shunt.Source.Described needs { http.Client } fails { shunt.Source.Error } {

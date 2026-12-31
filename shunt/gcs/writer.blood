@@ -29,8 +29,8 @@ priv struct Sum {
     md5: str = ""
 }
 
-priv fn change_for(config: Config, held: std.sync.Mutex<Held>, change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
-    let token = token_for(config, held)?
+priv fn change_for(config: Config, held: std.sync.Mutex<Held>, change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error, shunt.Writer.NotSent } {
+    let token = token_for(config, held) catch { why => fail shunt.Writer.NotSent { why } }
     provide { shunt.https.WithToken(SITE, token) } { gcs_change(config, token, change)? }
 }
 
@@ -39,7 +39,8 @@ priv fn same_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Source.
     provide { shunt.https.WithToken(SITE, token) } { gcs_same(config, token, file, known, bytes)? }
 }
 
-priv fn gcs_change(config: Config, token: str, change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { http.Client } fails { shunt.Source.Error } {
+/// This can already ask for the details of the old file.
+priv fn change_request(config: Config, token: str, change: shunt.Writer.Change) -> http.ClientRequest needs { http.Client } fails { shunt.Source.Error } {
     let place = gcs_place(change.file)?
     let (name, old) = versioned(config, place.name)
     if old is .Some(_) { fail .BadAddress("`${place.name}` means an old version, which cannot be changed") }
@@ -49,7 +50,7 @@ priv fn gcs_change(config: Config, token: str, change: shunt.Writer.Change) -> O
     } else {
         "0"
     }
-    let request = if change.bytes is .Some(bytes) {
+    if change.bytes is .Some(bytes) {
         let object = if change.like is .Some(old) { details_of(config, token, old)? } else { Object {} }
         let condition = "ifGenerationMatch=${encoded(expected)}"
         // Somebody can change the details, too, and the file keeps its version.
@@ -58,6 +59,10 @@ priv fn gcs_change(config: Config, token: str, change: shunt.Writer.Change) -> O
     } else {
         http.ClientRequest.delete(storage_url(config, "storage", place.bucket, "o/${encoded(name)}?ifGenerationMatch=${encoded(expected)}"))
     }
+}
+
+priv fn gcs_change(config: Config, token: str, change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { http.Client } fails { shunt.Source.Error, shunt.Writer.NotSent } {
+    let request = change_request(config, token, change) catch { why => fail shunt.Writer.NotSent { why } }
     let reply = shunt.https.send_change(move request)?
     google_refusal(reply, config, token) catch {
         // It was there with this version.

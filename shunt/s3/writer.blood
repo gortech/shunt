@@ -30,7 +30,8 @@ priv fn condition_for(was: Option<shunt.Source.Described>) -> (str, str) fails {
     ("If-Match", known.version.clone() ?? return fail .BadReply("no version to make the change conditional"))
 }
 
-priv fn s3_change(config: Config, change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { http.Client } fails { shunt.Source.Error } {
+/// This can already ask for the details of the old file.
+priv fn change_request(config: Config, change: shunt.Writer.Change) -> http.ClientRequest needs { http.Client } fails { shunt.Source.Error } {
     let url = s3_url(config, change.file)?
     if change.was is .None && change.bytes is .None { fail .BadReply("no version to make the change conditional") }
     let (condition, value) = condition_for(change.was)?
@@ -47,6 +48,11 @@ priv fn s3_change(config: Config, change: shunt.Writer.Change) -> Option<shunt.S
         http.ClientRequest.delete(url)
     }
     shunt.https.set_header(mut request, condition, value)?
+    request
+}
+
+priv fn s3_change(config: Config, change: shunt.Writer.Change) -> Option<shunt.Source.Described> needs { http.Client } fails { shunt.Source.Error, shunt.Writer.NotSent } {
+    let request = change_request(config, change) catch { why => fail shunt.Writer.NotSent { why } }
     let reply = shunt.https.send_change(move request) catch {
         why => fail if why is .Unreachable(text) && change.bytes is .Some(_) { shunt.Source.Error.Unreachable("$text${reason_for_silence(config, change.file)}") } else { why.clone() }
     }

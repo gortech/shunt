@@ -219,7 +219,7 @@ test "an old note that cannot be removed counts for nothing" {
 
 /// Before each change, it takes a copy of the lockfile.
 priv layer Writer.Copying(lines: Shared<Mutex<str>>): Writer needs { std.sys.Fs, Writer } {
-    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error, Writer.NotSent } {
         let text = std.sys.Fs.read_text("/lock") catch { _ => "" }
         let _ = Shared.with_mutex(lines) { mut l => std.mem.replace(mut l, text.clone()) }
         Writer.change(change)?
@@ -450,5 +450,67 @@ test "what a set opens for writing is noted, even after a change of the same fil
         close_file(log, state, fd)?
         forget_set(state, set)
         assert find_note(folders.list[0], state, at_far("f"))? is .Some(.File { known, .. }) && known.version == .Some("v5")
+    }
+}
+
+/// What becomes of each try to change a file: the question before it fails, its answer is lost, or all is well. After a
+/// failure, nobody can look at the file either.
+priv layer Writer.Trying(server: Shared<Mutex<Server>>, tries: Shared<Mutex<Vec<str>>>): Writer needs { Writer } {
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error, Writer.NotSent } {
+        let what = next_try(server, tries)
+        if what == "asks" { fail Writer.NotSent { why: .Unreachable("no route") } }
+        let now = Writer.change(change)?
+        if what == "lost" {
+            break_with(server, .Some(.Unreachable("no route")))
+            fail .Unreachable("cut")
+        }
+        now
+    }
+    fn finish_parts(upload: Writer.Upload, names: Vec<str>) -> Source.Described fails { Source.Error, Writer.NotSent } {
+        let what = next_try(server, tries)
+        if what == "asks" { fail Writer.NotSent { why: .Unreachable("no route") } }
+        let now = Writer.finish_parts(upload, names)?
+        if what == "lost" {
+            break_with(server, .Some(.Unreachable("no route")))
+            fail .Unreachable("cut")
+        }
+        now
+    }
+    ..
+}
+
+priv fn next_try(server: Shared<Mutex<Server>>, tries: Shared<Mutex<Vec<str>>>) -> str {
+    let what = Shared.with_mutex(tries) { mut all => (try all.remove(0)).ok() ?? "asks" }
+    break_with(server, if what == "asks" { .Some(.Unreachable("no route")) } else { .None })
+    what
+}
+
+test "a change may have arrived only if one of its tries was sent" {
+    let old = numbered(10 * TWO)
+    for is_large in [false, true] {
+        for (tries, want) in [
+            ("asks", "Source { 0: Error.Unreachable { 0: no route } }")
+            ("asks lost", "MayHaveArrived { 0: Error.Unreachable { 0: cut } }")
+            ("lost asks", "MayHaveArrived { 0: Error.Unreachable { 0: cut } }")
+            ("asks fine", "")
+        ] {
+            let server = with_large("f", old)
+            defer Shared.release_mutex<Server>(move server)
+            let left = Shared.new_mutex<Vec<str>>(tries.split(" "))
+            defer Shared.release_mutex<Vec<str>>(move left)
+            let folder = Folder { fetch: if is_large { .Pieces } else { .Whole }, data: .Recording("/lock"), ..large_files() }
+            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([folder]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } { provide { Writer.Trying(server, left), Remote } {
+                assert std.sys.Fs.stat("/data/f")?.len == old.len()
+                let said = if is_large { unsent_after([.Write { path: "/data/f", at: 0, len: 1, byte: 250 }])? } else {
+                    if (try std.sys.write_text("/data/f", "new")).is_ok() { Vec<str>.new() } else { ["/data/f: ${why_not("/data/f") ?? .Exists}"].to_vec() }
+                }
+                assert "$is_large $tries: ${std.text.join(said, "; ")}" == "$is_large $tries: ${if want.is_empty() { "" } else { "/data/f: Why.$want" }}"
+                break_with(server, .None)
+                // Only a change that may have arrived makes shunt ask again.
+                let before = requests(server)
+                assert std.sys.Fs.stat("/data/f")?.len == if want is "" && !is_large || (tries.contains("lost") && !is_large) { 3 } else { old.len() }
+                assert "$is_large $tries ${requests(server) > before}" == "$is_large $tries ${tries.contains("lost")}"
+            } }
+        }
     }
 }

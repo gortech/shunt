@@ -13,6 +13,9 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
 - To make it writable, let the same layer also provide `shunt.Writer`. [shunt/writer.blood](../shunt/writer.blood) says what its
   functions have to do. If `checks` gives a text for `together`, shunt hands over all files of a set at once, for one
   step. A source that only reads does without.
+- If `change` or `finish_parts` first has to ask something, such as for a new token, and that fails, answer with
+  `shunt.Writer.NotSent`. After any other failure without a clear answer, shunt looks at the file, and if that fails too, the
+  program gets `MayHaveArrived`.
 - Pass requests for other source names on to `shunt.Source`, and to `shunt.Writer`, in all of them. Write them all out: with `..`, shunt does not
   notice that one is missing.
 - [When something fails](errors.md#when-something-fails) tells which failure to answer. `Busy` and `Refused` say nothing about the

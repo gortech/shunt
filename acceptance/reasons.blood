@@ -28,7 +28,7 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
     match why {
         .Source(failure) => explains_failure(m, h, scene, act, paths, failure),
         // The change was sent, and nobody has said what became of it.
-        .MayHaveArrived(failure) => (is_unsure(scene) || m.odd is .CopiesWholeFiles | .FinishesAnyway) && ((failure is .Unreachable(_) && has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut])) || explains_failure(m, h, scene, act, paths, failure)),
+        .MayHaveArrived(failure) => (is_unsure(m, scene, paths) || m.odd is .CopiesWholeFiles | .FinishesAnyway) && ((failure is .Unreachable(_) && has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut])) || explains_failure(m, h, scene, act, paths, failure)),
         .BothNames(failure) => act is .Rename { to, .. } && during(h, placed(m.folders, to).1, scene.from, scene.to).any { i => is_there_at(h, placed(m.folders, to).1, i) } && explains_failure(m, h, scene, act, paths, failure),
         .Exists => paths.any { one => is_in_the_way(m, h, one) },
         .NotSupported => paths.any({ one => is_in_the_way(m, h, one) }) || (act is .Copy { from, to } && placed(m.folders, from).1 == placed(m.folders, to).1) || (act is .List { path } && (!m.folders[placed(m.folders, path).0].listing || may_be(m, h, scene, placed(m.folders, path).0, placed(m.folders, path).1).1)),
@@ -89,7 +89,17 @@ priv fn has_used_all_tries(m: Memory, scene: Scene, paths: Vec<str>) -> bool {
 /// Whether there is another version than the one that an open file began with. Hugging Face still has every old one.
 priv fn has_left(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, handle: Handle) -> bool { m.kind != "hub" && handle.originals.any { name => during(h, name, m.levels[0].started, scene.to).len() > 1 } }
 
-priv fn is_unsure(scene: Scene) -> bool { scene.asked.any({ one => one.is_change }) && scene.asked.any({ one => one.fates.any { fate => fate != .AfterOther } }) }
+/// Whether something happened to a request that changes one of these files, or to a question after it. At Hugging
+/// Face, one request brings all files.
+priv fn is_unsure(m: Memory, scene: Scene, paths: Vec<str>) -> bool {
+    let names = paths.map { path => placed(m.folders, path).1 }
+    let was_sent = false
+    for one in scene.asked {
+        was_sent = was_sent || (one.is_change && (m.kind == "hub" || names.any { name => one.about.contains(name) }))
+        if was_sent && one.fates.any({ fate => fate != .AfterOther }) { return true }
+    }
+    false
+}
 
 priv fn has_met(scene: Scene, fates: Vec<Fate>) -> bool { scene.asked.any { one => one.fates.any { fate => fates.contains(fate) } } }
 

@@ -79,9 +79,9 @@ priv fn after_changes(asks_first: bool, strict: bool) -> Vec<(str, Trouble, str,
     for (op, left) in [("add", "nothing"), ("replace", OLD), ("delete", OLD)] {
         out.push((op.clone(), .MayNotWrite, "Forbidden", left.clone()))
         out.push((op.clone(), .Refused, "Refused", left.clone()))
-        // For a new name, shunt asks first whether it is a folder. Where the service does not check before deleting,
-        // shunt looks first. So nothing was sent.
-        out.push((op.clone(), .NoConnection, if op == "add" || asks_first || (op == "delete" && !strict) { "Unreachable" } else { "nobody knows" }, left.clone()))
+        // For a new name, shunt asks first whether it is a folder, and for one that is replaced, for its details. Where the
+        // service does not check before deleting, shunt looks first. So nothing was sent.
+        out.push((op.clone(), .NoConnection, if op != "delete" || asks_first || !strict { "Unreachable" } else { "nobody knows" }, left.clone()))
         for status in [409u16, 429, 500, 503] { out.push((op.clone(), .Busy(status), if asks_first && status >= 500 { "nobody knows" } else { "Busy $status" }, left.clone())) }
     }
     out

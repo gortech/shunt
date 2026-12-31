@@ -106,7 +106,7 @@ pub layer Folders(list: Vec<Folder>): FolderList, Source, Writer fails { Folder.
 
     fn checks(_folder: Source.Place, _level: Folder.Level) -> Writer.Checks fails { Source.Error } { fail .NoSource }
 
-    fn change(_change: Writer.Change) -> Option<Source.Described> fails { Source.Error } { fail .NoSource }
+    fn change(_change: Writer.Change) -> Option<Source.Described> fails { Source.Error, Writer.NotSent } { fail .NoSource }
 
     fn large(_source: str, _files: Vec<Writer.Sample>) -> Vec<bool> fails { Writer.Failure } { fail Writer.Failure { why: .Source(.NoSource) } }
 
@@ -122,7 +122,7 @@ pub layer Folders(list: Vec<Folder>): FolderList, Source, Writer fails { Folder.
 
     fn send_part(_upload: Writer.Upload, _i: u64, _content: Writer.PartContent) -> str fails { Source.Error } { fail .NoSource }
 
-    fn finish_parts(_upload: Writer.Upload, _names: Vec<str>) -> Source.Described fails { Source.Error } { fail .NoSource }
+    fn finish_parts(_upload: Writer.Upload, _names: Vec<str>) -> Source.Described fails { Source.Error, Writer.NotSent } { fail .NoSource }
 
     fn drop_parts(_upload: Writer.Upload) fails { Source.Error } { fail .NoSource }
 

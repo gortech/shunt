@@ -23,8 +23,21 @@ priv fn like(change: shunt.Writer.Change, origin: str) -> shunt.Writer.Change {
     shunt.Writer.Change { like: .Some(shunt.Writer.Like { file: place("gs://b/dir", origin), known: known("3"), is_same: true }), ..change.clone() }
 }
 
+/// What was not sent fails like the question before it.
 priv fn make(change: shunt.Writer.Change) -> Result<Option<shunt.Source.Described>, shunt.Source.Error> needs { shunt.Writer } {
-    try shunt.Writer.change(change)
+    .Ok(shunt.Writer.change(change) catch {
+        shunt.Writer.NotSent { why } => return .Err(why),
+        why => return .Err(why),
+    })
+}
+
+/// Whether the source says that it has not sent the change.
+priv fn says_not_sent(change: shunt.Writer.Change) -> bool needs { shunt.Writer } {
+    let _ = shunt.Writer.change(change) catch {
+        shunt.Writer.NotSent { .. } => return true,
+        _ => return false,
+    }
+    false
 }
 
 priv fn stored(version: str) -> http.StubReply {
@@ -150,6 +163,18 @@ test "what stops a change is told apart, and never shows the token" {
     }
 }
 
+test "Google says whether the login or the question about the details was not answered, or the change itself" {
+    let lost: http.StubReply = .Err { kind: .Transport { detail: "cut" } }
+    let change = like(put("f", "hello", .Some(known("3"))), "f")
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
+        answer(lost)
+        assert says_not_sent(change) && http.ClientStubCtrl.request_count() == 1
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: details_question("f") }, reply(200, [], "{}")))
+        assert !says_not_sent(change)
+    }
+    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("")) } { assert says_not_sent(delete("f", .Some(known("3")))) }
+}
+
 test "a name that means an old version cannot be written" {
     for versions_in_names in [true, false] {
         provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", Config { versions_in_names, ..with_token("t1") }) } {
@@ -206,7 +231,7 @@ test "Google checks every change, and what is for another source is passed on" {
         assert shunt.Writer.checks(place("gs://b", ""), .Delete)? == shunt.Writer.Checks { replacing: true, deleting: true }
         let elsewhere = shunt.Source.Place { source: "other", address: "gs://b", name: "f" }
         assert (try shunt.Writer.checks(elsewhere.clone(), .Add)) == .Err(.NoSource)
-        assert (try shunt.Writer.change(shunt.Writer.Change { file: elsewhere.clone(), ..put("f", "x", .None) })) is .Err(.NoSource)
+        assert make(shunt.Writer.Change { file: elsewhere.clone(), ..put("f", "x", .None) }) is .Err(.NoSource)
         assert (try shunt.Writer.same(elsewhere, known("7"), std.bytes.of_str("hello"))) == .Err(.NoSource)
         assert http.ClientStubCtrl.request_count() == 0
     }
