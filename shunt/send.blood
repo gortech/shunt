@@ -188,7 +188,7 @@ priv fn is_as_before(now: Option<Source.Described>, was: Option<Source.Described
 priv fn send_once(folder: Folder, checks_deleting: bool, change: Writer.Change, mut is_sent: bool) -> Option<Source.Described> needs { Source, Writer } fails { Source.Error } {
     if change.bytes is .None && !checks_deleting {
         // Before every try: another program can have saved the file again since the last one.
-        let now = Source.describe(change.file) catch { failure => if counts_as_missing(folder, failure) { return .None } else { fail failure } }
+        let now = Source.describe(change.file) catch { failure => if failure is .Missing { return .None } else { fail failure } }
         if change.was is .Some(known) && !same_bytes(now, known) { fail .Changed }
     }
     is_sent = true

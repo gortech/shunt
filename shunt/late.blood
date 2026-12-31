@@ -112,7 +112,10 @@ priv fn arrived_late(folders: CheckedFolders, state: Shared<Mutex<State>>, node:
     if is_as_before(there, was) { return .None }
     let load = load_of(node)
     match there {
-        .None => if load is .Gone { return .Some(.None) },
+        .None => if load is .Gone {
+            // With `forbidden_is_missing`, a key that has lost its rights looks the same. The source then has to answer again.
+            return if folder.forbidden_is_missing && (try Source.describe(node.file)) is .Err(.Forbidden) { .None } else { .Some(.None) }
+        },
         .Some(known) => if !(load is .Gone) && node.trace.finishing is .None && known.size == size_of_load(state, load) {
             take_turn(state, WHOLE_FILE)
             defer end_turn(state, WHOLE_FILE)

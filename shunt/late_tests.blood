@@ -67,6 +67,45 @@ test "a change that arrives after shunt has given up is found, and not sent agai
     }
 }
 
+test "a key that has lost its rights does not make a file look deleted" {
+    for strict in [true, false] {
+        for is_deleted in [false, true] {
+            let server = serving_all([("f", "old")])
+            defer Shared.release_mutex<Server>(move server)
+            provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, strict, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
+                let changes = start()
+                let result = provide { Unsent(changes.inside()) } { try std.sys.Fs.remove("/data/f") }
+                let said = tries(move changes, move result, { =>
+                    if is_deleted { elsewhere(server, "f", .None) }
+                    writing(server) { mut w => w.broken.insert("f", .Forbidden) }
+                    break_with(server, .Some(.Forbidden))
+                }, { =>
+                    repaired(server)
+                    break_with(server, .None)
+                })?
+                assert "$strict, $is_deleted: $said" == "$strict, $is_deleted: /data/f: unsure; /data/f: unsure; all"
+                assert at_source(server, "f") == .None
+            }
+        }
+    }
+}
+
+test "a file is known to be deleted where a missing one looks forbidden" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } { try std.sys.Fs.remove("/data/f") }
+        assert tries(move changes, move result, { =>
+            repaired(server)
+            elsewhere(server, "f", .None)
+            break_with(server, .Some(.Forbidden))
+        }, { => () })? == "/data/f: unsure; all"
+    }
+}
+
 test "a look without an answer changes nothing, and neither does a try that is refused" {
     for (failure, first) in [(Source.Error.Unreachable("gone"), "unsure"), (.Busy("status 504"), "busy")] {
         let server = serving_all([("f", "old"), ("gone", "old")])

@@ -142,7 +142,8 @@ fn publish_patiently(move changes: shunt.Changes) -> Vec<shunt.Cause> needs { sh
   somebody has saved since. Discard it, and do the work again with the new files.
 - `MayHaveArrived` means that nobody knows. Before shunt sends the rest, it looks whether these files have arrived meanwhile,
   and does not send them twice. If something else is there by then, the reason stays `MayHaveArrived`. Look at such a file
-  before you do its work again. shunt never finds [a large file with a KMS key](#large-files-on-s3).
+  before you do its work again. shunt never finds [a large file with a KMS key](#large-files-on-s3). On S3 and at Hugging
+  Face, it cannot see that somebody has put back exactly the old content, and sends the change again.
 - The rest takes no new work. Reading or changing one of its files gives `SetIsOver`. For more changes, start a new set.
 - The rest is gone when the program ends. A later run has to do the work again, and what has arrived is not sent twice. Work
   that renames or deletes must then first look what is already done. For example, it renames `data.csv` to `old.csv` only if

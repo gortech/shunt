@@ -97,7 +97,7 @@ match shunt.publish(move changes) {
 - For a large set, use `retries: shunt.Folder.Retries { tries: 10 }`. Hugging Face refuses requests for some minutes when
   there were too many.
 - `MayHaveArrived` means here that the commit got no answer, and that shunt could not find out whether it was made.
-  [Publish the rest again](writing.md#sending-the-rest): it sends only what is not there.
+  After a set, [publish the rest again](writing.md#sending-the-rest): it sends only what is not there.
 - shunt cannot upload large files to repositories that take them only over Xet, Hugging Face's newer storage. The reason
   is then `Refused`, and nothing is changed.
 - Hugging Face can change `.gitattributes` in the same commit, to note which files are large.

@@ -4,7 +4,8 @@ namespace shunt
 // Not `linear` itself, because then only shunt could look into it. A rest has to be used all the same.
 pub enum Published {
     Everything
-    /// `failed` are the changes that did not arrive, each with its reason, and `rest` holds exactly these. Give it to
+    /// `failed` are the changes that did not arrive or could not be noted, each with its reason, and `rest` holds exactly
+    /// these. Give it to
     /// [[publish]] again, or to [[discard]]. It takes no new work. Only if nothing was sent, files that are still
     /// open can be changed further.
     Rest { failed: Vec<Cause>, rest: Changes }
