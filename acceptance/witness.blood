@@ -1064,8 +1064,8 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
         // It is not said which of the folders keeps it, if the set has used several.
         if folders.len() > 1 && keeps_answers(m.folders[last]) { let _ = m.own.remove(by_folder(last, name)) }
         for k in folders {
-            // The last change through each source arrives.
-            if m.folders[k].source != m.folders[last].source { let _ = may_know(mut m, h, scene, k, name) }
+            // A set that may have changed it through two sources does not say which of them has brought it.
+            if folders.any({ other => m.folders[other].source != m.folders[k].source }) { let _ = may_know(mut m, h, scene, k, name) }
             if k != last && !keeps_answers(m.folders[k]) { m.own.insert(by_folder(k, name), scene.from) }
             if folders.len() == 1 || !keeps_answers(m.folders[k]) { continue }
             let found = versions_with(h, scene, name, contents)
