@@ -108,6 +108,8 @@ priv struct Earlier {
     /// When each one began and ended.
     tries: Vec<(u64, u64)> = []
     causes: Vec<shunt.Cause> = []
+    /// Of these files, the set could rely on another version than the one that was there.
+    doubtful: Set<str> = Set.new()
 }
 
 /// Nothing was told yet, at this moment.
@@ -771,9 +773,9 @@ priv fn keep_rest(mut m: Memory, scene: Scene, causes: Vec<shunt.Cause>) {
     for name in left.items_view() { for i in 0..m.folders.len() { if m.levels[top].by_each.lookup(by_source(m, i, name)) is .Some(made) { level.by_each.insert(by_source(m, i, name), made) } } }
     // The program has learned from these already.
     level.seen.for_each_mut { _, mut known => known.is_silent = true }
-    level.listed = Map.new()
     level.openings = Map.new()
     let earlier = m.earlier.clone()
+    if earlier.tries.is_empty() { earlier.doubtful = m.unsure.clone().union(m.unclear.clone()) }
     earlier.tries.push((scene.from, scene.to))
     earlier.causes.append_cloned(causes)
     m.rest = .Some(Rest { level, around: top, unclear: left.items().filter { name => m.unclear.contains(name) }, earlier })

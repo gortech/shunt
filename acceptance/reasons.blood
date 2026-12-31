@@ -107,9 +107,10 @@ priv fn is_unsure(m: Memory, scene: Scene, paths: Vec<str>) -> bool {
     false
 }
 
-/// Whether something went wrong in this step, or another program has changed any file since the set began.
+/// Whether something went wrong in this step, or any file of the set is not as the set has seen it. At Hugging Face, one
+/// such file holds all others back.
 priv fn is_disturbed(m: Memory, h: Map<str, Vec<Version>>, scene: Scene) -> bool {
-    scene.asked.any({ one => one.fates.any { fate => fate != .AfterOther } }) || h.keys().any({ other => by_others(h, scene, other, m.levels[1].started).len() > 1 })
+    scene.asked.any({ one => one.fates.any { fate => fate != .AfterOther } }) || m.earlier.causes.any({ cause => is_different(m, h, scene, cause.path) })
 }
 
 priv fn has_met(scene: Scene, fates: Vec<Fate>) -> bool { scene.asked.any { one => one.fates.any { fate => fates.contains(fate) } } }
@@ -123,7 +124,7 @@ priv fn is_different(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: s
     let start = if m.levels.len() > 1 { m.levels[1].started } else if keeps_answers(m.folders[i]) { m.levels[0].started } else { scene.from }
     for one in names {
         // What an earlier try has left open says nothing about the next one: whatever has arrived is in the history.
-        if m.earlier.tries.is_empty() && (m.unsure.contains(one) || m.unclear.contains(one)) { return true }
+        if if m.earlier.tries.is_empty() { m.unsure.contains(one) || m.unclear.contains(one) } else { m.earlier.doubtful.contains(one) } { return true }
         let now = by_others(h, scene, one, start)
         if now.len() > 1 { return true }
         for k in 0..m.folders.len() {

@@ -603,6 +603,33 @@ test "without a new reason, the next try has to send a file again" {
     }
 }
 
+test "the next try can fail for what was unclear before the set was started" {
+    for (why, fates) in [(shunt.Cause.Why.Source(.Changed), Vec<Fate>.new()), (.MayHaveArrived(.Unreachable("")), [.NeverArrived])] {
+        let got = broken(two_folders(plain()), [("a", versions([(1, 1, false), (2, 3, true)]))], [
+            Moment { from: 1, to: 3, act: saving("/one/a", 3), told: failed("/one/a", .Source(.Unreachable(""))), asked: [sent(2, "a", [.AnswerLost]), sent(3, "a", [.NeverArrived])] }
+            Moment { from: 3, to: 3, act: .Start, told: .Done }
+            Moment { from: 3, to: 4, act: saving("/one/a", 2), told: .Done, asked: [answered(4, "a")] }
+            Moment { from: 4, to: 5, act: .Publish, told: failed("/one/a", why.clone()), asked: [sent(5, "a", fates)] }
+            Moment { from: 5, to: 6, act: .Again, told: failed("/one/a", why.clone()), asked: [answered(6, "a")] }
+        ])
+        assert "$why: $got" == "$why: "
+    }
+}
+
+test "the rest of a set still relies on what the set has listed" {
+    let list = Act.List { path: "/one" }
+    let refused = failed("/one/a", .Source(.Busy("")))
+    let got = broken(two_folders(plain()), [("a", versions([(3, 1, false), (9, GONE, true)]))], [
+        Moment { from: 1, to: 2, act: list.clone(), told: .Names([]), asked: [answered(2, "")] }
+        Moment { from: 3, to: 3, act: .Start, told: .Done }
+        Moment { from: 3, to: 4, act: list, told: .Names(["a"]), asked: [answered(4, "")] }
+        Moment { from: 4, to: 5, act: .Delete { path: "/one/a" }, told: .Done, asked: [answered(5, "a")] }
+        Moment { from: 5, to: 7, act: .Publish, told: refused, asked: [sent(7, "a", [.WasBusy])] }
+        Moment { from: 7, to: 9, act: .Again, told: .Done, asked: [sent(9, "a", [])] }
+    ])
+    assert got == ""
+}
+
 test "a change that has arrived late is not in the list of the next try" {
     let unsure = failed("/one/a", .MayHaveArrived(.Unreachable("")))
     for (told, fates, want) in [(Told.Done, Vec<Fate>.new(), ""), (unsure.clone(), [.NeverArrived], ""), (unsure.clone(), [], "3 Rule.Arrived")] {
