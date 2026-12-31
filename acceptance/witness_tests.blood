@@ -396,8 +396,17 @@ test "in a set, the old content is safe before something else takes its name" {
             shunt.Cause { op: "publish", path: "/one/a", source: .None, why: .Held("") }
         ] }, asked: [sent(4, "a", []), sent(5, "b", [.NeverArrived])] }
     ])
-    assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (4, 2, true)]))], steps) == "3 Rule.NothingGone"
+    // The list also says that it is held back.
+    assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (4, 2, true)]))], steps) == "3 Rule.Arrived, 3 Rule.NothingGone"
     assert broken(two_folders(plain()), [("a", versions([(1, 1, false)]))], steps) == ""
+    // The same holds for the rest, but the program may delete the old file itself.
+    let again = Moment { from: 8, to: 10, ..steps[3].clone() }
+    again.act = .Again
+    steps.push(Moment { from: 6, to: 8, act: .Delete { path: "/one/a" }, told: .Done, asked: [sent(7, "a", [])] })
+    steps.push(again)
+    assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (7, GONE, true)]))], steps) == ""
+    let _ = steps.remove(4)?
+    assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (9, 2, true)]))], steps) == "4 Rule.Arrived, 4 Rule.NothingGone"
 }
 
 test "a listing is complete, and shows nothing that is gone" {
@@ -524,6 +533,51 @@ test "a set deletes last, and Hugging Face gets it in one piece" {
         let m = two_folders(plain())
         m.kind = "hub"
         assert broken(move m, [("a", versions([(4, 1, true)])), ("b", versions([(second, 2, true)]))], saves) == want
+    }
+}
+
+/// A set saves `a` and `b`, and `b` does not arrive. Then the program publishes the rest.
+priv fn published_again(kind: str, a: Vec<(u64, u64, bool)>, b: Vec<(u64, u64, bool)>, told: Told) -> str {
+    let m = two_folders(plain())
+    m.kind = kind.clone()
+    broken(move m, [("a", versions(a)), ("b", versions(b))], in_a_set([
+        Moment { from: 1, to: 2, act: saving("/one/a", 1), told: .Done, asked: [answered(2, "a")] }
+        Moment { from: 2, to: 3, act: saving("/one/b", 2), told: .Done, asked: [answered(3, "b")] }
+        Moment { from: 3, to: 5, act: .Publish, told: failed("/one/b", .Source(.Unreachable(""))), asked: [sent(4, "a", []), sent(5, "b", [.NeverArrived])] }
+        Moment { from: 6, to: 9, act: .Again, told: told.clone(), asked: [answered(7, "b"), sent(8, "b", if told is .Done { [] } else { [.NeverArrived] })] }
+    ]))
+}
+
+test "the rest of a set is judged like a set with less in it" {
+    let still = failed("/one/b", .Source(.Unreachable("")))
+    let first: (u64, u64, bool) = (4, 1, true)
+    assert published_again("s3", [first], [(8, 2, true)], .Done) == ""
+    assert published_again("s3", [first], [], still) == ""
+    // It has not arrived, or was sent a second time.
+    assert published_again("s3", [first], [], .Done) == "4 Rule.Arrived"
+    assert published_again("s3", [first, (9, 1, true)], [(8, 2, true)], .Done) == "4 Rule.Arrived"
+    // It is there, and the list still has it.
+    assert published_again("s3", [first], [(8, 2, true)], still) == "4 Rule.Arrived"
+    // Another program was faster.
+    assert published_again("s3", [first], [(6, 9, false)], failed("/one/b", .Source(.Changed))) == ""
+    assert published_again("s3", [first], [(6, 9, false), (8, 2, true)], .Done) == "4 Rule.NothingOverwritten"
+    // Only the list of one try may excuse the next one.
+    assert published_again("s3", [first], [], failed("/one/b", .MayHaveArrived(.Unreachable("")))) == ""
+    assert published_again("s3", [first], [], failed("/one/b", .Source(.Forbidden))) == "4 Rule.TrueReason"
+}
+
+test "at Hugging Face, nothing arrives when a file of the same commit does not" {
+    assert published_again("hub", [(4, 1, true)], [(8, 2, true)], .Done) == "3 Rule.Arrived"
+}
+
+test "the rest of a set deletes last, too" {
+    for (left, want) in [(failed("/one/new", .Source(.Unreachable(""))), "4 Rule.NothingGone"), (.Done, "4 Rule.Arrived")] {
+        assert broken(two_folders(plain()), [("a", versions([(1, 1, false), (8, GONE, true)]))], in_a_set([
+            Moment { from: 1, to: 2, act: saving("/one/new", 2), told: .Done, asked: [answered(2, "new")] }
+            Moment { from: 2, to: 3, act: .Delete { path: "/one/a" }, told: .Done, asked: [answered(3, "a")] }
+            Moment { from: 3, to: 5, act: .Publish, told: .Failed { is_missing: false, causes: [shunt.Cause { op: "publish", path: "/one/new", source: .None, why: .Source(.Unreachable("")) }, shunt.Cause { op: "publish", path: "/one/a", source: .None, why: .Held("") }] }, asked: [sent(4, "new", [.NeverArrived])] }
+            Moment { from: 5, to: 9, act: .Again, told: left.clone(), asked: [sent(7, "new", [.NeverArrived]), sent(8, "a", [])] }
+        ])) == want
     }
 }
 

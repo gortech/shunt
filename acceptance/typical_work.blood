@@ -52,6 +52,9 @@ priv fn writing_work() -> Vec<(str, Vec<Act>)> {
         ("delete a folder", [.Start, .DeleteFolder { path: "/one/dir" }, .Save { path: "/one/dir/b", content: new }, .Publish, .List { path: "/one" }])
         ("a set in a set", [.Start, .Save { path: "/one/a", content: new }, .Start, .Save { path: "/one/a", content: other }, .Rename { from: "/one/e", to: "/one/f" }, .Publish, .Start, .Delete { path: "/one/a" }, .Discard, .Publish, .Read { path: "/one/a" }])
         ("think better of it", [.Start, .Read { path: "/one/a" }, .Save { path: "/one/a", content: new }, .Delete { path: "/one/e" }, .Discard, .Read { path: "/one/a" }, .Look { path: "/one/e" }])
+        ("publish the rest of a set", [.Start, .Save { path: "/one/a", content: new }, .Save { path: "/one/dir/new", content: other }, .Delete { path: "/one/e" }, .Publish, .Again, .Read { path: "/one/a" }, .List { path: "/one" }])
+        ("publish the rest after somebody else's change", [.Start, .Read { path: "/one/a" }, .Save { path: "/one/a", content: new }, .Save { path: "/one/dir/new", content: other }, .Publish, .Meanwhile { name: "a", content: .Some(small(13)) }, .Again, .Read { path: "/one/a" }, .Read { path: "/one/dir/new" }])
+        ("publish the rest with a renamed file", [.Start, .Rename { from: "/one/a", to: "/one/old" }, .Save { path: "/one/a", content: new }, .Publish, .Again, .Read { path: "/one/old" }, .Read { path: "/one/a" }])
         ("read again after a set failed", [.Start, .Save { path: "/one/a", content: new }, .Publish, .Start, .Read { path: "/one/a" }, .Save { path: "/one/a", content: other }, .Publish])
     ]
 }

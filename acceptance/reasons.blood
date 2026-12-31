@@ -17,7 +17,7 @@ priv fn paths_of(act: Act) -> Vec<str> {
     match act {
         .Read { path } | .Look { path } | .Measure { path } | .List { path } | .Open { path, .. } | .Save { path, .. } | .Delete { path } | .Patch { path, .. } | .DeleteFolder { path } => [path.clone()],
         .Copy { from, to } | .Rename { from, to } => [from.clone(), to.clone()],
-        .Piece { .. } | .Close { .. } | .Start | .Publish | .Discard | .Meanwhile { .. } => [],
+        .Piece { .. } | .Close { .. } | .Start | .Publish | .Discard | .Again | .Meanwhile { .. } => [],
     }
 }
 
@@ -25,6 +25,8 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
     let paths = paths_of(act)
     if paths.is_empty() && !path.is_empty() { paths.push(path.clone()) }
     let level: Option<shunt.Folder.Level> = if path.is_empty() { .None } else { .Some(m.folders[placed(m.folders, path).0].writes) }
+    // With the rest of a set, a file keeps its reason as long as nobody can say more.
+    if m.earlier.causes.any({ cause => cause.path == path && cause.why == why }) && (why is .MayHaveArrived(_) || (why is .Source(.Unreachable(_) | .Busy(_) | .BadReply(_)) && has_met(scene, [.NeverArrived, .AnswerLost, .AnswerCut, .WasBusy]))) { return true }
     match why {
         .Source(failure) => explains_failure(m, h, scene, act, paths, failure),
         // The change was sent, and nobody has said what became of it.

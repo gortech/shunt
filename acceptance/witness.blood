@@ -92,6 +92,24 @@ priv struct Handle {
     opens: Option<(u64, str, Vec<u64>)> = .None
 }
 
+/// What did not arrive of a set.
+priv struct Rest {
+    /// The set, with these files only.
+    level: Level
+    /// The number of levels around it.
+    around: u64
+    /// Of these files, it is not certain what the set has made of them.
+    unclear: Vec<str>
+    earlier: Earlier
+}
+
+/// The tries to publish the same set before.
+priv struct Earlier {
+    /// When each one began and ended.
+    tries: Vec<(u64, u64)> = []
+    causes: Vec<shunt.Cause> = []
+}
+
 /// Nothing was told yet, at this moment.
 pub fn new_memory(kind: str, folders: Vec<Story.Folder>, odd: Odd, now: u64) -> Memory { Memory { kind: kind.clone(), folders: folders.clone(), odd, levels: [Level { started: now }] } }
 
@@ -119,6 +137,10 @@ pub struct Memory {
     priv looked: Map<str, Vec<u64>> = Map.new()
     /// When a folder that keeps its answers has last asked for each listing.
     priv remembered: Map<str, u64> = Map.new()
+    /// What the program can publish again.
+    priv rest: Option<Rest> = .None
+    /// About the set that is published in this step.
+    priv earlier: Earlier = Earlier {}
 }
 
 /// One step, as the server saw it: what was there at `from`, and all that came until `to`.
@@ -689,6 +711,38 @@ priv fn with_version(move known: Option<Known>, version: u64, moment: u64) -> Kn
 
 /// Judges one step, and notes what the program has learned from it. No answer means that all is well.
 pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, told: Told) -> Vec<Breach> {
+    if !(act is .Again) { return judged_step(mut m, h, scene, act, told) }
+    let .Some(rest) = std.mem.take(mut m.rest) else { return [] }
+    // The rest is a set like any other one, with less in it.
+    m.levels.push(rest.level.clone())
+    for name in rest.unclear { let _ = m.unclear.insert(name.clone()) }
+    m.earlier = rest.earlier.clone()
+    let wrong = judged_step(mut m, h, scene, .Publish, told)
+    m.earlier = Earlier {}
+    wrong
+}
+
+/// Keeps what is left of the innermost set, with the versions that it relies on.
+priv fn keep_rest(mut m: Memory, scene: Scene, causes: Vec<shunt.Cause>) {
+    let top = m.levels.len() - 1
+    let left: Set<str> = Set.new()
+    for cause in causes { let _ = left.insert(placed(m.folders, cause.path).1.clone()) }
+    let level = m.levels[top].clone()
+    level.unsent.retain { name, _ => left.contains(name) }
+    level.maybe.retain { name, _ => left.contains(name) }
+    level.by_each = Map.new()
+    for name in left.items_view() { for i in 0..m.folders.len() { if m.levels[top].by_each.lookup(by_source(m, i, name)) is .Some(made) { level.by_each.insert(by_source(m, i, name), made) } } }
+    // The program has learned from these already.
+    level.seen.for_each_mut { _, mut known => known.is_silent = true }
+    level.listed = Map.new()
+    level.openings = Map.new()
+    let earlier = m.earlier.clone()
+    earlier.tries.push((scene.from, scene.to))
+    earlier.causes.append_cloned(causes)
+    m.rest = .Some(Rest { level, around: top, unclear: left.items().filter { name => m.unclear.contains(name) }, earlier })
+}
+
+priv fn judged_step(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, told: Told) -> Vec<Breach> {
     let wrong: Vec<Breach> = []
     let top = m.levels.len() - 1
     for one in scene.asked { if !one.is_change { for name in one.about { m.looked.push_entry(name.clone(), at_moment(h, name, one.moment)) } } }
@@ -713,7 +767,10 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
             for one in wanted { if one.path == to { note_change(mut m, h, scene, placed(m.folders, to).0, placed(m.folders, to).1, one.contents) } }
         }
         for one in wanted { if top == 0 { note_failure(mut m, h, scene, placed(m.folders, one.path).1) } else if !is_missing { for content in one.contents { add_maybe(mut m, placed(m.folders, one.path).1, content) } } }
-        if act is .Publish { end_level(mut m, h, false) }
+        if act is .Publish {
+            keep_rest(mut m, scene, causes)
+            end_level(mut m, h, false)
+        }
         if act is .DeleteFolder { path } && !is_missing { delete_below(mut m, h, scene, path, true) }
         return wrong
     }
@@ -1000,6 +1057,18 @@ priv fn deletes_and_writes(m: Memory, h: Map<str, Vec<Version>>, name: str) -> b
     deletes && writes
 }
 
+/// A change with such a reason can have arrived.
+priv fn is_left_open(why: shunt.Cause.Why) -> bool { why is .MayHaveArrived(_) | .Keep(_) }
+
+/// Whether the newest version of a file came from this set, now or with an earlier try.
+priv fn is_from_a_try(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, name: str) -> bool {
+    let .Some(all) = h.get_view(name) else { return false }
+    let now = at_moment(h, name, scene.to)
+    if now == NOT_YET || !(all[now].maker is .Shunt) { return false }
+    let since = all[now].since
+    (since > scene.from && since <= scene.to) || m.earlier.tries.any { one => since > one.0 && since <= one.1 }
+}
+
 /// The end of the outermost set, when everything is sent.
 priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, told: Told) -> Vec<Breach> {
     let wrong: Vec<Breach> = []
@@ -1035,9 +1104,19 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
         let moments: Set<u64> = Set.new()
         for name in sent { for one in h.lookup(name) ?? [] { if is_from_shunt_in(one, scene) { let _ = moments.insert(one.since) } } }
         if !sources.is_empty() && moments.len() > sources.len() { wrong.push(Breach { rule: .Arrived, text: "one set came in ${moments.len()} commits" }) }
+        for source in sources.items_view() {
+            let of_source = failed.filter { cause => m.folders[placed(m.folders, cause.path).0].source == source }
+            if of_source.is_empty() || of_source.any({ cause => is_left_open(cause.why) }) { continue }
+            for name in sent { if (through.lookup(name) ?? []).all({ k => m.folders[k].source == source }) { wrong.push(Breach { rule: .Arrived, text: "$name arrived, although ${of_source[0].path} of the same commit did not" }) } }
+        }
     } else if failed.any({ cause => wanted.lookup(placed(m.folders, cause.path).1) is .Some(contents) && !contents.contains(.None) }) {
         // "Files are deleted last, and only if everything else has arrived."
         for name in sent { if (h.lookup(name) ?? []).any({ one => is_from_shunt_in(one, scene) && one.bytes is .None }) { wrong.push(Breach { rule: .NothingGone, text: "$name was deleted, although something else did not arrive" }) } }
+    }
+    for cause in failed {
+        let (i, name) = placed(m.folders, cause.path)
+        if is_left_open(cause.why) || has_other_source(m, through.lookup(name) ?? [], i) { continue }
+        if (wanted.lookup(name) ?? []).contains(content_at(h, name, at_moment(h, name, scene.to))) && is_from_a_try(m, h, scene, name) { wrong.push(Breach { rule: .Arrived, text: "${cause.path} has arrived, and publishing says that it has not" }) }
     }
     if told is .Failed { .. } {
         if failed.is_empty() { wrong.push(Breach { rule: .TrueReason, text: "publishing failed without a reason" }) }
@@ -1046,8 +1125,11 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
     for (old, new) in m.levels[1].moves {
         // The set itself may have deleted or replaced the new file later.
         let moved = content_at(h, old, at_moment(h, old, m.levels[1].started))
-        if moved is .Some(_) && wanted.lookup(new) == .Some([moved]) { check_renamed(h, m.levels[1].started, scene.to, old, new, mut wrong) }
+        // What the program itself has deleted between two tries is not lost by the second one.
+        let from = if m.earlier.tries.is_empty() { m.levels[1].started } else { scene.from }
+        if moved is .Some(_) && wanted.lookup(new) == .Some([moved]) { check_renamed(h, from, scene.to, old, new, mut wrong) }
     }
+    if told is .Failed { .. } { keep_rest(mut m, scene, failed) }
     end_level(mut m, h, true)
     for (name, contents) in all.entries() {
         if own_only.contains(name) {

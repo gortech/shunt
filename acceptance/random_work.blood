@@ -22,6 +22,8 @@ priv struct Drawing {
     last: u64 = 0
     is_large: bool = false
     depth: u64 = 0
+    /// So many steps after a set, its rest is published.
+    again_in: Option<u64> = .None
 }
 
 priv fn one_in(mut d: Drawing, n: u64) -> bool { std.rand.Rng.below(mut d.r, n) == 0 }
@@ -71,6 +73,10 @@ priv fn drawn_folders(mut d: Drawing, kind: str) -> Vec<Story.Folder> {
 }
 
 priv fn drawn_act(mut d: Drawing, kind: str) -> Act {
+    if d.again_in is .Some(left) {
+        d.again_in = if left > 0 { .Some(left - 1) } else if one_in(mut d, 2) { .Some(number_below(mut d, 3)) } else { .None }
+        if left == 0 { return .Again }
+    }
     let path = drawn_path(mut d)
     let reads = kind == "site"
     match number_below(mut d, if reads { 24 } else if d.depth == 0 { 46 } else { 56 }) {
@@ -92,6 +98,7 @@ priv fn drawn_act(mut d: Drawing, kind: str) -> Act {
         },
         n if n < 49 => {
             d.depth -= 1
+            if !one_in(mut d, 4) { d.again_in = .Some(number_below(mut d, 4)) }
             .Publish
         },
         n if n < 50 => {
@@ -108,18 +115,20 @@ priv fn name_at_server(mut d: Drawing, path: str) -> str { placed(d.folders, if 
 
 priv fn drawn_mishaps(mut d: Drawing, act: Act) -> Vec<Mishap> {
     let out: Vec<Mishap> = []
-    if !one_in(mut d, 3) { return out }
+    // A set that fails for a moment only is what makes the rest interesting.
+    let publishes = act is .Publish | .Again
+    if one_in(mut d, 3) != !publishes { return out }
     let paths = paths_of(act)
     for _ in 0..1 + number_below(mut d, 2) {
         let path = if paths.is_empty() { drawn_path(mut d) } else { paths[number_below(mut d, paths.len())].clone() }
-        let trick: Trick = match number_below(mut d, 8) {
+        let trick: Trick = match number_below(mut d, if publishes { 6 } else { 8 }) {
             0 => .NeverArrives
             1 => .LosesAnswer
             2 => .CutsAnswer
             3 => .Busy
             _ => .Other { name: name_at_server(mut d, path), content: if one_in(mut d, 3) { .None } else { .Some(drawn_content(mut d)) } }
         }
-        out.push(Mishap { at: number_below(mut d, if act is .Publish { 10 } else if changes_something(act) { 8 } else { 5 }), for_good: !(trick is .Other { .. }) && one_in(mut d, 4), trick })
+        out.push(Mishap { at: number_below(mut d, if publishes { 6 } else if changes_something(act) { 8 } else { 5 }), for_good: !(trick is .Other { .. }) && one_in(mut d, if publishes { 2 } else { 4 }), trick })
     }
     out
 }
@@ -167,7 +176,7 @@ pub fn not_tried(kind: str, counts: Map<str, u64>) -> Vec<str> {
     for habit in habits_of(kind) { expected.push("$habit") }
     if kind != "site" {
         for rule in [Rule.NothingOverwritten, Rule.Arrived, Rule.NothingGone] { expected.push("$rule") }
-        ops.append_cloned(["list", "save", "copy", "rename", "delete", "patch", "delete folder", "publish"])
+        ops.append_cloned(["list", "save", "copy", "rename", "delete", "patch", "delete folder", "publish", "again"])
         for op in ["start", "discard"] { expected.push("$op worked") }
     }
     for op in ops { for fate in [Fate.AfterOther, .NeverArrived, .AnswerLost, .AnswerCut, .WasBusy] { expected.push("$fate: $op") } }
