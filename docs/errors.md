@@ -56,14 +56,15 @@ Besides [the reasons from the source](#when-something-fails), these can come up:
 | `ReadOnly` | The folder has no `writes`. | Set it, if the program may change files there. |
 | `LevelTooLow` | The folder's `writes` does not allow this change. | Allow more, if that is what you want. |
 | `NeedsChanges` | This cannot be sent as one finished file. | Use a set of changes. |
-| `Changed` | Somebody else changed the file after the program saw it. | Read it again and repeat the work. With `.Kept` or `.Recording`, [refresh it](offline.md#getting-new-data) first. |
-| `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | Read the file again, and save it only if your change is missing. |
+| `Changed` | Somebody else changed the file after the program saw it. | Read it again and repeat the work. With `.Kept` or `.Recording`, [refresh it](offline.md#getting-new-data) first. In a set, publishing the rest does not help. |
+| `MayHaveArrived` | The connection ended, and nobody knows whether the change was made. | In a set, [publish the rest](writing.md#sending-the-rest): shunt looks first. Otherwise, or if the reason stays, read the file again, and save it only if your change is missing. |
+| `Keep` | The local folder of `keep` or its lock failed. If the text says that the change has arrived, only shunt's note about it is missing. | Make room, or correct the rights of the folder. Then publish the rest: what has arrived is not sent again. |
 | `TooLarge` | The service takes a file of this size only in parts, and shunt cannot use parts there. | Use smaller files, or another service. |
 | `BothNames` | A renamed file is there under its new name, and the old one can still be there, too. | Look at the old one. If it is there and nobody has saved it again, delete it. |
-| `OtherSource` | A file cannot be renamed between two sources. Or a set deletes a file through one source and writes it through another one at the same address, so nothing was sent. | Copy it, and delete the old one only if these are two files. In the second case, do that in two sets. |
-| `StillOpen` | A changed file was still open for writing, so nothing was sent. | Close it before publishing. |
-| `Held` | The file was not sent, because another one that belongs to it or must come first did not arrive. Or files swapped their names, which only Hugging Face can do safely, within one repository. Or another file of the set failed with `OtherSource`, so nothing was sent. | Look at the reason of the other file. Swap names in two sets. |
-| `SetIsOver` | The set was already published or discarded. | Start a new one. |
+| `OtherSource` | A file cannot be renamed between two sources. Or a set deletes a file through one source and writes it through another one at the same address, so nothing was sent. | Copy it, and delete the old one only if these are two files. In the second case, discard the rest, and do that in two sets. |
+| `StillOpen` | The file was still open for writing, in this set or in the one around it, so nothing was sent. | Close it, and publish the rest. |
+| `Held` | The file was not sent, because another one that belongs to it or must come first did not arrive. Or another file was still open, or failed with `OtherSource`, so nothing was sent. Or files swapped their names, which only Hugging Face can do safely, within one repository. | Look at the reason of the other file. When that one arrives with the rest, this one goes along. Swap names in two sets. |
+| `SetIsOver` | The set was already published or discarded. The rest of a set cannot be read or changed either. | Start a new one. |
 | `Exists` | A file or folder with this name is in the way. | Choose another name. |
 | `NoVersion` | The source gives no version, so shunt could not notice other changes. | Delete the file there and add it again. |
 

@@ -57,7 +57,8 @@ through: the program got an error, and decides itself what to do.
 A program that writes several files can fail in the middle. With a set of changes, nothing is sent until you publish it:
 
 ```rust
-fn add_month(rows: str) needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.tasks.Tasks } fails { std.sys.IoError, shunt.Changes.Error } {
+/// Returns what did not arrive, with the reasons.
+fn add_month(rows: str) -> Vec<shunt.Cause> needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.tasks.Tasks } fails { std.sys.IoError } {
     let changes = shunt.start()
     try {
         provide { shunt.Unsent(changes.inside()) } {
@@ -67,7 +68,13 @@ fn add_month(rows: str) needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.t
             std.sys.Fs.remove("/data/draft.csv")?
         }
     } catch { e => { shunt.discard(move changes); fail e } }
-    shunt.publish(move changes)?
+    match shunt.publish(move changes) {
+        .Everything => [],
+        .Rest { failed, rest } => {
+            shunt.discard(move rest)
+            failed
+        },
+    }
 }
 ```
 
@@ -76,15 +83,15 @@ fn add_month(rows: str) needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.t
   files.
 - If the code inside fails, `discard` throws its changes away. A program that forgets both `publish` and `discard` does
   not compile.
-- If something did not arrive, `publish` fails, and `failed` in its error lists every such file with the reason.
+- If something did not arrive, `failed` lists every such file with the reason, and `rest` holds exactly these changes.
+  [Send them again](#sending-the-rest), or discard them. What has arrived stays.
 - On Hugging Face, all files arrive in one commit, or none of them does. If one file cannot be sent, the others are
   `Held`.
 - S3 and Google cannot change several files in one step. shunt sends 32 at a time, so others can see some of the new files
-  before the rest, and after a failure some have arrived. Run the work again: what has arrived is not sent twice.
-- Work that renames or deletes must first look what is already done. For example, it renames `data.csv` to `old.csv` only if
-  there is no `old.csv` yet. Otherwise the second run would replace `old.csv` with the new data.
+  before the others, and after a failure some have arrived.
 - Files are deleted last, and only if everything else has arrived. If you renamed a file and wrote a new one under its old
-  name, the old content is safe under the new name first.
+  name, the old content is safe under the new name first. But each Hugging Face repository gets a commit of its own: a set
+  that changes several of them can delete files in one before another one has its new files.
 - shunt cannot know whether two sources lead to one place. So what a set changes through one source, it does not show in the
   folders of another one. If it deletes or renames a file through one source, and writes a file with the same address and
   name through another one, `publish` refuses with `OtherSource`, and nothing is sent: if both were the same file, it would
@@ -94,13 +101,59 @@ fn add_month(rows: str) needs { std.sys.Fs, shunt.Control, shunt.SetFiles, std.t
 - A set also shows its changes in read-only folders of the same source on the same place, except in `.Locked` ones. A file
   that the set has not changed can be an old version in a folder with `.Kept` or `.Recording`. The set can still change the
   newest one.
-- Close every changed file before publishing. Otherwise nothing is sent.
+- Close every changed file before publishing. Otherwise nothing is sent, and the rest is the whole set. The program can still
+  write to its open files, close them, and publish the rest.
 - If you catch an error inside, shunt does not know that a file is only half written, and sends it.
-- A set inside another one gives its changes to the outer one.
+- A set inside another one gives its changes to the outer one, or none of them: if the outer set has changed one of the
+  files since, or still has it open for writing, the rest is the whole inner set.
 - Unsent changes are in memory, or in the local folder with `keep: .Folder`. They are gone when the program ends. After a
   crash, [`shunt.clean`](offline.md#removing-old-copies) removes what is left in the folder.
 
-**SQLite** can change a database inside a set. shunt downloads it, SQLite works on the copy, and publishing sends the whole
+### Sending the rest
+
+A connection that breaks is often back a minute later. This sends only what is missing, and gives up after three more tries:
+
+```rust
+/// Returns what did not arrive in the end, with the reasons.
+fn publish_patiently(move changes: shunt.Changes) -> Vec<shunt.Cause> needs { shunt.SetFiles, std.tasks.Tasks, std.sys.Clock } {
+    let said = shunt.publish(move changes)
+    for minutes in [1i64, 5, 15] {
+        said = match move said {
+            .Everything => return [],
+            .Rest { rest, .. } => {
+                std.sys.Clock.sleep(std.time.seconds(60 * minutes))
+                shunt.publish(move rest)
+            },
+        }
+    }
+    match move said {
+        .Everything => [],
+        .Rest { failed, rest } => {
+            shunt.discard(move rest)
+            failed
+        },
+    }
+}
+```
+
+- Trying again can help after `Unreachable`, `Busy`, `MayHaveArrived`, `StillOpen` and `Keep`, and after `Forbidden` or
+  `Refused` once somebody has given the key more rights. A file that is `Held` goes along when the other one arrives.
+- It never helps after `Changed`, after `OtherSource`, or when files swapped their contents. The rest does not replace what
+  somebody has saved since. Discard it, and do the work again with the new files.
+- `MayHaveArrived` means that nobody knows. Before shunt sends the rest, it looks whether these files have arrived meanwhile,
+  and does not send them twice. If something else is there by then, the reason stays `MayHaveArrived`. Look at such a file
+  before you do its work again. shunt never finds [a large file with a KMS key](#large-files-on-s3).
+- The rest takes no new work. Reading or changing one of its files gives `SetIsOver`. For more changes, start a new set.
+- The rest is gone when the program ends. A later run has to do the work again, and what has arrived is not sent twice. Work
+  that renames or deletes must then first look what is already done. For example, it renames `data.csv` to `old.csv` only if
+  there is no `old.csv` yet. Otherwise the second run would replace `old.csv` with the new data.
+- A file that the set has renamed is only at its new name once that has arrived. If somebody deletes it there before the next
+  try, that try still deletes the old name, and the file is lost.
+- Until you publish or discard the rest, its unsent content stays in memory, or in the local folder with `keep: .Folder`.
+
+### SQLite
+
+SQLite can change a database inside a set. shunt downloads it, SQLite works on the copy, and publishing sends the whole
 file. For a database of more than 5 MiB on S3, [much less is moved](#large-files-on-s3).
 
 ```rust
