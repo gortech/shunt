@@ -743,7 +743,8 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
                     for name in level.maybe.keys_view() { if (std.path.parent(name) ?? "") == folder && !names.contains(std.path.file_name(name) ?? "") { unclear.push(std.path.file_name(name) ?? "") } }
                 }
                 let silent: Vec<str> = []
-                for level in m.levels { for (one, known) in level.seen.entries() { if known.moment > moment && one.starts_with("${m.folders[i].source} ") {
+                // An answer from memory after the listing has the same moment, because no request came between them.
+                for level in m.levels { for (one, known) in level.seen.entries() { if known.moment >= moment && one.starts_with("${m.folders[i].source} ") {
                     let name = one[m.folders[i].source.len() + 1..].clone()
                     if (std.path.parent(name) ?? "") == folder && !(known.versions.all({ one => !is_there_at(h, name, one) }) && !names.contains(std.path.file_name(name) ?? "")) { silent.push(std.path.file_name(name) ?? "") }
                 } } }
