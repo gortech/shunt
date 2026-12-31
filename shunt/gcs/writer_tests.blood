@@ -95,11 +95,11 @@ test "a replaced, renamed or copied file keeps the details" {
     let about = "{\"contentType\":\"image/png\",\"cacheControl\":\"max-age=60\",\"contentDisposition\":\"attachment\",\"contentLanguage\":\"fr\",\"metadata\":{\"note\":\"two  \\\"spaces\\\"\\n\"}}"
     let sent = "{\"name\":\"dir/new\",\"crc32c\":\"mnG7TA==\",\"contentType\":\"image/png\",\"cacheControl\":\"max-age=60\",\"contentDisposition\":\"attachment\",\"contentLanguage\":\"fr\",\"metadata\":{\"note\":\"two  \\\"spaces\\\"\\n\"}}"
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("gcs", with_token("t1")) } {
-        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: details_question("old") }, reply(200, [], about.clone())))
+        http.ClientStubCtrl.add_route(http.StubRoute.any(.Url { url: details_question("old") }, reply(200, [], about)))
         answer(stored("8"))
         assert make(like(put("new", "hello", .None), "old")) is .Ok(_)
         assert http.ClientStubCtrl.request_count() == 2
-        assert uploaded(1) == parts("shunt-part-0", sent.clone(), "image/png", "hello")
+        assert uploaded(1) == parts("shunt-part-0", sent, "image/png", "hello")
 
         http.ClientStubCtrl.clear_routes()
         for (next, want) in [(said(404, GONE)[0].clone(), shunt.Source.Error.Changed), (said(403, NOT_ALLOWED)[0].clone(), .Forbidden), (reply(200, [], "<"), .BadReply("no details of the file"))] {

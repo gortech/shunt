@@ -89,7 +89,7 @@ pub layer Around(place: World.Place): World needs { Upstream } {
                 s.trouble = if s.trouble is .LostForGood { .NoConnection } else { .None }
                 s.has_happened = true
             }
-            let next = s.next.clone()
+            let next = s.next
             s.next = .None
             (s.now, next, is_lost)
         }

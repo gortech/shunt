@@ -130,7 +130,7 @@ test "a website with odd answers to HEAD is still read in full" {
             defer Shared.release_mutex<Stage>(move stage)
             Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "a b", .Some(numbers(70_000))) }
             provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
-                provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "web", address: "https://h.test", fetch: fetch.clone() }]), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
+                provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "web", address: "https://h.test", fetch }]), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
                     assert std.sys.Fs.read("/data/a b")? == numbers(70_000)
                     Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "a b", .Some([1, 2])) }
                     assert std.sys.Fs.read("/data/a b")? == [1, 2]

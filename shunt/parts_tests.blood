@@ -154,9 +154,9 @@ test "whatever a set does to a large file, the source gets the same bytes" {
             let server = with_large("f", plain)
             defer Shared.release_mutex<Server>(move server)
             writing(server) { mut w =>
-                w.limits = .Ok(if copies is .None { no_parts() } else { Writer.Limits { at_once: 9, parts: .Some(Writer.PartRules { most: 100, copies: copies.clone() }) } })
+                w.limits = .Ok(if copies is .None { no_parts() } else { Writer.Limits { at_once: 9, parts: .Some(Writer.PartRules { most: 100, copies }) } })
             }
-            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { keep: keep.clone(), fetch: fetch.clone(), ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { keep: keep.clone(), fetch, ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
                 for round in 0..3 {
                     let changes = start()
                     let result = provide { Unsent(changes.inside()) } { try random_changes("/data/f", 1_000 * round + seed, mut plain, 6) }
@@ -229,17 +229,18 @@ test "wherever an answer about parts gets lost, the file arrives" {
 }
 
 test "without any answer to the end of an upload, nobody knows whether the file arrived" {
-    for (tells, arrives) in [(true, true), (false, true), (true, false)] {
+    for (tells, arrives, is_removed, is_sure) in [(true, true, true, true), (false, true, true, false), (true, false, true, false), (true, false, false, true)] {
         let server = with_large("f", numbered(10 * TWO))
         defer Shared.release_mutex<Server>(move server)
         writing(server) { mut w =>
             w.tells_version = tells
             for n in 12..=14 { w.mishaps.insert(n, if arrives && (n == 12 || !tells) { .Lost } else { .Refused(.Unreachable("no route")) }) }
+            if !is_removed { w.mishaps.insert(15, .Refused(.Forbidden)) }
         }
         provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
             let failed = unsent_after([.Write { path: "/data/f", at: 5, len: 1, byte: 250 }])?
-            // It looks at the file in the end: ours, not known, and still the old one.
-            if arrives && tells { assert failed.is_empty() } else { assert failed.len() == 1 && failed[0].contains("MayHaveArrived") == arrives && !failed[0].contains("hanged") }
+            // It asks once more in the end: ours, not known, still the old one, and put together only now.
+            if is_sure { assert failed.is_empty() && bytes_at_source(server, "f")[5] == 250 } else { assert failed.len() == 1 && failed[0].contains("MayHaveArrived") && !failed[0].contains("hanged") }
             assert parts_left(server) == 0
         }
     }
@@ -332,7 +333,7 @@ test "a part that only looks changed is copied, but not where nobody knows wheth
         let old = numbered(5 * TWO)
         let server = with_large("f", old)
         defer Shared.release_mutex<Server>(move server)
-        writing(server) { mut w => w.limits = .Ok(Writer.Limits { at_once: 9, parts: .Some(Writer.PartRules { most: 100, copies: copies.clone() }) }) }
+        writing(server) { mut w => w.limits = .Ok(Writer.Limits { at_once: 9, parts: .Some(Writer.PartRules { most: 100, copies }) }) }
         provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
             assert unsent_after([.Write { path: "/data/f", at: 5, len: 1, byte: 250 }, .Write { path: "/data/f", at: TWO, len: 1, byte: old[TWO] }])? == Vec<str>.new()
             assert count_of(steps(server), "send") == (if copies is .None { 5 } else { 1 })
@@ -393,7 +394,7 @@ test "a file that arrived in parts is remembered, and a locked run finds it" {
             let server = with_large("f", old)
             defer Shared.release_mutex<Server>(move server)
             provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live } {
-                provide { Folders([Folder { fetch: fetch.clone(), data: how.clone(), keep: .Folder("/kept"), listing: true, ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+                provide { Folders([Folder { fetch, data: how.clone(), keep: .Folder("/kept"), listing: true, ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
                     assert std.sys.Fs.list("/data")?.len() == 1
                     assert unsent_after([.Write { path: "/data/f", at: 5, len: 1, byte: 250 }, .New { path: "/data/new", bytes: old.clone() }])? == Vec<str>.new()
                     if fetch is .Whole { assert fetches(server) == ["f"] }
@@ -402,7 +403,7 @@ test "a file that arrived in parts is remembered, and a locked run finds it" {
                 }
                 if how is .Kept { continue }
                 old[5] = 250
-                provide { Folders([Folder { fetch: fetch.clone(), data: .Locked("/lock"), keep: .Folder("/kept"), ..data() }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+                provide { Folders([Folder { fetch, data: .Locked("/lock"), keep: .Folder("/kept"), ..data() }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
                     assert std.sys.Fs.read("/data/f")? == old
                 }
             }
@@ -417,7 +418,7 @@ test "a large file is renamed and copied without its content" {
             for (edit, done_after) in [(Edit.Copy { from: "/data/f", to: "/data/g" }, Vec<str>.new()), (.Rename { from: "/data/f", to: "/data/g" }, ["delete f"])] {
                 let server = with_large("f", old)
                 defer Shared.release_mutex<Server>(move server)
-                provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { fetch: fetch.clone(), ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+                provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { fetch, ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
                     if in_set { assert unsent_after([edit.clone()])? == Vec<str>.new() } else { make([edit.clone()])? }
                     assert steps(server) == ["limits with f", "start g", "copy g 0<f", "finish g"] && fetches(server).is_empty()
                     assert done(server) == done_after && bytes_at_source(server, "g") == old
@@ -436,7 +437,7 @@ test "a copy that is changed, or whose original is, sends only the changed parts
         for fetch in [Folder.Fetch.Whole, .Pieces] {
             let server = with_large("f", old)
             defer Shared.release_mutex<Server>(move server)
-            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { fetch: fetch.clone(), ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { fetch, ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
                 assert unsent_after([.Copy { from: "/data/f", to: "/data/g" }, .Copy { from: "/data/g", to: "/data/h" }, .Write { path: "/data/$name", at: 5, len: 1, byte: 250 }])? == Vec<str>.new()
                 for other in ["f", "g", "h"] { assert bytes_at_source(server, other) == if other == name { new.clone() } else { old.clone() } }
                 assert count_of(steps(server), "send") == 1 && steps(server).contains("send $name 0")
@@ -535,7 +536,7 @@ test "a copy that was recorded can be made again in a locked run" {
         defer Shared.release_mutex<Server>(move server)
         provide { std.sys.MemFs, std.sys.Clock.Live } {
             for which in [Folder.Data.Recording("/lock"), .Locked("/lock")] {
-                let from = Folder { fetch: fetch.clone(), data: which.clone(), keep: .Folder("/kept"), writes: if which is .Locked(_) { .Nothing } else { .Delete }, ..large_files() }
+                let from = Folder { fetch, data: which.clone(), keep: .Folder("/kept"), writes: if which is .Locked(_) { .Nothing } else { .Delete }, ..large_files() }
                 provide { Folders([from, Folder { path: "/out", address: "x://z", ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
                     make([.Copy { from: "/data/f", to: "/out/g" }])?
                     assert bytes_at_source(server, "g") == old

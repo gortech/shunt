@@ -181,7 +181,7 @@ priv fn end_upload(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
 priv fn drop_upload(folder: Folder, upload: Writer.Upload) needs { std.sys.Clock, Writer } { let _ = try (ask_again(folder) { => try Writer.drop_parts(upload) }) }
 
 /// Finishes an upload. If that fails, it tries to remove the parts.
-priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Source.Described needs { std.sys.Clock, Source, Writer } fails { Cause.Why } {
+priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Source.Described needs { std.sys.Clock, Writer } fails { Cause.Why } {
     // One of several tries can have arrived, even if the last one was refused.
     let lost: Option<Source.Error> = .None
     let failure = match try (ask_again(folder) { =>
@@ -195,9 +195,8 @@ priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Sour
     }
     drop_upload(folder, upload)
     let .Some(unsure) = lost else { fail unsent(failure) }
-    let now = there_now(folder, upload.file) catch { _ => fail .MayHaveArrived(unsure) }
-    if is_as_before(now, upload.was) { fail unsent(failure) }
-    // If the file that is there is ours, the source says so now.
+    // If the file that is there is ours, the source says so now. The old file proves nothing: S3 can go on for
+    // minutes without the connection, even after it has removed the parts.
     Writer.finish_parts(upload, names) catch { _ => fail .MayHaveArrived(unsure) }
 }
 
