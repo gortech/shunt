@@ -405,7 +405,12 @@ priv fn see(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, path: str, s
             out.push(bytes)
         }
     }
-    if !found.is_empty() { remember(mut m, h, scene, i, name, found, keeps) }
+    if !found.is_empty() {
+        // It can also be what a set has made through this source, and then the folder keeps nothing.
+        let is_own = out.len() > found.len()
+        remember(mut m, h, scene, i, name, found, if is_own && keeps is .Yes { .Maybe } else { keeps })
+        if is_own { let _ = m.levels[m.levels.len() - 1].seen.modify(by_source(m, i, name)) { mut known => known.is_open = true } }
+    }
     if out.is_empty() {
         let rule = if sight is .There { Rule.RightNames } else { Rule.RightVersion }
         wrong.push(Breach { rule, text: "$path shows ${sight_in_words(sight)}, which is no version that it may show" })
@@ -1060,6 +1065,7 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
         }
         let folders = through.lookup(name) ?? [0u64]
         let last = folders[folders.len() - 1]
+        let kept = m.kept.lookup(by_keeper(m, last, name))
         note_change(mut m, h, scene, last, name, contents)
         // It is not said which of the folders keeps it, if the set has used several.
         if folders.len() > 1 && keeps_answers(m.folders[last]) { let _ = m.own.remove(by_folder(last, name)) }
@@ -1069,7 +1075,7 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
             if k != last && !keeps_answers(m.folders[k]) { m.own.insert(by_folder(k, name), scene.from) }
             if folders.len() == 1 || !keeps_answers(m.folders[k]) { continue }
             let found = versions_with(h, scene, name, contents)
-            if m.kept.lookup(by_keeper(m, k, name)) is .Some(old) { found.append_cloned(old.versions) }
+            for old in [m.kept.lookup(by_keeper(m, k, name)), if k == last { kept.clone() } else { Option<Known>.None }] { if old is .Some(known) { found.append_cloned(known.versions) } }
             m.kept.insert(by_keeper(m, k, name), Known { versions: found, moment: scene.to, is_open: true })
         }
     }
