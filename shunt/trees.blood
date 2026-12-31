@@ -99,11 +99,21 @@ priv fn everything_below(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<
             } }
         }
         (
-            files.values().filter { file => !(overlay(s, set, file) is .Gone | .Missing | .NoFile | .Folder) },
+            files.values().filter { file =>
+                match overlay(s, set, file) {
+                    .Gone | .Missing | .NoFile => false,
+                    // What the set has saved below it does not make a file go away.
+                    .Folder => !is_changed_in(s, set, file),
+                    _ => true,
+                }
+            },
             inner.values().filter { made => overlay(s, set, made) is .Folder | .NoFile | .Nothing },
         )
     }
 }
+
+/// Whether a set that the program sees has changed this file itself.
+priv fn is_changed_in(s: State, set: u64, file: Source.Place) -> bool { sets_seen(s, set).any { at => at != 0 && s.sets.get_view(at) is .Some(changes) && changes.nodes.contains(object_key(file)) } }
 
 priv fn is_below(file: Source.Place, place: Source.Place) -> bool { file.source == place.source && object_path(file).starts_with("${object_path(place)}/") }
 

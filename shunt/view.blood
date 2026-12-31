@@ -31,6 +31,8 @@ priv fn view(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
     let since = number_now(state)
     match look(folders, log, state, op, path) catch {
         e => {
+            // The set goes on with a version that is not there any more.
+            if e.kind is .NotFound && over is .Known(_) { fail source_failed(log, op, path, folder, .Changed) }
             if e.kind is .NotFound && !is_old { meet(state, set, file, .Missing, since, !folder.listing) }
             fail e
         }

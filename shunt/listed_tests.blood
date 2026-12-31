@@ -73,6 +73,10 @@ test "a listing in a set says nothing about what the sets around it have changed
         (there.clone(), "read /kept, gone, list /kept, save /kept", "arrived")
         (there.clone(), "list /kept, read /kept, gone, list /kept, save /kept", "changed")
         (there.clone(), "list /kept, read /kept, gone, refresh /kept, list /kept, save /kept", "arrived")
+        // The set has seen that the file was there.
+        (there.clone(), "start, look /kept/a, gone, read /kept", "changed")
+        // A file is deleted with its folder, even if the set has saved something below its name.
+        ([("dir/a", "1"), ("b", "2")].to_vec(), "start, save /new/dir/a, clear /new/dir, publish, list /new", "b")
         // Who may not list only knows about files.
         (inside.clone(), "start, start, clear /blind/dir, give-up, list /new/dir", "a sub")
         (inside.clone(), "start, start, clear /blind/dir, give-up, list /new", "dir")
