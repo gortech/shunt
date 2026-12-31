@@ -164,7 +164,7 @@ priv fn ask_to_finish(config: Config, upload: shunt.Writer.Upload, names: Vec<st
     with_inner_error(shunt.https.send_change(request.with_bytes_body(body), WORK_MS)?)
 }
 
-/// The file, if it is there already. An earlier answer was lost then.
+/// The file, if it is there already because an earlier answer was lost. Amazon is not asked.
 priv fn finished_before(config: Config, upload: shunt.Writer.Upload, names: Vec<str>) -> Option<shunt.Source.Described> needs { http.Client } fails { shunt.Source.Error } {
     if config.endpoint is .None { return .None }
     let sizes = part_sizes(config, upload) catch { why => if why is .Missing { return .Some(ours(config, upload, names)?) } else { fail why } }

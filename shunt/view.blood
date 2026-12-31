@@ -61,7 +61,7 @@ priv fn knowing_missing<T>(folders: CheckedFolders, state: Shared<Mutex<State>>,
         .Ok(done) => return done,
         .Err(why) => why,
     }
-    if e.kind is .NotFound && place_of(folders, path) is .Some((i, file)) && folders.changes[i] && !file.name.is_empty() {
+    if e.kind is .NotFound && place_of(folders, path) is .Some((i, file)) && folders.changeable[i] && !file.name.is_empty() {
         let is_old = may_be_old(folders.list[i])
         // What the set has removed itself can still be at the source.
         if (Shared.with_mutex(state) { mut s => match overlay(s, set, file) { .Missing | .NoFile | .Nothing => true, .Known(_) => is_old, _ => false } }) { tell(state, set, file, .Missing, since, false, is_old) }
@@ -71,7 +71,7 @@ priv fn knowing_missing<T>(folders: CheckedFolders, state: Shared<Mutex<State>>,
 
 /// Notes that the program has got this version, or has opened it to read it in pieces.
 priv fn tell_found(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, found: Found, opens: bool = false) {
-    if folders.changes[found.folder] { tell(state, set, found.file, .There(found.known.clone()), found.since, opens, may_be_old(folders.list[found.folder])) }
+    if folders.changeable[found.folder] { tell(state, set, found.file, .There(found.known.clone()), found.since, opens, may_be_old(folders.list[found.folder])) }
 }
 
 /// Notes that a set has seen a draft of the set around it.

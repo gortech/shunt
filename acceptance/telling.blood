@@ -106,7 +106,7 @@ priv fn read_again_locked(mut t: Telling) {
     for past in t.ending.past {
         if changes_something(past.act) {
             let changed = paths_of(past.act).map { path => placed(t.memory.folders, path).1 }
-            again = again.filter { step => !(step.act is .Read { path } && changed.any { name => name.is_empty() || "${placed(t.memory.folders, path).1}/".starts_with("$name/") }) }
+            again = again.filter { step => !(step.act is .Read { path } && changed.any { name => is_in(placed(t.memory.folders, path).1, name) }) }
         }
         match past.act {
             .Start => depth += 1,

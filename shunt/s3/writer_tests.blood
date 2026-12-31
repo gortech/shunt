@@ -20,7 +20,6 @@ priv fn like(change: shunt.Writer.Change, origin: str) -> shunt.Writer.Change {
     shunt.Writer.Change { like: .Some(shunt.Writer.Like { file: place("s3://b/dir", origin), known: known("\"old\""), is_same: true }), ..change.clone() }
 }
 
-/// What was not sent fails like the question before it.
 priv fn make(change: shunt.Writer.Change) -> Result<Option<shunt.Source.Described>, shunt.Source.Error> needs { shunt.Writer } {
     .Ok(shunt.Writer.change(change) catch {
         shunt.Writer.NotSent { why } => return .Err(why),
@@ -28,7 +27,6 @@ priv fn make(change: shunt.Writer.Change) -> Result<Option<shunt.Source.Describe
     })
 }
 
-/// Whether the source says that it has not sent the change.
 priv fn says_not_sent(change: shunt.Writer.Change) -> bool needs { shunt.Writer } {
     let _ = shunt.Writer.change(change) catch {
         shunt.Writer.NotSent { .. } => return true,

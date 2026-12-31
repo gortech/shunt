@@ -387,7 +387,7 @@ priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
             fail e
         }
     }
-    if got > 0 && folders.changes[opened.folder] { tell_piece(state, opened, true) }
+    if got > 0 && folders.changeable[opened.folder] { tell_piece(state, opened, true) }
     got
 }
 

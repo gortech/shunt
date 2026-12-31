@@ -272,11 +272,14 @@ priv fn may_replace(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act
     out
 }
 
+/// Whether one of these folders has another source than the folder with the number `k`.
+priv fn has_other_source(m: Memory, folders: Vec<u64>, k: u64) -> bool { folders.any { other => m.folders[other].source != m.folders[k].source } }
+
 /// Whether a set has changed this file through the source of this folder, and through another one. "What a set changes
 /// through one source, it does not show in the folders of another one."
 priv fn changed_through(m: Memory, at: u64, i: u64, name: str) -> (bool, bool) {
     let all = m.levels[at].through.lookup(name) ?? []
-    (all.is_empty() || all.any({ k => m.folders[k].source == m.folders[i].source }), all.any { k => m.folders[k].source != m.folders[i].source })
+    (all.is_empty() || all.any({ k => m.folders[k].source == m.folders[i].source }), has_other_source(m, all, i))
 }
 
 /// What a read in this step may give.
@@ -647,7 +650,6 @@ priv fn note_opened(mut m: Memory, h: Map<str, Vec<Version>>, number: u64, key: 
     let _ = m.handles.modify(number) { mut handle => handle.opens = .Some((top, key.clone(), now.versions.clone())) }
 }
 
-/// Notes whether a piece of an open file has arrived.
 priv fn note_piece(mut m: Memory, number: u64, has_arrived: bool) {
     let .Some(handle) = m.handles.lookup(number) else { return }
     let .Some((at, key, versions)) = handle.opens.clone() else { return }
@@ -736,7 +738,8 @@ pub fn judged(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, 
             let key = by_source(m, i, folder)
             if !scene.asked.is_empty() && keeps_answers(m.folders[i]) { m.remembered.insert(by_keeper(m, i, folder), scene.to) }
             let moment = if scene.asked.is_empty() { m.remembered.lookup(by_keeper(m, i, folder)) ?? 0 } else { scene.to }
-            if if m.levels[top].listed.lookup(key) is .Some(old) { top == 0 && old.moment <= moment } else { true } {
+            let counts = if m.levels[top].listed.lookup(key) is .Some(old) { top == 0 && old.moment <= moment } else { true }
+            if counts {
                 let unclear: Vec<str> = []
                 for level in m.levels {
                     for name in level.unsent.keys_view() { if (std.path.parent(name) ?? "") == folder { unclear.push(std.path.file_name(name) ?? "") } }
@@ -1056,7 +1059,7 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
             let _ = m.unclear.insert(name.clone())
             // The change through another source can have arrived all the same.
             for k in through.lookup(name) ?? [] {
-                if !(through.lookup(name) ?? []).any({ other => m.folders[other].source != m.folders[k].source }) { continue }
+                if !has_other_source(m, through.lookup(name) ?? [], k) { continue }
                 let known = may_know(mut m, h, scene, k, name)
                 if keeps_answers(m.folders[k]) { m.kept.insert(by_keeper(m, k, name), known) }
             }
@@ -1072,7 +1075,7 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
         if folders.len() > 1 && keeps_answers(m.folders[last]) { let _ = m.own.remove(by_folder(last, name)) }
         for k in folders {
             // A set that may have changed it through two sources does not say which of them has brought it.
-            if folders.any({ other => m.folders[other].source != m.folders[k].source }) { let _ = may_know(mut m, h, scene, k, name) }
+            if has_other_source(m, folders, k) { let _ = may_know(mut m, h, scene, k, name) }
             if k != last && !keeps_answers(m.folders[k]) { m.own.insert(by_folder(k, name), scene.from) }
             if folders.len() == 1 || !keeps_answers(m.folders[k]) { continue }
             let found = versions_with(h, scene, name, contents)

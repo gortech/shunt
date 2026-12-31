@@ -136,8 +136,7 @@ priv fn deleted_and_written(list: Vec<Departure>) -> Set<str> {
     // Within one source, a set has only one change for each address.
     let (deleted, written): (Set<str>, Set<str>) = (Set.new(), Set.new())
     for change in list { let _ = if change.node.draft is .None { deleted.insert(object_path(change.node.file)) } else { written.insert(object_path(change.node.file)) } }
-    deleted.retain { path => written.contains(path) }
-    deleted
+    std.Set.intersection(move deleted, move written)
 }
 
 priv fn is_changed(s: State, node: Node) -> bool {

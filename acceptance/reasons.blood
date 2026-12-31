@@ -79,11 +79,8 @@ priv fn is_changed_twice(m: Memory, path: str) -> bool {
     m.levels.len() > 1 && originals_of(m, name).any { one => changed_through(m, 1, i, one).1 }
 }
 
-/// Whether the set may delete this file through one source, and write it through another one.
 priv fn may_delete_and_write(m: Memory, name: str) -> bool {
-    let sources: Set<str> = Set.new()
-    for folder in m.folders { let _ = sources.insert(folder.source.clone()) }
-    let all = sources.items().map { source => m.levels[1].by_each.lookup("$source $name") ?? [] }
+    let all = m.folders.map { folder => m.levels[1].by_each.lookup("${folder.source} $name") ?? [] }
     m.unclear.contains(name) || (all.any({ made => made.contains(.None) }) && all.any { made => made.any { one => one is .Some(_) } })
 }
 

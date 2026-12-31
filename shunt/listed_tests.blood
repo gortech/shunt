@@ -63,7 +63,6 @@ test "a listing in a set says nothing about what the sets around it have changed
         (there.clone(), "list /kept, gone, look /kept/a, start, list /kept, give-up, theirs, save /kept", "changed")
         (there.clone(), "list /kept, gone, look /kept/a, start, list /kept, theirs, save /kept, publish", "changed")
         (there.clone(), "list /kept, gone, look /new/a, start, start, list /kept, give-up, theirs, save /new, publish", "changed")
-        // And the other way round.
         (nothing.clone(), "list /kept, theirs, read /kept, start, list /kept, read /kept", "theirs")
         (nothing.clone(), "list /kept, theirs, read /kept, start, list /kept, save /kept, publish", "arrived")
         // That the file is missing is what the listing says, too.

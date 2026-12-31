@@ -70,7 +70,6 @@ priv fn work_in_parts() -> Vec<(str, Vec<Act>)> {
 /// Two folders of one source on one place, if they are written in the same way.
 priv fn twice_at_s3(second: str, source: str) -> Vec<Story.Folder> { [Story.Folder { path: "/one", source: "s3", address: "s3://b/d" }, Story.Folder { path: "/two", source: source.clone(), address: second.clone() }] }
 
-/// The same story with more steps.
 priv fn then(story: Story, more: Vec<Step>) -> Story {
     let steps = story.steps.clone()
     steps.append_cloned(more)
@@ -80,10 +79,9 @@ priv fn then(story: Story, more: Vec<Step>) -> Story {
 /// Deletes `/one/a`, and saves another file, which can be the same one.
 priv fn in_one_set(path: str, content: Content) -> Vec<Step> { steps([.Start, .Delete { path: "/one/a" }, .Save { path: path.clone(), content }, .Publish]) }
 
-/// What shunt has once done wrong, and what is close to it.
 priv fn corrected_work() -> Vec<(str, Story)> {
     let large = Content { number: 1, size: 600_000 }
-    let (one, two) = (Content { number: 1, size: 6 }, Content { number: 2, size: 6 })
+    let (one, two) = (small(1), small(2))
     let story = Story { kind: "s3", folders: twice_at_s3("s3://b/d", "s3"), steps: [] }
     let after_a_change: Story = Story { files: [("d/a", one)], steps: steps([.Read { path: "/one/a" }, .Meanwhile { name: "d/a", content: .Some(two) }]), ..story.clone() }
     let cut = Mishap { at: 0, for_good: true, trick: .CutsAnswer }
