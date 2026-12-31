@@ -13,7 +13,7 @@ priv fn view(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
     let folder: view Folder = folders.list[i]
     if !shows_changes(folders, i) || file.name.is_empty() { return look(folders, log, state, op, path)? }
     let is_old = may_be_old(folder)
-    let over = Shared.with_mutex(state) { mut s => overlay(s, set, file) }
+    let over = Shared.with_mutex(state) { mut s => overlay_in(folder, s, set, file) }
     match over {
         .Missing | .NoFile | .Known(_) if is_old => return look(folders, log, state, op, path)?,
         .Folder => return .Folder(file),

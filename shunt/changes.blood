@@ -81,8 +81,9 @@ priv fn name_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
 /// published.
 priv fn check_name_in_set(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, file: Source.Place) fails { std.sys.IoError } {
     let above = all_above(file)
+    let .Some((i, _)) = place_of(folders, path) else { return }
     let code = Shared.with_mutex(state) { mut s =>
-        if overlay(s, set, file) is .Folder { return std.os.EISDIR }
+        if overlay_in(folders.list[i], s, set, file) is .Folder { return std.os.EISDIR }
         for place in above { if overlay(s, set, place) is .Draft(_) | .Known(_) { return std.os.ENOTDIR } }
         0
     }
@@ -306,7 +307,7 @@ priv fn remove_one(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
     let (i, file) = target(folders, log, op, path)?
     let folder: view Folder = folders.list[i]
     let since = number_now(state)
-    let over = Shared.with_mutex(state) { mut s => overlay(s, set, file) }
+    let over = Shared.with_mutex(state) { mut s => overlay_in(folder, s, set, file) }
     match over {
         .Folder => return remove_empty(folder, log, state, set, op, path, file)?,
         .Gone => fail source_failed(log, op, path, folder, .Missing),

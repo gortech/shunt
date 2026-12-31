@@ -23,10 +23,13 @@ priv fn after_listings(files: Vec<(str, str)>, steps: str, earlier: bool = false
                     "read" => said = std.text.from_utf8_lossy(reader_of(set, "$path/a")?),
                     "look" => said = "${SetFiles.exists_in(set, "exists", path)?}",
                     "save" => SetFiles.write_in(set, "write", "$path/a", bytes("mine"))?,
+                    "delete" => SetFiles.remove_in(set, "remove", path)?,
+                    "make" => SetFiles.make_dir_in(set, "make_dir_all", path, true)?,
+                    "sync" => SetFiles.sync_dir_in(set, path)?,
                     "clear" => SetFiles.remove_tree_in(set, path)?,
                     "refresh" => assert refresh(path).is_empty(),
                     "theirs" => elsewhere(server, "a", .Some("theirs")),
-                    "gone" => elsewhere(server, "a", .None),
+                    "gone" => elsewhere(server, if path.is_empty() { "a" } else { "${path[1..]}/a" }, .None),
                     "start" => sets.push(if set == 0 { Control.start_set() } else { SetFiles.start_inside(set) }),
                     "give-up" => SetFiles.discard_set(sets.pop() ?? 0),
                     "publish" | "fail" => {
@@ -86,4 +89,37 @@ test "a listing from an earlier run is older than all that this run knows" {
         ("gone, list /new, list /kept, theirs, save /new", "changed")
         ("gone, refresh /kept, list /kept, theirs, save /kept", "changed")
     ] { provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed } { assert "$steps: ${after_listings([("a", "old"), ("b", "1")], steps, true)?}" == "$steps: $want" } }
+}
+
+test "a folder that exists only because a file was saved without listings is not in the listings of another folder" {
+    for (steps, want) in [
+        ("save /blind/dir, list /new", "b dir")
+        ("save /blind/dir, delete /new/dir/a, list /new", "b")
+        ("save /blind/dir, gone dir, list /new", "b")
+        ("start, save /blind/dir, publish, gone dir, list /new", "b")
+        // Who saves there can go on as if the folder was there.
+        ("save /blind/dir, sync /blind/dir", "arrived")
+        ("save /blind/dir, make /blind/dir, look /blind/dir", "true")
+        ("save /blind/dir, start, look /blind/dir", "true")
+        ("save /blind/dir, delete /blind/dir/a, delete /blind/dir, look /blind/dir", "false")
+        // What the program has made itself stays.
+        ("make /new/dir, save /blind/dir, gone dir, list /new", "b dir")
+    ] { provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.Clock.Fixed } { assert "$steps: ${after_listings([("b", "1")], steps)?}" == "$steps: $want" } }
+}
+
+test "when the original of a copy cannot be read, the error names the copy" {
+    let server = with_large("f", numbered(3 * TWO))
+    defer Shared.release_mutex<Server>(move server)
+    // Without parts, the whole file is read just before it is sent.
+    writing(server) { mut w => w.limits = .Ok(no_parts()) }
+    provide { std.sys.MemFs, std.tasks.PoolTasks, Folders([Folder { fetch: .Pieces, retries: Folder.Retries { tries: 1 }, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        Shared.with_mutex(server) { mut s => s.fails_from = .Some(0) }
+        assert (try std.sys.Fs.copy_file("/data/f", "/data/g")) is .Err(e) && e.path == "/data/g"
+        assert why_not("/data/g") is .Some(.Source(_)) && why_not("/data/f") is .None
+        Shared.with_mutex(server) { mut s => s.fails_from = .None }
+        let changes = start()
+        let result = try { provide { Unsent(changes.inside()) } { let _ = std.sys.Fs.copy_file("/data/f", "/data/g")? } }
+        elsewhere(server, "f", .Some("theirs"))
+        assert published(move changes, move result)? == ["/data/g: changed"]
+    }
 }

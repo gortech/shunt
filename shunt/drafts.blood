@@ -95,6 +95,8 @@ priv struct ChangeSet {
     nodes: Map<str, Node> = Map.new()
     /// Folders that the program has made, or removed.
     folders: Map<str, (Source.Place, bool)> = Map.new()
+    /// Folders in which a file was saved without `listing`, outside of sets: see [[overlay_in]].
+    saved_in: Set<str> = Set.new()
     seen: Map<str, Told> = Map.new()
     /// What a set goes on with, whether the program has got it or not: what shunt met first. Outside of sets, nothing.
     met: Map<str, Answer> = Map.new()
@@ -132,6 +134,13 @@ priv fn overlay(s: State, set: u64, file: Source.Place) -> Overlay {
         }
         at = changes.parent
     }
+}
+
+/// The same through this folder. Without `listing`, nobody can ask the source about a folder, and some code syncs it after
+/// saving a file there.
+priv fn overlay_in(folder: Folder, s: State, set: u64, file: Source.Place) -> Overlay {
+    let over = overlay(s, set, file)
+    if !folder.listing && over is .Nothing | .NoFile && s.sets.get_view(0) is .Some(outside) && outside.saved_in.contains(object_key(file)) { .Folder } else { over }
 }
 
 /// What the program has got of this file in the set with this number, itself or in a listing.
@@ -549,7 +558,8 @@ priv fn read_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
                 if pos < end { return .Some(into.len() - before) }
             },
             .Base { file, end } => {
-                pos += read_range(folders, log, state, op, file, pos, end - pos, extra, mut into) catch {
+                // The program does not ask for the file that this one was copied from.
+                pos += read_range(folders, log, state, op, Opened { path: path.clone(), ..file }, pos, end - pos, extra, mut into) catch {
                     e => {
                         into.truncate(before)
                         fail e

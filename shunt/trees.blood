@@ -193,6 +193,7 @@ priv fn mark_folder(mut changes: ChangeSet, place: Source.Place, is_there: bool,
     } else if is_outside {
         // From now on, only the source decides.
         let _ = changes.folders.remove(object_key(place))
+        let _ = changes.saved_in.remove(object_key(place))
     } else if !has_drafts_below(changes, place) {
         // Otherwise another task has saved a file there meanwhile.
         changes.folders.insert(object_key(place), (place.clone(), false))
@@ -228,7 +229,7 @@ priv fn make_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sha
 priv fn is_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> bool needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let .Some((i, place)) = place_of(folders, path) else { return false }
     if place.name.is_empty() { return true }
-    if !folders.list[i].listing { return Shared.with_mutex(state) { mut s => overlay(s, set, place) is .Folder } }
+    if !folders.list[i].listing { return Shared.with_mutex(state) { mut s => overlay_in(folders.list[i], s, set, place) is .Folder } }
     try { stat_path(folders, log, state, set, op, path)?.kind is .Dir } catch {
         e => if e.kind is .NotFound | .NotDir { false } else { fail e }
     }

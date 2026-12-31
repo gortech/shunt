@@ -202,8 +202,9 @@ priv fn seen_from(m: Memory, h: Map<str, Vec<Version>>, i: u64, name: str, lowes
                 if !listing.names.contains(leaf) { return .Some(Known { versions: [NOT_YET], moment: listing.moment }) }
                 is_listed = true
             } else {
+                // The set has shown its own file, and what the server had then may count.
                 may_be_listed = true
-                if !listing.names.contains(leaf) { may_be_missing = true }
+                may_be_missing = true
             }
         }
         if itself is .Some(known) {
@@ -955,8 +956,6 @@ priv fn end_level(mut m: Memory, h: Map<str, Vec<Version>>, is_published: bool) 
     m.levels[top].moves.append_move(moves)
 }
 
-const NAMES_ORIGINAL: str = "names only the file that it was copied from"
-
 /// The end of the outermost set, when everything is sent.
 priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, told: Told) -> Vec<Breach> {
     let wrong: Vec<Breach> = []
@@ -976,8 +975,7 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
             continue
         }
         if !not_arrived.contains(name) && !has_arrived(h, scene, name, contents) {
-            let names_original = originals_of(m, name).any { from => from != name && not_arrived.contains(from) }
-            wrong.push(Breach { rule: .Arrived, text: "$name did not arrive, and publishing ${if names_original { NAMES_ORIGINAL } else { "does not say so" }}" })
+            wrong.push(Breach { rule: .Arrived, text: "$name did not arrive, and publishing does not say so" })
             // The story can go on after this.
             let _ = not_arrived.insert(name.clone())
         }

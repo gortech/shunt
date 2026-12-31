@@ -242,9 +242,11 @@ priv fn after_change(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
         let _ = s.sets.modify(0) { mut changes =>
             changes.seen.insert(object_key(file), Told { whole: .Some(Answer { event, seen: if now is .Some(known) { .There(known.clone()) } else { .Missing } }) })
             // It can have been a folder before.
-            if now is .Some(_) { let _ = changes.folders.remove(object_key(file)) }
-            // Nobody can ask the source about a folder that is not listed, and some code syncs it after saving.
-            if now is .Some(_) && !folder.listing { for above in folders_above(file) { changes.folders.insert(object_key(above), (above.clone(), true)) } }
+            if now is .Some(_) {
+                let _ = changes.folders.remove(object_key(file))
+                let _ = changes.saved_in.remove(object_key(file))
+                if !folder.listing { for above in folders_above(file) { let _ = changes.saved_in.insert(object_key(above)) } }
+            }
         }
         event
     }
