@@ -8,7 +8,7 @@ priv fn listing_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
     let folder: view Folder = folders.list[i]
     if !folder.listing { fail unsupported(folders, log, op, path) }
     // Before the note is read: a newer one can come meanwhile, but not an older one.
-    let asked = asked_at(folder, state, place)
+    let asked = asked_at(folder, state, inside(place))
     match note_of(folder, log, state, op, path, inside(place))? {
         .Some(.Listing(entries)) => return (entries, asked),
         .Some(.Forbidden) => fail failure_as_told(log, op, path, folder, .Forbidden),
@@ -37,17 +37,18 @@ priv fn listing_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
 /// Notes when the source was asked for the listing that is remembered now, if it is this one.
 priv fn note_asked(folder: Folder, state: Shared<Mutex<State>>, place: Source.Place, entries: Vec<Source.Entry>, since: u64) {
     let key = note_key(folder, inside(place))
-    if (Shared.with_mutex(state) { mut s => note_with(s.notes, key) is .Some(.Listing(now)) && now == entries }) { put_asked(folder, state, place, since) }
+    if (Shared.with_mutex(state) { mut s => note_with(s.notes, key) is .Some(.Listing(now)) && now == entries }) { put_asked(folder, state, inside(place), since) }
 }
 
-priv fn put_asked(folder: Folder, state: Shared<Mutex<State>>, place: Source.Place, since: u64) {
+/// `about` is a listing, or a folder that is gone: at the same time, another task can have got a listing of it.
+priv fn put_asked(folder: Folder, state: Shared<Mutex<State>>, about: Source.Place, since: u64) {
     if folder.data is .Newest { return }
-    let key = note_key(folder, inside(place))
+    let key = note_key(folder, about)
     Shared.with_mutex(state) { mut s => if (s.asked.lookup(key) ?? 0) < since { s.asked.insert(key.clone(), since) } }
 }
 
 /// When the source was asked for the listing that is remembered, or said that there is no such folder.
-priv fn asked_at(folder: Folder, state: Shared<Mutex<State>>, place: Source.Place) -> u64 { Shared.with_mutex(state) { mut s => s.asked.lookup(note_key(folder, inside(place))) ?? 0 } }
+priv fn asked_at(folder: Folder, state: Shared<Mutex<State>>, about: Source.Place) -> u64 { Shared.with_mutex(state) { mut s => s.asked.lookup(note_key(folder, about)) ?? 0 } }
 
 /// Asks the source for everything in a folder, sorted by name.
 priv fn whole_listing(folder: Folder, place: Source.Place) -> Vec<Source.Entry> needs { std.sys.Clock, Source } fails { Source.Error } {

@@ -130,3 +130,35 @@ test "when the original of a copy cannot be read, the error names the copy" {
         assert published(move changes, move result)? == ["/data/g: changed"]
     }
 }
+
+/// While the entries of a folder are on their way, another task finds a new file there, and then the whole folder gone.
+priv layer Source.WhileListing(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Clock, std.sys.Fs, Source } {
+    fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } {
+        let got = Source.list(folder, enough)?
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        elsewhere(server, "dir/a", .Some("theirs"))
+        if (try path_exists(folders, log, state, 0, "exists", "/data/dir/a")) != .Ok(true) { fail .BadReply("the other task found nothing") }
+        for name in ["dir/a", "dir/b"] { elsewhere(server, name, .None) }
+        if (try list_path(folders, log, state, 0, "list", "/data/dir")).is_ok() { fail .BadReply("the other task found the folder") }
+        got
+    }
+    ..
+}
+
+test "a remembered listing is as old as its own question, even if another task has asked since" {
+    let server = serving_all([("dir/b", "1")])
+    defer Shared.release_mutex<Server>(move server)
+    let log = new_log()
+    defer Shared.release_mutex<Log>(move log)
+    let state = new_state()
+    defer Shared.release_mutex<State>(move state)
+    let folders = checked_folders([Folder { data: .Kept, listing: true, ..open_to(.Delete) }])?
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
+        provide { Source.WhileListing(folders, state, server) } { assert list_path(folders, log, state, 0, "list", "/data/dir")?.len() == 1 }
+        let set = start_in(state, 0)
+        assert list_path(folders, log, state, set, "list", "/data/dir")?.len() == 1
+        // The program has seen the file, so saving it again must not bring back what somebody else has deleted.
+        assert Shared.with_mutex(state) { mut s => relied_on(s, set, Source.Place { name: "dir/a", ..top_of(folders.list[0]) }) } is .Some(.There(_))
+    }
+}
