@@ -1157,8 +1157,8 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
         // "Files are deleted last, and only if everything else has arrived."
         for name in sent { if (h.lookup(name) ?? []).any({ one => is_from_shunt_in(one, scene) && one.bytes is .None }) { wrong.push(Breach { rule: .NothingGone, text: "$name was deleted, although something else did not arrive" }) } }
     }
-    // Then shunt has seen what is there. Hugging Face also refuses a commit when somebody else has just made one.
-    let is_undisturbed = !m.earlier.tries.is_empty() && !scene.asked.any({ one => one.fates.any { fate => fate != .AfterOther || m.kind == "hub" } })
+    // Then shunt has seen what is there.
+    let is_undisturbed = !m.earlier.tries.is_empty() && !has_trouble(m, scene)
     for cause in failed {
         let (i, name) = placed(m.folders, cause.path)
         if (is_left_open(cause.why) && !is_undisturbed) || has_other_source(m, through.lookup(name) ?? [], i) { continue }

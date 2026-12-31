@@ -110,8 +110,11 @@ priv fn is_unsure(m: Memory, scene: Scene, paths: Vec<str>) -> bool {
 /// Whether something went wrong in this step, or any file of the set is not as the set has seen it. At Hugging Face, one
 /// such file holds all others back.
 priv fn is_disturbed(m: Memory, h: Map<str, Vec<Version>>, scene: Scene) -> bool {
-    scene.asked.any({ one => one.fates.any { fate => fate != .AfterOther } }) || m.earlier.causes.any({ cause => is_different(m, h, scene, cause.path) })
+    has_trouble(m, scene) || m.earlier.causes.any({ cause => is_different(m, h, scene, cause.path) })
 }
+
+/// Whether something went wrong in this step. Hugging Face also refuses a commit when somebody else has just made one.
+priv fn has_trouble(m: Memory, scene: Scene) -> bool { scene.asked.any { one => one.fates.any { fate => fate != .AfterOther || m.kind == "hub" } } }
 
 priv fn has_met(scene: Scene, fates: Vec<Fate>) -> bool { scene.asked.any { one => one.fates.any { fate => fates.contains(fate) } } }
 
