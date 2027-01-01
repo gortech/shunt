@@ -81,7 +81,7 @@ test "what another server says without the token is not about the file" {
         provide { std.sys.MemFs, http.Client.Stub(site(OTHER, refusal, refusal)?) } {
             for (config, hidden) in [(with_token("secret"), false), (Config { redirects: true }, status != 401)] {
                 let folder = shunt.Folder { path: "/data", source: "web", address: "https://h.test/data", data: .Kept, keep: .Folder("/kept $hidden"), forbidden_is_missing: true }
-                provide { shunt.Folders([folder]), Source("web", config), std.sys.Clock.Fixed, shunt.Remote } {
+                provide { std.tasks.PoolTasks, shunt.Folders([folder]), Source("web", config), std.sys.Clock.Fixed, shunt.Remote } {
                     let there = try std.sys.Fs.exists("/data/f")
                     if hidden { assert there == .Ok(false) } else {
                         let told = "${shunt.Control.why("/data/f")}"

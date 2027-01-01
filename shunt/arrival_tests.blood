@@ -91,7 +91,7 @@ const TEXT: str = "0123456789abcdefghijklmnopqrstuvwxyz"
 priv fn breaks_after(bytes: u64) -> Step { Step { bytes, then: .Some(.Unreachable("cut")) } }
 
 /// What a program reads from the file, or why it cannot.
-priv fn program_reads(folder: Folder, stepping: Shared<Mutex<Stepping>>) -> str needs { std.sys.Clock, std.sys.Fs } {
+priv fn program_reads(folder: Folder, stepping: Shared<Mutex<Stepping>>) -> str needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     provide { Folders([folder.clone()]), SavingEvery(8), Source.Stepwise(stepping), Remote } {
         let text = std.sys.Fs.read_text("/data/f") catch { _ => return if last() is .Some(Cause { why: .Source(why), .. }) { "$why" } else { "${last()}" } }
         text
@@ -101,7 +101,7 @@ priv fn program_reads(folder: Folder, stepping: Shared<Mutex<Stepping>>) -> str 
 priv fn asked_of(stepping: Shared<Mutex<Stepping>>) -> str { Shared.with_mutex(stepping) { mut s => std.text.join(std.mem.take(mut s.asked), " ") } }
 
 /// What a program without a local folder reads, and what it asked for.
-priv fn told_after(folder: Folder, move plan: Stepping) -> (str, str) needs { std.sys.Clock } {
+priv fn told_after(folder: Folder, move plan: Stepping) -> (str, str) needs { std.sys.Clock, std.tasks.Tasks } {
     let stepping = Shared.new_mutex<Stepping>(move plan)
     defer Shared.release_mutex<Stepping>(move stepping)
     provide { std.sys.MemFs } { (program_reads(folder, stepping), asked_of(stepping)) }
@@ -109,7 +109,7 @@ priv fn told_after(folder: Folder, move plan: Stepping) -> (str, str) needs { st
 
 test "after a break, shunt asks only for the rest" {
     let cut = Source.Error.Unreachable("cut")
-    provide { std.sys.Clock.Fixed } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed } {
         for (steps, want, asked) in [
             (Vec<Step>.new(), TEXT, "all"),
             ([breaks_after(10)], TEXT, "all 10+26"),
@@ -134,7 +134,7 @@ test "after a break, shunt asks only for the rest" {
 
 test "a download starts again where its bytes cannot be joined" {
     let cut = Source.Error.Unreachable("cut")
-    provide { std.sys.Clock.Fixed } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed } {
         // The first try has come further than none. The next ones come no further.
         assert told_after(data(), Stepping { text: TEXT, version: .None, steps: [breaks_after(3) for _ in 0..9] }) == ("$cut", "all all all all")
         assert told_after(data(), Stepping { text: TEXT, version: .None, steps: [breaks_after(i) for i in 1u64..9] }) == (TEXT, "all all all all all all all all all")
@@ -148,7 +148,7 @@ test "a download starts again where its bytes cannot be joined" {
 test "the bytes after a break are from the version before it" {
     let old: Map<str, str> = Map.new()
     old.insert("v1", TEXT.clone())
-    provide { std.sys.Clock.Fixed } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed } {
         for replaced in ["ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "short"] {
             let step = Step { replaced: .Some(replaced.clone()), ..breaks_after(10) }
             let (got, _) = told_after(data(), Stepping { text: TEXT, steps: [step.clone()] })
@@ -159,7 +159,7 @@ test "the bytes after a break are from the version before it" {
 }
 
 test "a source that hands over something else gives an error, and is asked once" {
-    provide { std.sys.Clock.Fixed } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed } {
         for folder in [data(), in_pieces()] {
             for step in [Step { then: .Some(.BadReply("a byte too many")) }, Step { bytes: 9 }, Step { bytes: 0 }, Step { extra: 1 }, Step { at: .Some(1) }, Step { at: .Some(0), bytes: 9, then: .Some(.Unreachable("cut")) }, Step { bytes: 36, extra: 1, then: .Some(.Unreachable("cut")) }] {
                 let (got, asked) = told_after(folder, Stepping { text: TEXT, steps: [step.clone()] })
@@ -170,7 +170,7 @@ test "a source that hands over something else gives an error, and is asked once"
 }
 
 test "a read in pieces goes on after a break, too" {
-    provide { std.sys.Clock.Fixed } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed } {
         assert told_after(in_pieces(), Stepping { text: TEXT, steps: [breaks_after(10), breaks_after(5)] }) == (TEXT, "0+36 10+26 15+21")
         let (got, asked) = told_after(in_pieces(), Stepping { text: TEXT, whole_only: true })
         assert got == "${Source.Error.WholeOnly}" && asked == "0+36"
@@ -187,7 +187,7 @@ test "after new bytes, the waits start again" {
     provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         let waits = Shared.new_mutex<Vec<i64>>([])
         defer Shared.release_mutex<Vec<i64>>(move waits)
-        provide { WaitsOf(waits, stepping) } { assert program_reads(data(), stepping) == TEXT }
+        provide { std.tasks.PoolTasks, WaitsOf(waits, stepping) } { assert program_reads(data(), stepping) == TEXT }
         assert Shared.with_mutex(waits) { mut w => w.clone() } == [500, 1_000, 500, 500, 1_000, 50_000]
     }
 }
@@ -238,7 +238,7 @@ test "a later run goes on from what an earlier one has received" {
     for data in [Folder.Data.Newest, .Kept, .Recording("/lock"), .Locked("/done.lock")] {
         let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT })
         defer Shared.release_mutex<Stepping>(move stepping)
-        provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
             assert program_reads(Folder { data: .Recording("/done.lock"), ..stored_in(other) }, stepping) == TEXT
             let _ = asked_of(stepping)
             Shared.with_mutex(stepping) { mut s => s.steps = [breaks_after(27)] }
@@ -278,7 +278,7 @@ test "only the blocks that are missing or damaged are fetched again" {
         for what in ["gone", "empty", "one byte", "cut", "without checksum", "of another block"] {
             let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT })
             defer Shared.release_mutex<Stepping>(move stepping)
-            provide { std.sys.MemFs } {
+            provide { std.tasks.PoolTasks, std.sys.MemFs } {
                 put_blocks(TEXT, "v1", [0, 1, 2, 4])?
                 let names = copies("/kept")?
                 let bytes = std.sys.Fs.read("/kept/${names[1]}")?
@@ -300,7 +300,7 @@ test "only the blocks that are missing or damaged are fetched again" {
 test "a file whose blocks are all there is checked, but not fetched" {
     let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT })
     defer Shared.release_mutex<Stepping>(move stepping)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         put_blocks(TEXT, "v1", [0, 1, 2, 3, 4])?
         // An unfinished file is no copy.
         Shared.with_mutex(stepping) { mut s => s.gone = true }
@@ -314,7 +314,7 @@ test "a file whose blocks are all there is checked, but not fetched" {
 test "each try that brings something new to a gap starts the count again" {
     let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT, steps: [breaks_after(3) for _ in 0..4] })
     defer Shared.release_mutex<Stepping>(move stepping)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         put_blocks(TEXT, "v1", [4])?
         assert program_reads(stored_in("/kept"), stepping) == TEXT && asked_of(stepping) == "0+32 3+29 6+26 9+23 12+20"
         Shared.with_mutex(stepping) { mut s =>
@@ -330,7 +330,7 @@ test "the blocks of another version are not used, and go when the new one is com
     let newer = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     let stepping = Shared.new_mutex<Stepping>(Stepping { text: newer.clone(), version: .Some("v2"), steps: [breaks_after(10)] })
     defer Shared.release_mutex<Stepping>(move stepping)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         put_blocks(TEXT, "v1", [0, 1, 2])?
         assert program_reads(saving(), stepping).contains("cut") && copies("/kept")?.len() == 4
         assert program_reads(saving(), stepping) == newer && asked_of(stepping) == "all 8+28" && copies("/kept")?.len() == 1
@@ -353,7 +353,7 @@ test "what a failure says about the version decides whether its blocks stay" {
     ] {
         let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT, steps: [Step { bytes: 9, then: .Some(why.clone()) }] })
         defer Shared.release_mutex<Stepping>(move stepping)
-        provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
             put_blocks(TEXT, "v1", [0, 1])?
             let _ = program_reads(saving(), stepping)
             assert "$why: ${blocks_in("/kept")?}" == "$why: $left"
@@ -365,7 +365,7 @@ test "what a failure says about the version decides whether its blocks stay" {
 test "after a wrong checksum or fingerprint, the next run starts again" {
     let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT, damaged: true })
     defer Shared.release_mutex<Stepping>(move stepping)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         put_blocks(TEXT, "v1", [0, 1])?
         assert program_reads(saving(), stepping).contains("a wrong checksum") && copies("/kept")? == []
         Shared.with_mutex(stepping) { mut s => s.damaged = false }
@@ -382,7 +382,7 @@ test "a file without a version leaves nothing unfinished" {
     for data in [Folder.Data.Newest, .Kept] {
         let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT, version: .None, steps: [breaks_after(20)] })
         defer Shared.release_mutex<Stepping>(move stepping)
-        provide { std.sys.Clock.Fixed, std.sys.MemFs } { assert program_reads(saving(data), stepping).contains("cut") && copies("/kept")? == [] }
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } { assert program_reads(saving(data), stepping).contains("cut") && copies("/kept")? == [] }
     }
 }
 
@@ -393,7 +393,7 @@ test "where there is no room for a file and its blocks, the blocks go first" {
             let space = step * 20
             let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT })
             defer Shared.release_mutex<Stepping>(move stepping)
-            provide { std.sim.SimDisk, std.sys.SimFs } {
+            provide { std.tasks.PoolTasks, std.sim.SimDisk, std.sys.SimFs } {
                 std.sys.Fs.make_dir_all("/kept")?
                 std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space })
                 let got = program_reads(saving(), stepping)
@@ -423,7 +423,7 @@ priv layer BrokenSync: std.sys.Fs needs { std.sys.Fs } {
 test "the blocks go only when the whole file is safe" {
     let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT })
     defer Shared.release_mutex<Stepping>(move stepping)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         provide { BrokenSync } { assert program_reads(saving(), stepping).contains("Keep") }
         assert blocks_in("/kept")? == "0 1 2 3 4" && asked_of(stepping) == "all"
         assert program_reads(saving(), stepping) == TEXT && asked_of(stepping) == ""
@@ -433,7 +433,7 @@ test "the blocks go only when the whole file is safe" {
 test "cleaning removes unfinished downloads, and no copy for them" {
     let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT })
     defer Shared.release_mutex<Stepping>(move stepping)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         assert program_reads(saving(), stepping) == TEXT
         let whole = copies("/kept")?
         put_blocks(TEXT, "v2", [0, 1])?
@@ -451,7 +451,7 @@ test "cleaning removes unfinished downloads, and no copy for them" {
 }
 
 /// Another program reads the whole file as soon as this one has received something.
-priv layer Source.Overtaking(other: Folder, stepping: Shared<Mutex<Stepping>>, done: Shared<Mutex<bool>>): Source needs { std.sys.Clock, std.sys.Fs, Source } {
+priv layer Source.Overtaking(other: Folder, stepping: Shared<Mutex<Stepping>>, done: Shared<Mutex<bool>>): Source needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Source } {
     fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
         Source.fetch(file, known, range, { piece =>
             let goes_on = take(piece)

@@ -166,7 +166,7 @@ priv layer BusyOnce: LoginConnection needs { http.Client, http.ClientStubCtrl } 
 
 test "a file is read although the sign-in service is busy for a moment" {
     for (tries, want) in [(2u32, "hello"), (1, "Input/output error")] {
-        provide { std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(503, [], "")) }), BusyOnce, shunt.Folders([shunt.Folder { retries: shunt.Folder.Retries { tries }, ..data() }]), SignedIn(login(user_file())), shunt.Remote } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(503, [], "")) }), BusyOnce, shunt.Folders([shunt.Folder { retries: shunt.Folder.Retries { tries }, ..data() }]), SignedIn(login(user_file())), shunt.Remote } {
             let got = std.sys.Fs.read_text("/data/f") catch { std.sys.IoError { kind, .. } => kind.message().clone(), std.Malformed { .. } => "not text" }
             assert got == want
             assert (shunt.Control.why("/data/f") is .None) == (want == "hello")

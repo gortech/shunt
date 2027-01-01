@@ -11,7 +11,7 @@ priv fn copies(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoErro
     names
 }
 
-priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, str> needs { std.sys.Clock, std.sys.Fs } {
+priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, str> needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     provide { Folders([folder.clone()]), SavingEvery(1_000), Source.Scripted(server), Remote } {
         match try std.sys.Fs.read("/data/f") {
             .Ok(bytes) => .Ok(std.text.from_utf8(bytes) catch { _ => return .Err("not text") }),
@@ -22,7 +22,7 @@ priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, 
 
 /// With `changed`, the source no longer has the bytes that an earlier run may have kept. Pieces of a
 /// kept file that were lost can then not be fetched any more, and reading them fails.
-priv fn saves_whole(data: Folder.Data, fetch: Folder.Fetch, changed: bool = false) -> bool needs { std.sys.Clock, std.sys.Fs } {
+priv fn saves_whole(data: Folder.Data, fetch: Folder.Fetch, changed: bool = false) -> bool needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let text = pattern(3_000)
     let server = serving("f", text)
     defer Shared.release_mutex<Server>(move server)
@@ -33,7 +33,7 @@ priv fn saves_whole(data: Folder.Data, fetch: Folder.Fetch, changed: bool = fals
     got == .Ok(text.clone()) || (changed && (got == .Ok(newer.clone()) || lost))
 }
 
-priv layer Saving(data: Folder.Data, fetch: Folder.Fetch): std.sim.CutSweepTarget needs { std.sys.Clock, std.sys.Fs } {
+priv layer Saving(data: Folder.Data, fetch: Folder.Fetch): std.sim.CutSweepTarget needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     fn setup() fails { std.sys.IoError } {}
     fn run() fails { std.sys.IoError } {
         if !saves_whole(data, fetch) { fail std.sys.io(.TimedOut, "/kept") }
@@ -44,13 +44,13 @@ priv layer Saving(data: Folder.Data, fetch: Folder.Fetch): std.sim.CutSweepTarge
 test "a power loss while saving never leaves an entry that reads wrong" {
     for data in [Folder.Data.Newest, .Kept] {
         for fetch in [Folder.Fetch.Whole, .Pieces] {
-            let sweep = provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Saving(data, fetch) } { std.sim.sim_fs_cut_sweep()? }
+            let sweep = provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Saving(data, fetch) } { std.sim.sim_fs_cut_sweep()? }
             assert sweep.baseline()
             assert sweep.passed()
             assert sweep.edges() >= if fetch is .Whole { 4 } else { 1 }
             // The sweep tries few ways for a crash to scatter the parts of a file, so try more of them.
             for seed in 0..200 {
-                provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } {
+                provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } {
                     assert saves_whole(data, fetch)
                     std.sim.Disk.crash(seed)
                     assert saves_whole(data, fetch, true)
@@ -65,7 +65,7 @@ test "a later run reads kept files without fetching" {
         let text = pattern(100_000)
         let server = serving("f", text)
         defer Shared.release_mutex<Server>(move server)
-        provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
             assert read_once(stored_in("/a/b/kept", fetch), server) == .Ok(text.clone())
             let before = fetches(server).len()
             assert before > 0
@@ -78,7 +78,7 @@ test "a later run reads kept files without fetching" {
 test "a new version is fetched and the old entry stays" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(stored_in("/kept"), server) == .Ok("one")
         change(server, "f", "two!", "v2")
         assert read_once(stored_in("/kept"), server) == .Ok("two!")
@@ -92,7 +92,7 @@ test "a new version is fetched and the old entry stays" {
 test "entries of different addresses and sources are separate" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(stored_in("/kept"), server) == .Ok("one")
         change(server, "f", "two", "v1")
         assert read_once(Folder { address: "x://z", ..stored_in("/kept") }, server) == .Ok("two")
@@ -105,7 +105,7 @@ test "a file without a version is never written to the folder" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
     change(server, "f", "one", "")
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(stored_in("/kept"), server) == .Ok("one")
         change(server, "f", "two", "")
         assert read_once(stored_in("/kept"), server) == .Ok("two")
@@ -116,7 +116,7 @@ test "a file without a version is never written to the folder" {
 test "a damaged entry is fetched again" {
     let server = serving("f", "the whole file")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(stored_in("/kept"), server) == .Ok("the whole file")
         let path = "/kept/${copies("/kept")?[0]}"
         let good = std.sys.Fs.read(path)?
@@ -135,7 +135,7 @@ test "damaged pieces are fetched again, all in one request" {
     let text = pattern(200_000)
     let server = serving("f", text)
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(stored_in("/kept", .Pieces), server) == .Ok(text.clone())
         // Nothing left, one wrong byte, and a wrong byte in a piece that also lost its end.
         for (wrong, lost) in [(false, 0u64), (true, 0u64), (true, CHECKSUM)] {
@@ -164,7 +164,7 @@ test "saving pieces does not wait for the disk, and saving a whole file does" {
         defer Shared.release_mutex<Server>(move server)
         let count = Shared.new_mutex<u64>(0)
         defer Shared.release_mutex<u64>(move count)
-        provide { std.sys.Clock.Fixed, std.sys.MemFs, Flushes(count) } { assert read_once(stored_in("/kept", fetch), server) is .Ok(_) }
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Flushes(count) } { assert read_once(stored_in("/kept", fetch), server) is .Ok(_) }
         assert (Shared.with_mutex(count) { mut n => n } > 0) == (fetch is .Whole)
     }
 }
@@ -172,7 +172,7 @@ test "saving pieces does not wait for the disk, and saving a whole file does" {
 test "a folder that cannot be written fails the read by name, and kept files still read" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } {
         assert read_once(stored_in("/kept"), server) == .Ok("one")
         change(server, "f", "two", "v2")
         std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1 })
@@ -180,13 +180,13 @@ test "a folder that cannot be written fails the read by name, and kept files sti
         change(server, "f", "one", "v1")
         assert read_once(stored_in("/kept"), server) == .Ok("one")
     }
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         std.sys.Fs.write("/kept", [1])?
         assert read_once(stored_in("/kept"), server) is .Err(text) && text.contains("/kept") && !text.contains("not found")
     }
 }
 
-priv layer Source.Meanwhile(folder: Folder, server: Shared<Mutex<Server>>): Source needs { std.sys.Clock, std.sys.Fs, Source } {
+priv layer Source.Meanwhile(folder: Folder, server: Shared<Mutex<Server>>): Source needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Source } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
     fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
         if read_once(folder, server) != .Ok("same") { fail .BadReply("the second program failed") }
@@ -199,9 +199,9 @@ test "two programs that save the same file at the same time both succeed" {
     let server = serving("f", "same")
     defer Shared.release_mutex<Server>(move server)
     let folder = stored_in("/kept")
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server) } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server) } {
         provide { Source.Meanwhile(folder, server) } {
-            provide { Remote } { assert std.sys.Fs.read_text("/data/f")? == "same" }
+            provide { std.tasks.PoolTasks, Remote } { assert std.sys.Fs.read_text("/data/f")? == "same" }
         }
         assert fetches(server).len() == 2
         assert read_once(folder, server) == .Ok("same")
@@ -237,7 +237,7 @@ test "the bytes of a file without a version are dropped when it is read or close
     let state = new_state()
     defer release_state(move state)
     let folders = checked_folders([data()])?
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
         let fd = open_file(folders, log, state, 0, "open", "/data/f", .Read)?
         assert Shared.with_mutex(state) { mut s => s.kept.len() } == 1
         close_file(log, state, fd)?
@@ -255,7 +255,7 @@ priv layer NoNewFolder: std.sys.Fs needs { std.sys.Fs } {
 test "a keep folder that is gone is not reported as a missing file" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, NoNewFolder } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, NoNewFolder } {
         assert read_once(stored_in("/kept"), server) is .Err(text) && text.contains("/kept")
     }
 }
@@ -264,7 +264,7 @@ test "files can be kept in a folder next to the program" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
     let dir = "shunt-kept-test"
-    provide { std.sys.Clock.Fixed, std.sys.SystemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.SystemFs } {
         defer std.sys.Fs.remove_tree(dir) catch { _ => () }
         assert read_once(stored_in(dir), server) == .Ok("one")
         assert read_once(stored_in(dir), server) == .Ok("one")
@@ -275,7 +275,7 @@ test "files can be kept in a folder next to the program" {
 test "the names of copies tell which file and version they belong to" {
     let server = serving("f", pattern(100_000))
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         for version in ["v1", "v2"] {
             change(server, "f", pattern(100_000), version)
             for fetch in [Folder.Fetch.Whole, .Pieces] { assert read_once(stored_in("/kept", fetch), server) is .Ok(_) }
@@ -320,11 +320,11 @@ test "a local folder is in use from the first question until the layer ends" {
     defer Shared.release_mutex<Server>(move server)
     for which in [Folder.Data.Newest, .Kept, .Recording("/data.lock"), .Locked("/data.lock")] {
         for name in ["f", "none", ""] {
-            provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
+            provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
                 if which is .Locked(_) { let _ = read_once(Folder { data: .Recording("/data.lock"), ..data() }, server) }
                 let folder = Folder { data: which.clone(), ..stored_in("/kept") }
                 provide { Folders([folder.clone()]), Source.Scripted(server) } {
-                    provide { Remote } {
+                    provide { std.tasks.PoolTasks, Remote } {
                         if !name.is_empty() { assert (try std.sys.Fs.read("/data/$name")).is_ok() == (name == "f") }
                         assert Below.is_free("/kept") == name.is_empty()
                         // A second user may come and go.
@@ -345,7 +345,7 @@ test "every lockfile that is used leaves one mark, however its path is written" 
         std.sys.Fs.make_dir_all("/a/b")?
         let recording: Vec<Folder> = []
         for (i, path) in [(0u64, "/a/one.lock"), (1, "/a//one.lock"), (2, "/a/b/../one.lock"), (3, "/a/two.lock")] { recording.push(Folder { path: "/data$i", data: .Recording(path.clone()), ..stored_in("/kept") }) }
-        provide { Folders(recording.clone()), Source.Scripted(server), Remote } {
+        provide { std.tasks.PoolTasks, Folders(recording.clone()), Source.Scripted(server), Remote } {
             for i in 0..4 { assert std.sys.Fs.read_text("/data$i/f")? == "one" }
         }
         assert Below.others("/kept") == marks_and(["/a/one.lock", "/a/two.lock"])
@@ -379,11 +379,11 @@ test "a local folder that may only be read still gives what is in it, and is hel
     let locked = Folder { data: .Locked("/data.lock"), ..stored_in("/kept") }
     for code in [std.os.EROFS, std.os.EACCES, std.os.EPERM] {
         for held in [true, false] {
-            provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
+            provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
                 assert read_once(Folder { data: .Recording("/data.lock"), ..locked.clone() }, server) == .Ok("one")
                 if !held { std.sys.Fs.remove("/kept/in_use.lock")? }
                 for entry in std.sys.Fs.list("/kept")? { if entry.name.ends_with(".lockfile") { std.sys.Fs.remove("/kept/${entry.name}")? } }
-                provide { ReadOnly(code), Folders([locked.clone()]), Remote } {
+                provide { std.tasks.PoolTasks, ReadOnly(code), Folders([locked.clone()]), Remote } {
                     assert std.sys.Fs.read_text("/data/f")? == "one"
                     assert Below.is_free("/kept") == !held
                 }
@@ -406,7 +406,7 @@ test "a program that cannot mark its lockfile fails, and does not keep the local
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
-        provide { NoMarks, Folders([Folder { data: .Recording("/data.lock"), ..stored_in("/kept") }]), Source.Scripted(server), Remote } {
+        provide { std.tasks.PoolTasks, NoMarks, Folders([Folder { data: .Recording("/data.lock"), ..stored_in("/kept") }]), Source.Scripted(server), Remote } {
             assert (try std.sys.Fs.read("/data/f")).is_err() && Below.is_free("/kept") && requests(server) == 0
             assert Below.others("/kept") == ["in_use.lock"]
         }

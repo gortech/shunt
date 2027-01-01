@@ -314,7 +314,7 @@ test "a source that only reads cannot have a writable folder" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
     let why = try {
-        provide { std.sys.MemFs, Folders([Folder { writes: .Add, ..data() }]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } { "started" }
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { writes: .Add, ..data() }]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } { "started" }
     } catch { Folder.Error { path, why } => "$path: $why" }
     assert why == "/data: it is writable, but the source `far` can only read"
 }
@@ -361,7 +361,7 @@ test "each folder is checked for its own level and tells it" {
     defer Shared.release_mutex<Server>(move server)
     checking(server, .Ok(Writer.Checks { replacing: true, deleting: false }))
     let folders: Vec<Folder> = [Folder { writes: .Add, ..data() }, Folder { path: "/more", writes: .Delete, strict: false, ..data() }, Folder { path: "/read", ..data() }]
-    provide { std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         assert Shared.with_mutex(server) { mut s => s.writer.asked.clone() } == [Folder.Level.Add, .Delete]
         assert Control.abilities("/data")?.writes is .Add
         assert Control.abilities("/more/x")?.writes is .Delete

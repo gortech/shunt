@@ -57,7 +57,7 @@ test "what another server refuses without the keys is not about the file" {
     for (config, sure) in [(at_service(), false), (Config { endpoint: .Some("https://s3.test") }, true)] {
         for (status, reason) in [(403u16, "AccessDenied"), (404, "NoSuchKey")] {
             provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
-                provide { shunt.Folders([folder.clone()]), Source("s3", Config { redirects: true, ..config.clone() }), shunt.Remote } {
+                provide { std.tasks.PoolTasks, shunt.Folders([folder.clone()]), Source("s3", Config { redirects: true, ..config.clone() }), shunt.Remote } {
                     redirecting(refusal(status, reason))
                     let there = try std.sys.Fs.exists("/data/f")
                     if sure { assert there == .Ok(false) } else {

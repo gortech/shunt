@@ -16,7 +16,7 @@ test "locks keep the parts of a program apart, as on a disk" {
     }
     let server = serving_all([("f", "abc")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         let got = try { provide { Unsent(changes.inside()) } { locking("/data/f", steps)? } }
         discard(move changes)

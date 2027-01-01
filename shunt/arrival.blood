@@ -5,7 +5,7 @@ namespace shunt
 
 /// The bytes of `range`, or the whole file without one, all at the version in `known`. With `all`, it goes on from the
 /// blocks that are there, and saves the others.
-priv fn receive(folder: Folder, all: Option<Unfinished>, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched needs { std.sys.Fs, std.sys.Clock, Source } fails { Source.Error, std.sys.IoError } {
+priv fn receive(folder: Folder, all: Option<Unfinished>, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Source.Error, std.sys.IoError } {
     let .Some(blocks) = all else { return get_part(folder, file, known, range, .None)? }
     let there: Map<u64, Vec<u8>> = Map.new()
     let gaps: Vec<Source.Range> = []

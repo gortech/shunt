@@ -90,7 +90,7 @@ priv fn piece_size(fetch: Folder.Fetch, known: Source.Described) -> u64 {
     }
 }
 
-priv fn begin(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, move found: Found) -> Opened needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn begin(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, move found: Found) -> Opened needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let folder: view Folder = folders.list[found.folder]
     if folder.fetch is .Pieces && found.known.version is .None { fail refuse(log, op, path, folder.source, .NoVersion, std.os.EIO) }
     let opened = Opened { folder: found.folder, path: path.clone(), file: found.file, known: found.known, key: "", since: found.since }
@@ -116,13 +116,13 @@ priv fn begin(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mu
 
 /// Fetches a whole file whose fingerprint is not known yet, keeps it and notes it. The bytes are
 /// kept first: a note without them could name a version that nobody has any more.
-priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, noted: bool) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, noted: bool) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let note = fetch_first(folder, log, state, op, mut opened, noted)?
     note_down(folder, log, state, op, opened.path, opened.file, note, opened.since)?
 }
 
 /// Fetches a whole file, keeps it and returns its note. `opened` then has its fingerprint.
-priv fn fetch_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, noted: bool) -> Note needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn fetch_first(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, noted: bool) -> Note needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let known = opened.known.clone()
     let bytes: Vec<u8> = if known.size == 0 { [] } else {
         try {
@@ -166,7 +166,7 @@ priv fn finish(state: Shared<Mutex<State>>, opened: Opened) {
 
 /// Appends up to `len` bytes from `at` to `into`: fewer only at the end of the file. A failure
 /// leaves `into` as it was. Up to `extra` bytes more may be fetched and kept for the next read.
-priv fn read_range(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, at: u64, len: u64, extra: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_range(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, at: u64, len: u64, extra: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let size = opened.known.size
     if at >= size { return 0 }
     let end = at + std.num.min(len, size - at)
@@ -188,7 +188,7 @@ priv fn read_range(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
 /// it stopped. The request covers the missing pieces up to `end`, and `extra` bytes more, but stops at
 /// a kept piece. No lock is held while the source answers, so two first reads may both fetch the same
 /// pieces.
-priv fn copy_next(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, pos: u64, end: u64, extra: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn copy_next(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, pos: u64, end: u64, extra: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let piece = piece_size(folder.fetch, opened.known)
     let size = opened.known.size
     let start = pos - pos % piece
@@ -231,14 +231,14 @@ priv fn copy_piece(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<
     }
 }
 
-priv fn fetch_for(folder: Folder, state: Shared<Mutex<State>>, opened: Opened, range: Option<Source.Range>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { Source.Error, std.sys.IoError } {
+priv fn fetch_for(folder: Folder, state: Shared<Mutex<State>>, opened: Opened, range: Option<Source.Range>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Source.Error, std.sys.IoError } {
     if opened.sha256 is .Some(_) { return fetch_noted(folder, state, opened.file, opened.known, opened.sha256)? }
     fetch_checked(folder, if range is .None { unfinished(folder, state, opened.file, opened.known) } else { .None }, opened.file, opened.known, range)?
 }
 
 /// Fetches a whole file that has a note. When the noted version is gone, the current one will do
 /// if the fingerprint shows that its bytes are the same.
-priv fn fetch_noted(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, known: Source.Described, sha256: Option<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { Source.Error, std.sys.IoError } {
+priv fn fetch_noted(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, known: Source.Described, sha256: Option<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Source.Error, std.sys.IoError } {
     if known.version is .None { return fetch_current(folder, state, file, known, sha256)? }
     let all = unfinished(folder, state, file, known)
     let bytes = fetch_checked(folder, all, file, known, .None) catch {
@@ -251,7 +251,7 @@ priv fn fetch_noted(folder: Folder, state: Shared<Mutex<State>>, file: Source.Pl
     expected(all, move bytes, sha256)?
 }
 
-priv fn fetch_current(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, known: Source.Described, sha256: Option<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { Source.Error, std.sys.IoError } {
+priv fn fetch_current(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, known: Source.Described, sha256: Option<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Source.Error, std.sys.IoError } {
     let now = ask_again(folder) { => try Source.describe(file) }?
     if now.size != known.size { fail .Changed }
     let all = unfinished(folder, state, file, now)
@@ -351,7 +351,7 @@ priv fn next_wait_ms(retries: Folder.Retries, own_wait: u64, failure: Source.Err
 priv fn in_a_hurry(folder: Folder) -> Folder { Folder { retries: Folder.Retries { server_wait: .Ignored, ..folder.retries }, ..folder.clone() } }
 
 /// Saves what has arrived of a whole file in the blocks of `all`, so that a later run can go on from there.
-priv fn fetch_checked(folder: Folder, all: Option<Unfinished>, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { Source.Error, std.sys.IoError } {
+priv fn fetch_checked(folder: Folder, all: Option<Unfinished>, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Source.Error, std.sys.IoError } {
     try {
         let got = receive(folder, all, file, known, range)?
         if range is .None { ask_again(folder) { => try Source.verify(file, known, got.checksum, got.bytes) }? }
@@ -368,7 +368,7 @@ priv fn fetch_checked(folder: Folder, all: Option<Unfinished>, file: Source.Plac
 }
 
 /// For bytes that no program reads, only shunt.
-priv fn fetch_unsaved(folder: Folder, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { Source.Error } {
+priv fn fetch_unsaved(folder: Folder, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Source.Error } {
     fetch_checked(folder, .None, file, known, range) catch {
         // Only saving fails like this.
         std.sys.IoError { kind, .. } => fail .Unreachable(kind.message()),
@@ -437,7 +437,7 @@ priv fn close_file(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: u32
 
 /// Reads from an open file. A program that reads in order, with small gaps, gets extra bytes fetched, but never more
 /// than it has read in order so far, so jumping around costs nothing and stopping early wastes little.
-priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let opened = opened_as(log, state, op, fd)?
     let extra: u64 = 0
     Shared.with_mutex(state) { mut s =>
@@ -466,7 +466,7 @@ priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
 /// Reads on from where the last such read ended. The position moves before the read, so two
 /// threads that share a descriptor get different bytes. It moves back when the read fails, unless
 /// another thread has read on since: moving back then would give that thread's bytes twice.
-priv fn read_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32, max_bytes: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32, max_bytes: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let n = std.num.min(max_bytes, std.sys.READ_SPARE)
     // An unknown descriptor fails in [[read_fd]].
     let size = Shared.with_mutex(state) { mut s => size_of(s, fd) }

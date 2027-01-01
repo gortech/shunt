@@ -14,7 +14,7 @@ test "only the source that has the token sends it" {
             http.StubRoute.any(.Any, sized([("ETag", "\"v1\"")])?),
         ],
     }
-    provide { std.sys.MemFs, http.Client.Stub(move config), shunt.Folders(folders), Source("open", Config {}), Source("private", Config { token: .Some(std.Redacted.new("secret")) }), std.sys.Clock.Fixed, shunt.Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, http.Client.Stub(move config), shunt.Folders(folders), Source("open", Config {}), Source("private", Config { token: .Some(std.Redacted.new("secret")) }), std.sys.Clock.Fixed, shunt.Remote } {
         for (path, token) in [("/open", "none"), ("/private", "Bearer secret")] {
             http.ClientStubCtrl.clear_requests()
             assert std.sys.Fs.exists("$path/f")?
@@ -28,7 +28,7 @@ test "only the source that has the token sends it" {
 
 test "a token that cannot be sent is not shown" {
     let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "https://h.test" }]
-    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders(folders), Source("web", Config { token: .Some(std.Redacted.new("sec\nret")) }), std.sys.Clock.Fixed, shunt.Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders(folders), Source("web", Config { token: .Some(std.Redacted.new("sec\nret")) }), std.sys.Clock.Fixed, shunt.Remote } {
         let got = try std.sys.Fs.read("/data/f")
         assert got.is_err()
         let told = "${shunt.Control.last_causes(1)}"
@@ -52,7 +52,7 @@ test "a redirect to another host does not take the token along" {
 test "a refused token is never a missing file" {
     for (status, forbidden_is_missing) in [(401u16, false), (401u16, true), (403u16, false)] {
         let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "https://h.test", forbidden_is_missing }]
-        provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(status, [], "")?) }), shunt.Folders(folders), Source("web", Config { token: .Some(std.Redacted.new("old")) }), std.sys.Clock.Fixed, shunt.Remote } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(status, [], "")?) }), shunt.Folders(folders), Source("web", Config { token: .Some(std.Redacted.new("old")) }), std.sys.Clock.Fixed, shunt.Remote } {
             match try std.sys.Fs.read("/data/f") {
                 .Ok(_) => assert false,
                 .Err(e) => if status == 401 { assert e.kind is .Other { .. } } else { assert e.kind is .Denied },
@@ -73,7 +73,7 @@ test "a file is found once the token is right" {
         for (token, status) in [("old", 401u16), ("new", 200u16)] {
             let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "https://h.test", keep: .Folder("/kept"), data: .Kept, forbidden_is_missing: true }]
             let answer = reply(status, [("Content-Length", "9"), ("ETag", "\"v1\"")], "")?
-            provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(move answer) }), shunt.Folders(folders), Source("web", Config { token: .Some(std.Redacted.new(token.clone())) }), std.sys.Clock.Fixed, shunt.Remote } {
+            provide { std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig { default_reply: .Some(move answer) }), shunt.Folders(folders), Source("web", Config { token: .Some(std.Redacted.new(token.clone())) }), std.sys.Clock.Fixed, shunt.Remote } {
                 let there = try std.sys.Fs.exists("/data/f")
                 if status == 200 { assert there == .Ok(true) } else { assert there.is_err() }
             }

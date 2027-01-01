@@ -29,11 +29,11 @@ test "S3 and Google follow the rules for changes" {
     let bucket = new_bucket([])
     defer Shared.release_mutex<Bucket>(move bucket)
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), BucketServer(bucket) } {
-        provide { Around(fake_bucket("s3")) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.s3.Source("s3", amazon()) } {
+        provide { std.tasks.PoolTasks, Around(fake_bucket("s3")) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.s3.Source("s3", amazon()) } {
             assert broken_writing_rules("s3", "s3://b", false) == ""
             assert broken_set_rules("s3", "s3://b", false) == ""
         } }
-        provide { Around(fake_bucket("google")) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.gcs.Source("gcs", from_token("t")) } {
+        provide { std.tasks.PoolTasks, Around(fake_bucket("google")) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.gcs.Source("gcs", from_token("t")) } {
             assert broken_writing_rules("gcs", "gs://b", false) == ""
             assert broken_set_rules("gcs", "gs://b", false) == ""
         } }
@@ -54,7 +54,7 @@ test "every byte of a file arrives, under an odd name" {
     defer Shared.release_mutex<Bucket>(move bucket)
     let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/s3", source: "s3", address: "s3://b", writes: .Delete }, shunt.Folder { path: "/gcs", source: "gcs", address: "gs://b", writes: .Delete }]
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { Buckets(bucket), shunt.Folders(folders), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("gcs", from_token("t")), shunt.Remote } {
+        provide { std.tasks.PoolTasks, Buckets(bucket), shunt.Folders(folders), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("gcs", from_token("t")), shunt.Remote } {
             for top in ["/s3", "/gcs"] {
                 let name = "a folder/é #%41?&+${top[1..]}"
                 std.sys.Fs.write("$top/$name", odd_bytes())?
@@ -144,6 +144,7 @@ test "a program writes through several sources of every kind" {
     }
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } {
         provide {
+            std.tasks.PoolTasks
             Buckets(bucket)
             shunt.Folders(folders)
             shunt.s3.Source("one", amazon())

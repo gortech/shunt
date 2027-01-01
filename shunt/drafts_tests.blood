@@ -66,7 +66,7 @@ test "a file that a set changes at any place is like a plain list of bytes" {
             let server = with_large("f", bytes)
             defer Shared.release_mutex<Server>(move server)
             if !large { writing(server) { mut w => w.checks = .Ok(Writer.Checks { replacing: true, deleting: true }) } }
-            provide { std.sys.MemFs, Folders([Folder { keep: keep.clone(), fetch, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { keep: keep.clone(), fetch, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
                 let changes = start()
                 errdefer discard(move changes)
                 provide { Unsent(changes.inside()) } {
@@ -86,7 +86,7 @@ test "a file that a set changes at any place is like a plain list of bytes" {
 test "only what a program needs of a large file is downloaded" {
     let server = with_large("f", numbered(40 * PIECE + 10))
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([Folder { fetch: .Pieces, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { fetch: .Pieces, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         errdefer discard(move changes)
         provide { Unsent(changes.inside()) } {
@@ -116,7 +116,7 @@ test "a large file that others change while a set works on it is never a mix of 
     let old = numbered(5 * PIECE)
     let server = with_large("f", old)
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([Folder { fetch: .Pieces, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { fetch: .Pieces, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         errdefer discard(move changes)
         provide { Unsent(changes.inside()) } {
@@ -140,7 +140,7 @@ test "a large file that others change while a set works on it is never a mix of 
 test "what a set saw of a large file counts for opening it" {
     let server = with_large("f", numbered(5 * PIECE))
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([Folder { fetch: .Pieces, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { fetch: .Pieces, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         errdefer discard(move changes)
         provide { Unsent(changes.inside()) } {
@@ -162,7 +162,7 @@ test "a changed file is copied between folders that keep it in different ways" {
             let server = with_large("f", plain)
             defer Shared.release_mutex<Server>(move server)
             if !large { writing(server) { mut w => w.checks = .Ok(Writer.Checks { replacing: true, deleting: true }) } }
-            provide { std.sys.MemFs, Folders([Folder { keep: one.clone(), ..open_to(.Replace) }, Folder { path: "/other", address: "x://z", keep: other.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { keep: one.clone(), ..open_to(.Replace) }, Folder { path: "/other", address: "x://z", keep: other.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
                 let changes = start()
                 errdefer discard(move changes)
                 provide { Unsent(changes.inside()) } {
@@ -185,7 +185,7 @@ test "a copy of a file that was made longer can be written anywhere" {
             let server = with_large("f", numbered(3 * PIECE))
             defer Shared.release_mutex<Server>(move server)
             if !large { writing(server) { mut w => w.checks = .Ok(Writer.Checks { replacing: true, deleting: true }) } }
-            provide { std.sys.MemFs, Folders([Folder { keep: keep.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { keep: keep.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
                 let changes = start()
                 errdefer discard(move changes)
                 provide { Unsent(changes.inside()) } {

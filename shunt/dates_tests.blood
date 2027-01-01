@@ -7,7 +7,7 @@ priv fn date(server: Shared<Mutex<Server>>, modified: Option<std.time.Timestamp>
 }
 
 /// The date that a later run sees, in seconds, or why there is none.
-priv fn date_in(folder: Folder, server: Shared<Mutex<Server>>) -> str needs { std.sys.Clock, std.sys.Fs } {
+priv fn date_in(folder: Folder, server: Shared<Mutex<Server>>) -> str needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     provide { Folders([folder.clone()]), Source.Scripted(server), Remote } {
         let got = try { let _ = std.sys.Fs.read("/data/f")?; std.sys.Fs.stat("/data/f")?.modified.ns / 1_000_000_000 }
         match got { .Ok(s) => "$s", .Err(_) => "${last()}" }
@@ -19,7 +19,7 @@ test "a file has the date that its source gives, and everything else that of 197
     defer Shared.release_mutex<Server>(move server)
     for given in [Option<std.time.Timestamp>.Some(seconds(1_675_463_550)), .None] {
         date(server, given)
-        provide { std.sys.MemFs, Folders([Folder { listing: true, ..data() }]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { listing: true, ..data() }]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
             let want = given ?? seconds(0)
             let path = std.path.OsPath.from_str("/data/a/f")
             let fd = std.sys.Fs.open("/data/a/f", .Read)?
@@ -36,7 +36,7 @@ test "a kept file keeps its date, and a new date alone is no change" {
             let server = serving("f", "one")
             defer Shared.release_mutex<Server>(move server)
             date(server, .Some(seconds(100)))
-            provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+            provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
                 for (which, lasts) in [(Folder.Data.Recording("/data.lock"), true), (.Kept, keep is .Folder(_)), (.Newest, false)] {
                     date(server, .Some(seconds(100)))
                     let folder = Folder { fetch, keep: keep.clone(), data: which.clone(), ..data() }
@@ -55,7 +55,7 @@ test "a kept file keeps its date, and a new date alone is no change" {
 test "a new date neither fetches a file again nor makes it another one" {
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let before = std.sys.Fs.stat("/data/f")?
         let _ = std.sys.Fs.read("/data/f")?
         date(server, .Some(seconds(200)))

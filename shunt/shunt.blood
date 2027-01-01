@@ -8,7 +8,7 @@ namespace shunt
 ///
 /// Every operation is written out. Forwarding the rest with `..` would send any operation that
 /// is forgotten here, or added to Blood later, to the real disk.
-pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Clock, FolderList, Source, Writer } fails { Folder.Error } {
+pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, FolderList, Source, Writer } fails { Folder.Error } {
     let folders: CheckedFolders = usable_folders()?
     let log: Shared<Mutex<Log>> = new_log()
     let state: Shared<Mutex<State>> = state_for(folders)
@@ -177,13 +177,13 @@ priv fn record_seen(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex
     if folder.data is .Recording(_) { note_down(folder, log, state, op, path, found.file, unhashed(found.known), found.since)? }
 }
 
-priv fn read_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let into = std.bytes.Bytes.new()
     read_file_into(folders, log, state, set, op, path, mut into)?
     std.bytes.Bytes.into_vec(move into)
 }
 
-priv fn read_file_into(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, mut into: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_file_into(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, mut into: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     loop {
         match view_for_program(folders, log, state, set, op, path)? {
             .File(found) => {
@@ -197,19 +197,19 @@ priv fn read_file_into(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: 
     }
 }
 
-priv fn read_found(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, move found: Found, mut into: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_found(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, move found: Found, mut into: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let opened = begin(folders, log, state, op, path, move found)?
     defer finish(state, opened)
     let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, 0, mut into)?
 }
 
-priv fn open_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> u32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn open_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> u32 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let fd = knowing_missing(folders, state, set, path) { => try open_as(folders, log, state, set, op, path, how) }?
     forget_opens(log, path)
     fd
 }
 
-priv fn open_as(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> u32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn open_as(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> u32 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let access = access_of(how)
     if (access.writes || access.creates) && find(folders, path) is .File { .. } { return open_draft(folders, log, state, set, op, path, access)? }
     let found = match view(folders, log, state, set, op, path)? {
@@ -229,7 +229,7 @@ priv fn open_as(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
     register(state, move opened)
 }
 
-priv fn read_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let into = std.bytes.Bytes.new()
     let _ = read_fd(folders, log, state, op, fd, 0, std.u64.MAX, mut into)?
     std.bytes.Bytes.into_vec(move into)

@@ -66,7 +66,7 @@ priv fn is_whole_copy(state: Shared<Mutex<State>>, load: Load, base: Base) -> bo
 }
 
 /// Some bytes of a file that is on its way.
-priv fn bytes_at(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, path: str, load: Load, range: Source.Range) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { Cause.Why } {
+priv fn bytes_at(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, path: str, load: Load, range: Source.Range) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Cause.Why } {
     match load {
         .Bytes(bytes) => bytes[range.from..range.from + range.len].to_vec(),
         .Draft(id) => {
@@ -80,7 +80,7 @@ priv fn bytes_at(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, 
 }
 
 /// The bytes that the base has there, or `.None` if it ends before.
-priv fn base_bytes(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, base: Base, range: Source.Range) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Clock, Source } fails { Cause.Why } {
+priv fn base_bytes(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, base: Base, range: Source.Range) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Cause.Why } {
     if range.from + range.len > base.file.known.size { return .None }
     let into = std.bytes.Bytes.new()
     let _ = quietly { log => try read_range(folders, log, state, op, base.file, range.from, range.len, 0, mut into) }?
@@ -107,7 +107,7 @@ priv fn check_is_there(folder: Folder, file: Source.Place, known: Source.Describ
 
 /// Whether the file at the source has this content already. It looks no further than the first difference.
 /// `known` is as long as the content.
-priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, folder: Folder, op: str, path: str, load: Load, upload: Writer.Upload, known: Source.Described) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
+priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, folder: Folder, op: str, path: str, load: Load, upload: Writer.Upload, known: Source.Described) -> bool needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { Cause.Why } {
     let base = base_of_load(state, load)
     if base is .Some(old) && object_key(old.file.file) == object_key(upload.file) && same_bytes(old.file.known, known) {
         for i in 0..upload.count() {
@@ -136,7 +136,7 @@ priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, f
 }
 
 /// Brings one part to the source, and returns what the source calls it.
-priv fn bring_part(folders: CheckedFolders, state: Shared<Mutex<State>>, all: Sending, i: u64) -> str needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
+priv fn bring_part(folders: CheckedFolders, state: Shared<Mutex<State>>, all: Sending, i: u64) -> str needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { Cause.Why } {
     let folder: view Folder = folders.list[all.folder]
     let range = all.upload.range(i)
     let bytes: Option<Vec<u8>> = .None
@@ -157,7 +157,7 @@ priv fn bring_part(folders: CheckedFolders, state: Shared<Mutex<State>>, all: Se
 }
 
 /// Finishes the upload, or removes its parts.
-priv fn end_upload(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, all: Sending, sent: Vec<Result<str, Cause.Why>>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+priv fn end_upload(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, all: Sending, sent: Vec<Result<str, Cause.Why>>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { std.sys.IoError } {
     let folder: view Folder = folders.list[all.folder]
     let names: Vec<str> = []
     for answer in sent {
@@ -215,7 +215,7 @@ priv fn finish_once(upload: Writer.Upload, names: Vec<str>, mut is_sent: bool) -
 }
 
 /// The fingerprint of the content, if a later read asks for it and nothing has to be downloaded for it.
-priv fn sum_of(folders: CheckedFolders, state: Shared<Mutex<State>>, folder: Folder, op: str, path: str, load: Load, size: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock, Source } {
+priv fn sum_of(folders: CheckedFolders, state: Shared<Mutex<State>>, folder: Folder, op: str, path: str, load: Load, size: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } {
     if !remembers(folder) || folder.fetch is .Pieces { return .None }
     if base_of_load(state, load) is .Some(base) && !base.is_here { return if is_whole_copy(state, load, base) { base.file.sha256.clone() } else { .None } }
     let sum = std.crypto.Sha256.new()

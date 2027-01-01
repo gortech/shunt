@@ -68,11 +68,11 @@ priv fn upload_to_hub(from: str, name: str) needs { std.sys.Env, std.sys.Process
     let _ = std.sys.Process.run(command)?
 }
 
-priv fn ask_hub(folder: shunt.Folder, config: shunt.hf.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
+priv fn ask_hub(folder: shunt.Folder, config: shunt.hf.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock, std.tasks.Tasks } {
     provide { shunt.Folders([folder.clone()]), shunt.hf.Source("hub", config), shunt.Remote } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
 
-priv fn report(token: str, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
+priv fn report(token: str, data: shunt.Folder.Data) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock, std.tasks.Tasks } {
     let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/data", source: "hub", address: "hf://datasets/${hugging_face("REPO")}", data: data.clone(), forbidden_is_missing: true },
     ]

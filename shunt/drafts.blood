@@ -533,7 +533,7 @@ priv enum Stretch {
 /// Appends up to `len` bytes from `at` to `into`: fewer only at the end. `.None` when the draft is gone,
 /// because another task has saved or removed the file. A failure leaves `into` as it was. Up to `extra` bytes
 /// more may be fetched for the next read.
-priv fn read_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64, at: u64, len: u64, extra: u64, mut into: std.bytes.Bytes) -> Option<u64> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64, at: u64, len: u64, extra: u64, mut into: std.bytes.Bytes) -> Option<u64> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let before = into.len()
     let pos = at
     loop {
@@ -639,7 +639,7 @@ priv fn cut_pieces(mut draft: Draft, size: u64) {
 }
 
 /// The bytes of a draft that is open or on its way, so that it can only be gone with its set.
-priv fn draft_bytes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn draft_bytes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, id: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let into = std.bytes.Bytes.new()
     let got = read_draft(folders, log, state, op, path, id, 0, std.u64.MAX, 0, mut into)?
     if got is .None { fail set_is_over(log, op, path) }
@@ -657,7 +657,7 @@ priv fn local_of(state: Shared<Mutex<State>>, id: u64) -> Option<str> {
 priv fn draft_size(s: State, id: u64) -> u64 { if s.drafts.get_view(id) is .Some(draft) { draft.size } else { 0 } }
 
 /// Makes a piece the draft's own, for a write that does not cover all of it. The caller has the draft's turn.
-priv fn own_piece(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, id: u64, i: u64) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn own_piece(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, id: u64, i: u64) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let base = Shared.with_mutex(state) { mut s =>
         if s.drafts.get_view(id) is .Some(draft) && !draft.own.contains(i) && draft.base is .Some(old) && old.len > i * PIECE { Option<Base>.Some(old.clone()) } else { Option<Base>.None }
     }
@@ -683,7 +683,7 @@ priv fn keep_written(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: s
 }
 
 /// Writes at `at`, or at the end.
-priv fn write_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, id: u64, at: Option<u64>, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn write_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, opened: Opened, id: u64, at: Option<u64>, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     // Without any bytes, a position after the end must not make the file longer.
     if bytes.len == 0 { return }
     let now = std.sys.Clock.wall()

@@ -64,7 +64,7 @@ test "a refreshed file can be read without the source, and a file that was never
             for (text, version) in [("older", "v1"), ("newer!", "v2")] {
                 change(server, "f", text, version)
                 provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Folders([folder.clone()]), Source.Scripted(server), Remote } { assert refresh("/data/f") == [] }
-                provide { std.sys.Clock.Fixed } { assert offline(later) == text }
+                provide { std.tasks.PoolTasks, std.sys.Clock.Fixed } { assert offline(later) == text }
             }
         }
     }
@@ -338,7 +338,7 @@ test "refreshing keeps the fingerprint that another program added meanwhile" {
         defer release_state(move mine)
         defer release_state(move other)
         let folder = Folder { data: which.clone(), ..stored_in("/kept", .Pieces) }
-        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             let _ = read_file(checked_folders([folder.clone()])?, log, mine, 0, "read", "/data/f")?
             let _ = read_file(checked_folders([Folder { fetch: .Whole, ..folder.clone() }])?, log, other, 0, "read", "/data/f")?
             date(server, .Some(seconds(200)))
@@ -361,7 +361,7 @@ test "refreshing also replaces what another program noted meanwhile" {
         defer release_state(move other)
         defer release_state(move later)
         let folders = checked_folders([folder.clone()])?
-        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             assert read_file(folders, log, mine, 0, "read", "/data/f")? == std.bytes.of_str("one")
             change(server, "f", "two", "v2")
             assert refresh_path(folders, log, other, "/data/f") is .None
@@ -415,7 +415,7 @@ test "a file that is open stays at its version, and does not bring it back" {
 }
 
 /// The file changes and is refreshed while its old bytes are on the way.
-priv layer Source.RefreshedMeanwhile(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, std.sys.Clock, Source } {
+priv layer Source.RefreshedMeanwhile(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } {
     fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
         Source.fetch(file, known, range, take)?
         if known.version == .Some("v1") { refresh_now(folders, state, server) }
@@ -432,7 +432,7 @@ test "a first read that a refresh overtakes gives one version or fails, and the 
         let state = new_state()
         defer release_state(move state)
         let folders = checked_folders([folder.clone()])?
-        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             provide { Source.RefreshedMeanwhile(folders, state, server) } {
                 match try read_file(folders, log, state, 0, "read", "/data/f") {
                     .Ok(bytes) => assert bytes == std.bytes.of_str("older") && folder.fetch is .Pieces,
@@ -459,7 +459,7 @@ test "a program that only refreshes uses the local folder like any other" {
 }
 
 /// Refreshes the file at the moment when its note, or the lockfile, was just read.
-priv layer RefreshedWhileReading(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): std.sys.Fs needs { std.sys.Fs, std.sys.Clock, Source } {
+priv layer RefreshedWhileReading(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): std.sys.Fs needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } {
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
         let bytes = std.sys.Fs.read(path)?
         if path.ends_with(".note") { refresh_now(folders, state, server) }
@@ -473,7 +473,7 @@ priv layer RefreshedWhileReading(folders: CheckedFolders, state: Shared<Mutex<St
     ..
 }
 
-priv fn refresh_now(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>) needs { std.sys.Fs, std.sys.Clock, Source } {
+priv fn refresh_now(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } {
     change(server, "f", "newer", "v2")
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
@@ -490,7 +490,7 @@ test "a refresh is not undone by a task that has just read the old note" {
         let state = new_state()
         defer release_state(move state)
         let folders = checked_folders([folder.clone()])?
-        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             assert read_once(folder, server) == .Ok("older")
             provide { RefreshedWhileReading(folders, state, server) } {
                 assert stat_path(folders, log, state, 0, "stat", "/data/f")?.len == 5
@@ -543,7 +543,7 @@ test "a folder that cannot be listed now stays as it was" {
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             for path in ["/data", "/data/sub"] { assert list_folder(folders, log, state, "list", path)?.len() == 1 }
             for path in ["/data", "/data/sub"] {
-                provide { Unlisted } { assert refresh_path(folders, log, state, path) is .Some(cause) && cause.why == .Source(.Forbidden) }
+                provide { std.tasks.PoolTasks, Unlisted } { assert refresh_path(folders, log, state, path) is .Some(cause) && cause.why == .Source(.Forbidden) }
                 assert list_folder(folders, log, state, "list", path)?.len() == 1 && path_exists(folders, log, state, 0, "exists", "/data/sub/in")?
             }
         }
@@ -564,7 +564,7 @@ test "everything below a folder is not refreshed when the lockfile is damaged" {
 }
 
 /// As soon as the lock on the notes is free, another task refreshes the file.
-priv layer RefreshedAfterUnlock(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>, saved: Shared<Mutex<bool>>): std.sys.Fs needs { std.sys.Fs, std.sys.Clock, Source } {
+priv layer RefreshedAfterUnlock(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>, saved: Shared<Mutex<bool>>): std.sys.Fs needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } {
     fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
         std.sys.Fs.rename_os(from, to)?
         // The next thing that is closed is the lock.
@@ -591,7 +591,7 @@ test "of two tasks that refresh one file, the later one has the last word" {
         let saved = Shared.new_mutex<bool>(false)
         defer Shared.release_mutex<bool>(move saved)
         let folders = checked_folders([folder])?
-        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             assert read_file(folders, log, state, 0, "read", "/data/f")? == std.bytes.of_str("older")
             change(server, "f", "between", "v1.5")
             provide { RefreshedAfterUnlock(folders, state, server, saved) } { assert refresh_path(folders, log, state, "/data/f") is .None }

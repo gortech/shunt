@@ -8,7 +8,7 @@ test "a program learns why a file failed, and what failed last" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
     Shared.with_mutex(server) { mut s => s.refuses.insert("a.db", .Busy { why: "status 503", wait_s: .Some(400) }) }
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         assert told().is_empty()
         assert std.sys.Fs.read_text("/data/f")? == "abc"
         assert Control.why("/data/f") is .None
@@ -32,7 +32,7 @@ priv fn why_not_opened(path: str) -> Option<Cause.Why> needs { std.sys.Fs, Contr
 test "once a file was opened, it does not count that opening it has failed before" {
     let server = serving_all([("f", "abc"), ("g", "abc")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         assert why_not_opened("/data/f") is .Some(.ReadOnly)
         assert kind_of(try std.sys.Fs.remove("/data/f")) is .Some(_)
         // As SQLite does it.
@@ -48,7 +48,7 @@ test "once a file was opened, it does not count that opening it has failed befor
 test "the path in a file error finds its cause, however it is written" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let fd = std.sys.Fs.open("/data//f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         let into = std.bytes.Bytes.new()
@@ -91,7 +91,7 @@ test "files that fail at the same time keep their own causes" {
 test "the oldest causes are forgotten, and never mixed up" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         for i in 0..REMEMBERED + 1 { assert !std.sys.Fs.exists("/data/$i")? }
         assert Control.why("/data/0") is .None
         for i in [1u64, 2, REMEMBERED - 1, REMEMBERED] { assert Control.why("/data/$i") is .Some(cause) && cause.path == "/data/$i" }
@@ -104,7 +104,7 @@ test "the oldest causes are forgotten, and never mixed up" {
 test "one failed operation gives one cause" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([Folder { listing: true, ..data() }]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { listing: true, ..data() }]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         assert kind_of(try std.sys.Fs.list("/data/none")) is .Some(.NotFound)
         assert told() == ["list /data/none Why.Source { 0: Error.Missing }"]
         assert kind_of(try std.sys.Fs.make_dir_all("/data/none")) is .Some(_)

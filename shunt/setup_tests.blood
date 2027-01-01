@@ -19,18 +19,18 @@ priv fn listed(path: str, source: str) -> Folder {
 
 test "each folder is served by the source it names, in both install orders" {
     let folders: Vec<Folder> = [listed("/a", "one"), listed("/b", "two")]
-    provide { std.sys.MemFs, Folders(folders), Source.Fixed("one", "from one"), Source.Fixed("two", "from two"), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders(folders), Source.Fixed("one", "from one"), Source.Fixed("two", "from two"), std.sys.Clock.Fixed, Remote } {
         assert std.sys.Fs.read_text("/a/f")? == "from one"
         assert std.sys.Fs.read_text("/b/f")? == "from two"
     }
-    provide { std.sys.MemFs, Folders(folders), Source.Fixed("two", "from two"), Source.Fixed("one", "from one"), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders(folders), Source.Fixed("two", "from two"), Source.Fixed("one", "from one"), std.sys.Clock.Fixed, Remote } {
         assert std.sys.Fs.read_text("/a/f")? == "from one"
         assert std.sys.Fs.read_text("/b/f")? == "from two"
     }
 }
 
 test "a folder whose source is not installed fails, and the program can read why" {
-    provide { std.sys.MemFs, Folders([listed("/a", "nobody")]), Source.Fixed("one", "from one"), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([listed("/a", "nobody")]), Source.Fixed("one", "from one"), std.sys.Clock.Fixed, Remote } {
         assert kind_of(try std.sys.Fs.read("/a/f")) is .Some(kind) && !(kind is .NotFound)
         assert Control.why("/a/f") == .Some(Cause { op: "read", path: "/a/f", source: .Some("nobody"), why: .Source(.NoSource) })
     }
@@ -38,7 +38,7 @@ test "a folder whose source is not installed fails, and the program can read why
 
 priv fn can(change: Abilities) -> Result<Abilities, Source.Error> { .Ok(change) }
 
-priv fn refused_start(folder: Folder, abilities: Result<Abilities, Source.Error>) -> Option<Folder.Error> needs { std.sys.Clock, std.sys.Fs } fails { Folder.Error } {
+priv fn refused_start(folder: Folder, abilities: Result<Abilities, Source.Error>) -> Option<Folder.Error> needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { Folder.Error } {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
     Shared.with_mutex(server) { mut s => s.abilities = abilities.clone() }
@@ -51,7 +51,7 @@ priv fn refused_start(folder: Folder, abilities: Result<Abilities, Source.Error>
 
 test "a folder that asks for more than its source can do stops the start" {
     let most = Abilities { listing: true, versions: .Always, old_versions: .Always, checksums: true }
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         for (folder, abilities, words) in [
             (Folder { listing: true, ..data() }, can(Abilities { listing: false, ..most }), ["listing: true", "cannot list"]),
             (Folder { fetch: .Pieces, ..data() }, can(Abilities { versions: .Never, ..most }), ["fetch: .Pieces", "never gives versions"]),
@@ -84,7 +84,7 @@ test "a program can ask what can be done in a folder, by any path in it" {
         Folder { path: "/parts", fetch: .Pieces, ..data() },
     ]
     provide { std.sys.MemFs, Folders(folders) } {
-        provide { Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
             for path in ["/data", "/data/", "/data/.", "/data/a.csv", "/data/a/b/"] {
                 assert Control.abilities(path)? == Abilities { listing: false, ..most }
             }
@@ -95,7 +95,7 @@ test "a program can ask what can be done in a folder, by any path in it" {
             }
             assert requests(server) == 0
         }
-        provide { std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Remote } {
             assert (try Control.abilities("/data/a")) is .Err(bad) && bad.path == "/data" && bad.why.contains("no source named")
         }
     }

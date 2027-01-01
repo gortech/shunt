@@ -18,7 +18,7 @@ test "every usual way to save a file sends it before it returns" {
             let server = serving_all([("f", "old")])
             defer Shared.release_mutex<Server>(move server)
             provide { std.sys.MemFs } {
-                provide { Folders([Folder { listing, keep: keep.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                provide { std.tasks.PoolTasks, Folders([Folder { listing, keep: keep.clone(), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
                     std.sys.Fs.write("/data/f", bytes("1"))?
                     assert at_source(server, "f") == .Some("1")
                     std.sys.Fs.write_atomic("/data/f", bytes("22"))?
@@ -44,7 +44,7 @@ test "a file that could not be sent is an error of the save, and the old one sta
     let server = serving_all([("f", "old")])
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs } {
-        provide { Folders([Folder { keep: .Folder("/kept"), listing: true, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, Folders([Folder { keep: .Folder("/kept"), listing: true, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
             writing(server) { mut w => w.broken.insert("f", .Refused("the bucket is full")) }
             assert kind_of(try std.sys.Fs.write_atomic("/data/f", bytes("new"))) is .Some(.Other { .. })
             assert why_not("/data/f") == .Some(.Source(.Refused("the bucket is full")))
@@ -58,7 +58,7 @@ test "a file that could not be sent is an error of the save, and the old one sta
 test "a file that is written in place needs a set of changes" {
     let server = serving_all([("f", "old")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         for how in [std.sys.OpenHow.WriteOnly, .ReadWrite, .ReadWriteCreate, .ReadCreate, .Truncate, .Append, .CreateNew, .ReadWriteCreateTrunc] {
             for path in ["/data/f", "/data/new", "/data/.f.blood-tmp-x-1"] {
                 assert open_kind(path, how) == .Some(.Other { code: std.os.EROFS })
@@ -74,7 +74,7 @@ test "a temporary file is never sent" {
     let server = serving_all([("f", "old")])
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs } {
-        provide { Folders([Folder { keep: .Folder("/kept"), ..open_to(.Add) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, Folders([Folder { keep: .Folder("/kept"), ..open_to(.Add) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
             let file = std.sys.AtomicFile.create("/data/g", 0o644)?
             let written = (try std.sys.AtomicFile.write_all(file, bytes("half"))).is_ok()
             std.sys.AtomicFile.abort(move file)
@@ -92,7 +92,7 @@ test "a renamed file is sent under its new name before the old one is deleted" {
     let server = serving_all([("a", "1"), ("b", "2")])
     defer Shared.release_mutex<Server>(move server)
     let twice: Vec<Folder> = [open_to(.Delete), Folder { path: "/same", address: "x://y/", ..open_to(.Delete) }]
-    provide { std.sys.MemFs, Folders(twice), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders(twice), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         std.sys.Fs.rename("/data/a", "/data/a")?
         std.sys.Fs.rename("/data/a", "/same/a")?
         assert done(server).is_empty()
@@ -117,7 +117,7 @@ test "a renamed file is sent under its new name before the old one is deleted" {
 test "a copy can come from a folder that is only read" {
     let server = serving_all([("a", "1"), ("b", "2")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Replace), Folder { path: "/read", source: "web", address: "w://", ..data() }]), Source.Scripted(server), Writer.Scripted(server), Source.Fixed("web", "web"), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Replace), Folder { path: "/read", source: "web", address: "w://", ..data() }]), Source.Scripted(server), Writer.Scripted(server), Source.Fixed("web", "web"), std.sys.Clock.Fixed, Remote } {
         assert std.sys.Fs.copy_file("/read/page", "/data/page")? == 3
         assert std.sys.Fs.copy_file("/data/a", "/data/b")? == 1
         assert at_source(server, "page") == .Some("web") && at_source(server, "b") == .Some("1")
@@ -131,7 +131,7 @@ test "a folder that the program makes is there, and nothing is sent" {
     for listing in [true, false] {
         let server = serving_all([("f", "1")])
         defer Shared.release_mutex<Server>(move server)
-        provide { std.sys.MemFs, Folders([Folder { listing, ..open_to(.Add) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { listing, ..open_to(.Add) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
             std.sys.Fs.make_dir_all("/data/a/b")?
             std.sys.Fs.make_dir_all("/data/a/b/")?
             assert kind_of(try std.sys.Fs.create_dir("/data/a")) is .Some(.Exists)

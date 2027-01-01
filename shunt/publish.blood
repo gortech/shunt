@@ -297,14 +297,14 @@ priv fn steps_of(units: Vec<Unit>) -> Vec<Vec<u64>> {
     steps
 }
 
-priv fn pack_departures(folders: CheckedFolders, state: Shared<Mutex<State>>, list: Vec<Departure>) -> Shipment needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn pack_departures(folders: CheckedFolders, state: Shared<Mutex<State>>, list: Vec<Departure>) -> Shipment needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } {
     packed(folders, state, "publish", list.map { change =>
         let origin = change.like.clone().map { move found => found.file }
         Parcel { origin, was: .Some(change.node.was.clone()), ..parcel_of(change.node) }
     })
 }
 
-priv fn deliver_departures(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, move shipment: Shipment) -> Vec<Option<Miss>> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn deliver_departures(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, move shipment: Shipment) -> Vec<Option<Miss>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } {
     let turns = shipment.list.map { parcel => object_key(parcel.file) }
     take_turns(state, turns)
     defer end_turns(state, turns)
@@ -323,7 +323,7 @@ priv fn deliver_departures(folders: CheckedFolders, log: Shared<Mutex<Log>>, sta
     out
 }
 
-priv fn send_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Miss> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn send_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Miss> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     try {
@@ -340,7 +340,7 @@ priv fn outgoing(change: Departure) -> Outgoing {
 }
 
 /// Does the first step for a large file, and says whether there are parts to send.
-priv fn start_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Miss } {
+priv fn start_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { Miss } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let turn = object_key(change.node.file)
@@ -349,7 +349,7 @@ priv fn start_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state:
     send_or_start(folders, log, state, "publish", outgoing(change), leaving) catch { _ => fail missed(all, log) }
 }
 
-priv fn end_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, sending: Sending, sent: Vec<Result<str, Cause.Why>>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Miss } {
+priv fn end_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, sending: Sending, sent: Vec<Result<str, Cause.Why>>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { Miss } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let turn = object_key(sending.upload.file)

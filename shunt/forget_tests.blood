@@ -27,7 +27,7 @@ test "after a lost answer, the program reads what is at the source, and remember
             defer Shared.release_mutex<Server>(move server)
             if in_one { in_one_step(server, 1_000) }
             provide { std.sys.MemFs } {
-                provide { Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                provide { std.tasks.PoolTasks, Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
                     assert text_at("/data/a") == "old" && text_at("/data/b") == "old" && listed_at("/data") == "a b d/" && text_at("/data/new/f") == "No such file or directory"
 
                     cut_after_change(server)
@@ -57,7 +57,7 @@ test "after a lost answer, the program reads what is at the source, and remember
                 }
                 break_with(server, .Some(.Unreachable("no route")))
                 if folder.keep is .Folder(_) {
-                    provide { Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } { assert text_at("/data/a") == "newer" && listed_at("/data") == "a c d/ e new/" }
+                    provide { std.tasks.PoolTasks, Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } { assert text_at("/data/a") == "newer" && listed_at("/data") == "a c d/ e new/" }
                 }
             }
         }
@@ -68,7 +68,7 @@ test "after a lost answer, a save that did not look does not replace somebody el
     for folder in writable_notes() {
         let server = serving("f", "old")
         defer Shared.release_mutex<Server>(move server)
-        provide { std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
             assert text_at("/data/f") == "old"
             cut_after_change(server)
             assert (try std.sys.write_text("/data/f", "mine")).is_err() && is_unsure("/data/f")
@@ -84,7 +84,7 @@ test "a lost change that somebody else has replaced since is forgotten, too" {
     for folder in writable_notes() {
         let server = serving("f", "old")
         defer Shared.release_mutex<Server>(move server)
-        provide { std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
             assert text_at("/data/f") == "old"
             writing(server) { mut w =>
                 w.answers_to_lose = 1
@@ -99,7 +99,7 @@ test "a lost change that somebody else has replaced since is forgotten, too" {
 test "after a lost answer, a new file is known to be one" {
     let server = serving_all([])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         std.sys.write_text("/data/a/x", "1")?
         std.sys.Fs.remove("/data/a/x")?
         cut_after_change(server)
@@ -139,7 +139,7 @@ test "only a change that may have arrived makes shunt forget" {
     for folder in writable_notes() {
         let server = serving("f", "old")
         defer Shared.release_mutex<Server>(move server)
-        provide { std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
             assert text_at("/data/f") == "old"
             writing(server) { mut w => w.requests_to_refuse = 100 }
             assert (try std.sys.write_text("/data/f", "mine")).is_err() && why_not("/data/f") is .Some(.Source(.Busy { .. }))
@@ -190,8 +190,8 @@ test "an old note that cannot be removed counts for nothing" {
             provide { std.sys.MemFs } {
                 provide { Stuck(is_stuck) } {
                     // The notes are there from the start then.
-                    if starts_again { provide { Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } { assert text_at("/data/f") == "old" && listed_at("/data") == "f" } }
-                    provide { Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                    if starts_again { provide { std.tasks.PoolTasks, Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } { assert text_at("/data/f") == "old" && listed_at("/data") == "f" } }
+                    provide { std.tasks.PoolTasks, Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
                         if !starts_again { assert text_at("/data/f") == "old" && listed_at("/data") == "f" }
                         let _ = Shared.with_mutex(is_stuck) { mut s => std.mem.replace(mut s, true) }
                         // Either the answer gets lost, or it comes and cannot be noted.
@@ -245,7 +245,7 @@ test "old lines that another program puts back into the lockfile are replaced" {
     defer Shared.release_mutex<str>(move lines)
     provide { std.sys.MemFs, Folders([Folder { data: .Recording("/lock"), ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
         provide { Source.Restoring(lines), Writer.Copying(lines) } {
-            provide { Remote } {
+            provide { std.tasks.PoolTasks, Remote } {
                 assert text_at("/data/f") == "old"
                 cut_after_change(server)
                 assert (try std.sys.write_text("/data/f", "newer")).is_err()
@@ -262,7 +262,7 @@ test "old lines that another program puts back into the lockfile are replaced" {
 test "a file that was open during a lost answer goes on, and does not bring its old version back" {
     let server = serving("f", pattern(300_000))
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([Folder { data: .Kept, fetch: .Pieces, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { data: .Kept, fetch: .Pieces, ..open_to(.Replace) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         assert part(fd, 0, 10)? == pattern(10)
@@ -340,7 +340,7 @@ test "an answer that was asked for before a change is not noted after it" {
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
         defer release_state(move state)
-        provide { std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
             let folders = checked_folders([folder.clone()])?
             let since = number_now(state)
             send(folders, log, state, "remove", Outgoing { folder: 0, path: "/data/d/f", file: at_far("d/f"), load: .Gone })?
@@ -356,7 +356,7 @@ test "an answer that was asked for before a change is not noted after it" {
 test "if nobody can tell whether the own change has arrived, it may have" {
     let server = serving("f", "5")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         assert text_at("/data/f") == "5"
         writing(server) { mut w =>
             w.answers_to_lose = 1
@@ -372,7 +372,7 @@ test "a deletion that was never sent leaves everything as it is" {
         let server = serving("f", "old")
         defer Shared.release_mutex<Server>(move server)
         writing(server) { mut w => w.checks = .Ok(Writer.Checks { replacing: true, deleting: false }) }
-        provide { std.sys.MemFs, Folders([Folder { strict: false, ..folder.clone() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { strict: false, ..folder.clone() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
             assert text_at("/data/f") == "old"
             break_with(server, .Some(.Unreachable("gone")))
             assert (try std.sys.Fs.remove("/data/f")).is_err() && why_not("/data/f") is .Some(.Source(.Unreachable(_)))
@@ -427,7 +427,7 @@ test "a new lockfile is complete, even if nothing is noted in it" {
     let server = serving("f", "old")
     defer Shared.release_mutex<Server>(move server)
     provide { std.sys.MemFs, Folders([Folder { data: .Recording("/lock"), ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
-        provide { Remote } { std.sys.Fs.remove("/data/f")? }
+        provide { std.tasks.PoolTasks, Remote } { std.sys.Fs.remove("/data/f")? }
         assert std.sys.Fs.read_text("/lock")? == "$LOCKFILE\n"
     }
 }
@@ -439,7 +439,7 @@ test "what a set opens for writing is noted, even after a change of the same fil
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
     defer release_state(move state)
-    provide { std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
         let folders = CheckedFolders { checks: [Writer.Checks { replacing: true, deleting: true, smallest_part: .Some(2 * PIECE) }], ..checked_folders([Folder { data: .Kept, ..large_files() }])? }
         remove_path(folders, log, state, 0, "remove", "/data/f")?
         change(server, "f", long("55"), "v5")

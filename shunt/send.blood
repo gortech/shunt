@@ -14,7 +14,7 @@ priv struct Outgoing {
 
 /// Changes one file at the source, only if it is still what the program has seen. Tasks that change the same
 /// file take turns. Files in `leaving` are about to be deleted, so they do not stand in the way.
-priv fn send(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move out: Outgoing, leaving: Set<str> = Set.new()) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+priv fn send(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move out: Outgoing, leaving: Set<str> = Set.new()) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { std.sys.IoError } {
     if folders.checks[out.folder].together is .Some(_) {
         let origin = out.like.clone().map { move found => found.file }
         return send_together(folders, log, state, op, [Parcel { folder: out.folder, path: out.path.clone(), file: out.file.clone(), load: std.mem.replace(mut out.load, .Gone), origin, was: out.was.clone() }])?
@@ -33,7 +33,7 @@ priv fn send(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mut
 
 /// Sends a file in one request, or starts the upload of one that goes in parts. The parts are up to the caller,
 /// who then calls [[end_upload]].
-priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move out: Outgoing, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+priv fn send_or_start(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move out: Outgoing, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { std.sys.IoError } {
     let folder: view Folder = folders.list[out.folder]
     let path = out.path.clone()
     let file = out.file.clone()
@@ -117,13 +117,13 @@ priv fn not_sent(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, mo
 }
 
 /// Whether the file has these bytes, at this version. It downloads the file only if the service cannot tell.
-priv fn has_same(folder: Folder, file: Source.Place, known: Source.Described, bytes: Vec<u8>) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Source.Error } {
+priv fn has_same(folder: Folder, file: Source.Place, known: Source.Described, bytes: Vec<u8>) -> bool needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { Source.Error } {
     if (ask_again(folder) { => try Writer.same(file, known, bytes) }?) is .Some(answer) { return answer }
     fetch_unsaved(folder, file, known, .None)? == bytes
 }
 
 /// Sends one change and returns what is there now. An answer that gets lost says nothing, so shunt then looks.
-priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, checks_deleting: bool, change: Writer.Change) -> Option<Source.Described> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, checks_deleting: bool, change: Writer.Change) -> Option<Source.Described> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { std.sys.IoError } {
     // One of several tries can have arrived, even if the last one was refused.
     let is_unsure = false
     let lost: Option<Source.Error> = .None

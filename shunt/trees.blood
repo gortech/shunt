@@ -127,7 +127,7 @@ priv fn collect(folder: Folder, place: Source.Place, mut files: Map<str, Source.
     }
 }
 
-priv fn remove_all(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, path: str) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+priv fn remove_all(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, path: str) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { std.sys.IoError } {
     let op = "remove_tree"
     let (i, place) = target_or_folder(folders, log, op, path)?
     let folder: view Folder = folders.list[i]
@@ -157,7 +157,7 @@ priv fn remove_all(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
     mark_folders(log, state, op, path, set, inner, false)?
 }
 
-priv fn rename_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, from: str, to: str, i: u64, old: Source.Place, j: u64, new: Source.Place) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn rename_folder(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, from: str, to: str, i: u64, old: Source.Place, j: u64, new: Source.Place) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let (folder, other): (view Folder, view Folder) = (folders.list[i], folders.list[j])
     if is_below(new, old) { fail refuse(log, op, from, folder.source, .NotSupported, std.os.EINVAL) }
     match viewed_or_missing(folders, log, state, set, op, "${other.path}/${new.name}")? {

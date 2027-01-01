@@ -271,7 +271,7 @@ test "a large file whose parts were all sent is found when it arrives late" {
 }
 
 /// What the program finds in a run that only uses what was recorded.
-priv fn recorded_text(server: Shared<Mutex<Server>>, name: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+priv fn recorded_text(server: Shared<Mutex<Server>>, name: str) -> str needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     provide { Folders([Folder { data: .Locked("/lock"), ..data() }]), Source.Scripted(server), Remote } { text_at("/data/$name") } catch { Folder.Error { why, .. } => why }
 }
 

@@ -15,7 +15,7 @@ priv struct SetRule {
 /// The rules for the rest of a set that this source breaks, one per line. No line means that all is well.
 ///
 /// `in_one_step` is for a source that makes all changes together, or none.
-pub fn broken_set_rules(source: str, address: str, in_one_step: bool, strict: bool = true) -> str needs { World, std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
+pub fn broken_set_rules(source: str, address: str, in_one_step: bool, strict: bool = true) -> str needs { World, std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs, std.tasks.Tasks } {
     let lines: Vec<str> = []
     for which in [shunt.Folder.Data.Newest, .Kept, .Recording("/data.lock")] {
         for rule in set_rules(in_one_step) {

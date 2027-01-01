@@ -165,7 +165,7 @@ priv fn answers_in(root: str, listing: bool) -> Answers needs { std.sys.Fs } {
     Answers { contract: read_contract(root), queries: queries("$root/items.db"), folders: if listing { folder_contract(root) } else { [] } }
 }
 
-priv fn ask(folder: shunt.Folder, server: Option<str>) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
+priv fn ask(folder: shunt.Folder, server: Option<str>) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock, std.tasks.Tasks } {
     if server is .Some(address) {
         return provide { shunt.Folders([folder.clone()]), shunt.https.Source("web", shunt.https.Config {}), shunt.s3.Source("s3", shunt.s3.Config { endpoint: .Some(address.clone()) }), Disk("disk") } {
             provide { shunt.Remote } { answers_in("/data", folder.listing) }
@@ -419,7 +419,7 @@ test "no more files are fetched at once than the program allows" {
     }
 }
 
-priv fn reads_right(folder: shunt.Folder, from: u64, to: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
+priv fn reads_right(folder: shunt.Folder, from: u64, to: u64) -> bool needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     provide { shunt.Folders([folder.clone()]), Disk("disk") } {
         provide { shunt.Remote } {
             for i in from..to {

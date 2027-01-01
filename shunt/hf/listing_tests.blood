@@ -114,7 +114,7 @@ test "files at a commit need no question of their own" {
         provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
             on(tree_url("$OLD?expand=true&limit=100"), page(numbered(0, 500), ""))
             for i in 0..500 { on("${HUB}datasets/o/n/resolve/$OLD/$i", reply(200, [], "hello")) }
-            provide { shunt.Folders([fixed_data()]), Source("hf", Config {}), shunt.Remote } {
+            provide { std.tasks.PoolTasks, shunt.Folders([fixed_data()]), Source("hf", Config {}), shunt.Remote } {
                 if walk { assert std.fs_ops.walk_dir("/data")?.len() == 500 }
                 for i in 0..500 { assert std.sys.Fs.read_text("/data/$i")? == "hello" }
                 assert !std.sys.Fs.exists("/data/no")?
@@ -252,7 +252,7 @@ test "a refusal stops a walk, and is not recorded" {
         for (status, code) in [(401u16, ""), (404, "RepoNotFound"), (404, "RevisionNotFound"), (429, "")] {
             provide { std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
                 let folders: Vec<shunt.Folder> = [shunt.Folder { address: address.clone(), data: .Recording("/data.lock"), forbidden_is_missing: true, listing: true, ..data() }]
-                provide { shunt.Folders(folders), Source("hf", Config {}), shunt.Remote } {
+                provide { std.tasks.PoolTasks, shunt.Folders(folders), Source("hf", Config {}), shunt.Remote } {
                     answer(said(status, code, "the reason"))
                     assert (try std.fs_ops.walk_dir("/data")).is_err()
                     assert (try std.sys.Fs.exists("/data/f")).is_err()
@@ -266,7 +266,7 @@ test "a refusal stops a walk, and is not recorded" {
 
 test "a gated repository can be listed but not read" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
-        provide { shunt.Folders([shunt.Folder { data: .Recording("/data.lock"), forbidden_is_missing: true, listing: true, ..data() }]), Source("hf", Config {}), shunt.Remote } {
+        provide { std.tasks.PoolTasks, shunt.Folders([shunt.Folder { data: .Recording("/data.lock"), forbidden_is_missing: true, listing: true, ..data() }]), Source("hf", Config {}), shunt.Remote } {
             answer(said(401, "GatedRepo", "restricted"))
             on(tree_url("main?limit=1000"), page([entry("f", 5, HELLO_GIT, "")], ""))
             assert std.sys.Fs.list("/data")? == [std.sys.DirEntry { name: "f", kind: .File }]
@@ -295,7 +295,7 @@ test "recorded files hold no token and no signed address, and a locked run needs
             } else {
                 clean()
             }
-            provide { shunt.Folders([used.clone()]), Source("hf", access), shunt.Remote } {
+            provide { std.tasks.PoolTasks, shunt.Folders([used.clone()]), Source("hf", access), shunt.Remote } {
                 assert std.sys.Fs.list("/data")? == [std.sys.DirEntry { name: "f", kind: .File }]
                 assert std.sys.Fs.read_text("/data/f")? == "hello"
             }

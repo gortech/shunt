@@ -125,7 +125,7 @@ test "a delete that finds nothing has seen that the file is missing" {
 test "a set asks once more before it calls a file missing, but not about what it has deleted itself" {
     let server = serving_all([("f", "old")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         let result = try {
             provide { Unsent(changes.inside()) } {
@@ -182,7 +182,7 @@ test "what a read-only folder has shown counts for a writable folder on the same
             let server = serving_all(if step == "list" { [("other", "1")] } else { [("f", "seen")] })
             defer Shared.release_mutex<Server>(move server)
             let shows = Folder { path: "/shown", listing: true, data: old.clone(), ..data() }
-            provide { std.sys.MemFs, Folders([open_to(.Delete), shows]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Delete), shows]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
                 match step {
                     "read" => assert text_at("/shown/f") == "seen",
                     "exists" => assert std.sys.Fs.exists("/shown/f")?,
@@ -201,7 +201,7 @@ test "a read-only folder shows what a set has changed on the same place, and onl
     defer Shared.release_mutex<Server>(move server)
     let shows = Folder { path: "/shown", listing: true, ..data() }
     let folders: Vec<Folder> = [open_to(.Delete), shows.clone(), Folder { path: "/kept", data: .Kept, ..shows.clone() }, Folder { path: "/near", source: "near", ..shows.clone() }, Folder { path: "/away", address: "x://other", ..shows }]
-    provide { std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         let result = try {
             provide { Unsent(changes.inside()) } {
@@ -286,7 +286,7 @@ test "without a writable folder on the same place, shunt does not note what the 
     defer release_state(move state)
     let shows = Folder { listing: true, ..data() }
     let folders = checked_folders([shows.clone(), Folder { path: "/near", source: "near", writes: .Delete, ..shows.clone() }, Folder { path: "/away", address: "x://y2", writes: .Delete, ..shows }])?
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
         assert read_file(folders, log, state, 0, "read", "/data/f")? == bytes("1")
         assert list_path(folders, log, state, 0, "list", "/data")?.len() == 1
         assert !path_exists(folders, log, state, 0, "exists", "/data/none")?
@@ -317,7 +317,7 @@ test "of two tasks that look at one file, neither makes the other one's older co
         let folders = checked_folders([open_to(.Delete)])?
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
             let set = if in_set { start_in(state, 0) } else { 0 }
-            provide { Source.WhileFetching(folders, state, set, server) } { assert read_file(folders, log, state, set, "read", "/data/f")? == bytes("old") }
+            provide { std.tasks.PoolTasks, Source.WhileFetching(folders, state, set, server) } { assert read_file(folders, log, state, set, "read", "/data/f")? == bytes("old") }
             assert version_relied_on(state, set, Source.Place { name: "f", ..top_of(folders.list[0]) }) == "v1"
         }
     }
