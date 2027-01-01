@@ -70,7 +70,7 @@ priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act
         .Busy { wait_s, .. } => scene.asked.any({ one => one.fates.contains(.WasBusy) && one.wait_s == wait_s }) || (m.kind == "hub" && wait_s is .None && scene.asked.any { one => one.fates.contains(.AfterOther) }),
         .BadReply(_) => m.odd is .CopiesWholeFiles | .FinishesAnyway || has_met(scene, [.AnswerCut]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),
         .CannotList(_) => paths.any { path => is_in_the_way(m, h, path) },
-        .Forbidden | .Refused(_) | .BadAddress(_) | .NoSource => false,
+        .Forbidden | .Refused(_) | .BadAddress(_) | .NoSource | .WholeOnly => false,
     }
 }
 

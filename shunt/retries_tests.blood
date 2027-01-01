@@ -21,9 +21,9 @@ priv layer Source.Troubled(trouble: Shared<Mutex<Trouble>>, server: Shared<Mutex
         hold_up(trouble, server)?
         Source.describe(file)?
     }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
         hold_up(trouble, server)?
-        Source.fetch(file, known, range)?
+        Source.fetch(file, known, range, take)?
     }
     fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } {
         hold_up(trouble, server)?
@@ -271,7 +271,8 @@ priv layer Source.Slow(done: Shared<Mutex<Vec<str>>>, when: str): Source, std.sy
         take_part(done, "asked", when)
         fail .Busy { why: "busy" }
     }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { Source.fetch(file, known, range)? }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } { Source.fetch(file, known, range, take)? }
+    fn verify(file: Source.Place, known: Source.Described, checksum: Option<str>, bytes: [u8]) fails { Source.Error } { Source.verify(file, known, checksum, bytes)? }
     fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { Source.list(folder, enough)? }
     fn abilities(source: str) -> Abilities fails { Source.Error } { Source.abilities(source)? }
     fn now() -> u64 { std.sys.Clock.now() }

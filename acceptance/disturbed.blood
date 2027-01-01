@@ -243,7 +243,6 @@ priv fn on_the_way(place: World.Place, s: World.State, req: http.ClientRequest) 
     let asks_below_f = is_listing(kind, req) && asked_prefix(req.url) == "${place.folder}f/"
     match s.now {
         .NoConnection => return .Answer(cut_off()),
-        .BreaksOff => return .Answer(.BodyErr { status: 200, kind: .BodyRead { detail: "cut" } }),
         .Busy(status) => return .Answer(overloaded(kind, status, .None)),
         .BusyFor(seconds) => return .Answer(overloaded(kind, 429, .Some(seconds))),
         .Refused => return .Send(with_wrong_key(kind, req)),
@@ -273,6 +272,7 @@ priv fn spoiled(kind: str, now: Situation, req: http.ClientRequest, reply: http.
     if status >= 300 { return reply.clone() }
     let bytes = body.clone()
     match now {
+        .BreaksOff => return .BodyErr { status, headers: headers.clone(), kind: .BodyRead { detail: "cut" } },
         // Google and Hugging Face can keep old versions, but these are gone.
         .NoFile | .Replaced if kind != "s3" && is_content(kind, req) && body == std.bytes.of_str(OLD) => return if kind == "hub" { hub_code(404, "EntryNotFound") } else { said(404, [], "No such object: b/f") },
         .CutShort if is_content(kind, req) => bytes.truncate(body.len() - 1),

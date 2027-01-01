@@ -172,11 +172,10 @@ priv fn offline(folder: Folder) -> str needs { std.sys.Clock, std.sys.Fs } {
 /// Just after the first download, the file changes and another thread reads it.
 priv layer Source.Behind(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Clock, std.sys.Fs, Source } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        let fetched = Source.fetch(file, known, range)?
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
+        Source.fetch(file, known, range, take)?
         change(server, "f", "newer", "v2")
         let _ = read_file(folders, log, state, 0, "read", "/data/f") catch { _ => fail .BadReply("the other thread failed") }
-        fetched
     }
     ..
 }
@@ -336,7 +335,7 @@ test "folders that keep their files apart have separate notes" {
 
 /// The file changes in `how` after shunt asked about it, and its bytes then fail with `why`.
 priv layer Source.Between(server: Shared<Mutex<Server>>, how: str, why: Source.Error): Source needs { Source } {
-    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>, _take: (Source.Fetched) -> bool) fails { Source.Error } {
         match how {
             "gone" => Shared.with_mutex(server) { mut s => { let _ = s.files.remove("f") } },
             "other version" => change(server, "f", "older", "v2"),

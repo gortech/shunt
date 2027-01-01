@@ -5,10 +5,11 @@ layer Other(text: str): shunt.Source needs { shunt.Source } {
         if file.source != "other" { return shunt.Source.describe(file)? }
         shunt.Source.Described { size: text.len(), version: .None }
     }
-    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
-        if file.source != "other" { return shunt.Source.fetch(file, known, range)? }
-        shunt.Source.Fetched { bytes: std.bytes.of_str(text), version: .None }
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) fails { shunt.Source.Error } {
+        if file.source != "other" { return shunt.Source.fetch(file, known, range, take)? }
+        let _ = take(shunt.Source.Fetched { at: 0, bytes: std.bytes.of_str(text), version: .None })
     }
+    fn verify(file: shunt.Source.Place, known: shunt.Source.Described, checksum: Option<str>, bytes: [u8]) fails { shunt.Source.Error } { if file.source != "other" { shunt.Source.verify(file, known, checksum, bytes)? } }
     ..
 }
 

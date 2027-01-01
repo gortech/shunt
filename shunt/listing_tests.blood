@@ -443,7 +443,8 @@ test "a listed file that is gone is not a folder that changed" {
 
 priv layer Source.Lost: Source {
     fn describe(_file: Source.Place) -> Source.Described fails { Source.Error } { fail .Unreachable("lost") }
-    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { fail .Unreachable("lost") }
+    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>, _take: (Source.Fetched) -> bool) fails { Source.Error } { fail .Unreachable("lost") }
+    fn verify(_file: Source.Place, _known: Source.Described, _checksum: Option<str>, _bytes: [u8]) fails { Source.Error } { () }
     fn list(_folder: Source.Place, _enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { fail .Missing }
     fn abilities(_source: str) -> Abilities fails { Source.Error } { fail .NoSource }
 }

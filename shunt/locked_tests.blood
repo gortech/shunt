@@ -326,7 +326,7 @@ priv layer Source.Outrun(folders: CheckedFolders, log: Shared<Mutex<Log>>, state
         let _ = open_file(folders, log, state, 0, "open", "/data/f", .Read) catch { _ => fail .BadReply("the other thread failed") }
         known
     }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { Source.fetch(file, known, range)? }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } { Source.fetch(file, known, range, take)? }
     ..
 }
 

@@ -333,12 +333,10 @@ priv fn next_wait_ms(retries: Folder.Retries, own_wait: u64, failure: Source.Err
 /// The folder for a question whose answer is not worth minutes.
 priv fn in_a_hurry(folder: Folder) -> Folder { Folder { retries: Folder.Retries { server_wait: .Ignored, ..folder.retries }, ..folder.clone() } }
 
-/// Sources come from anyone, so their answers are compared with what was asked for.
 priv fn fetch_checked(folder: Folder, file: Source.Place, known: Source.Described, range: Option<Source.Range>, want: u64) -> Vec<u8> needs { std.sys.Clock, Source } fails { Source.Error } {
-    let Source.Fetched { bytes, version } = ask_again(folder) { => try Source.fetch(file, known, range) } catch { failure => fail if replaced(folder, file, known, failure) { Source.Error.Changed } else { failure } }
-    if known.version is .Some(_) && version != known.version { fail .Changed }
-    if bytes.len() != want { fail .BadReply("${bytes.len()} bytes instead of $want") }
-    bytes
+    let got = ask_again(folder) { => try receive(file, known, range, want) } catch { failure => fail if replaced(folder, file, known, failure) { Source.Error.Changed } else { failure } }
+    if range is .None { ask_again(folder) { => try Source.verify(file, known, got.checksum, got.bytes) }? }
+    got.bytes
 }
 
 /// A server that ignores the version it is asked for gives bytes that look damaged when the file was

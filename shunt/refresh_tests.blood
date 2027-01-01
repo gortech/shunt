@@ -114,9 +114,9 @@ priv layer Failing(later: bool, server: Shared<Mutex<Server>>, why: Source.Error
         if !later && (Shared.with_mutex(server) { mut s => s.version == "v2" }) { fail why.clone() }
         Source.describe(file)?
     }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
         if later && (Shared.with_mutex(server) { mut s => s.version == "v2" }) { fail why.clone() }
-        Source.fetch(file, known, range)?
+        Source.fetch(file, known, range, take)?
     }
     ..
 }
@@ -416,10 +416,9 @@ test "a file that is open stays at its version, and does not bring it back" {
 
 /// The file changes and is refreshed while its old bytes are on the way.
 priv layer Source.RefreshedMeanwhile(folders: CheckedFolders, state: Shared<Mutex<State>>, server: Shared<Mutex<Server>>): Source needs { std.sys.Fs, std.sys.Clock, Source } {
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        let got = Source.fetch(file, known, range)?
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
+        Source.fetch(file, known, range, take)?
         if known.version == .Some("v1") { refresh_now(folders, state, server) }
-        got
     }
     ..
 }

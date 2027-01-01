@@ -5,10 +5,11 @@ layer Source.Fixed(name: str, text: str): Source needs { Source } {
         if file.source != name { return Source.describe(file)? }
         Source.Described { size: text.len(), version: .Some("1") }
     }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        if file.source != name { return Source.fetch(file, known, range)? }
-        Source.Fetched { bytes: std.bytes.of_str(text), version: .Some("1") }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
+        if file.source != name { return Source.fetch(file, known, range, take)? }
+        let _ = take(Source.Fetched { at: 0, bytes: std.bytes.of_str(text), version: .Some("1") })
     }
+    fn verify(file: Source.Place, known: Source.Described, checksum: Option<str>, bytes: [u8]) fails { Source.Error } { if file.source != name { Source.verify(file, known, checksum, bytes)? } }
     ..
 }
 

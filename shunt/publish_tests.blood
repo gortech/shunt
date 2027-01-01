@@ -632,10 +632,9 @@ priv layer Source.Interrupted(folders: CheckedFolders, state: Shared<Mutex<State
         if file.name == "dir/new" { meanwhile(folders, state, set, what, file.name)? }
         known?
     }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        let got = Source.fetch(file, known, range)?
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
+        Source.fetch(file, known, range, take)?
         meanwhile(folders, state, set, what, "dir/f")?
-        got
     }
     ..
 }

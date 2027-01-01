@@ -119,6 +119,9 @@ test "bytes are asked for at one version, and compared with their checksum" {
             let second = reply(200, [("x-goog-generation", "7"), ("x-goog-hash", "md5=AAAA"), ("x-goog-hash", "crc32c=mnG7TA==")], "hello")
             serve(details(5, "7"), second, "7")
             assert read(data(), Config {}, "f").0 == "hello"
+            serve(reply(200, [], "{\"size\":\"5\",\"generation\":\"7\",\"crc32c\":\"mnG7TA==\"}"), reply(200, [("x-goog-generation", "7")], "hello"), "7")
+            assert read(data(), Config {}, "f").0 == "hello"
+            assert asked()[2] == "GET ${STORAGE}b/o/f?fields=crc32c&generation=7"
         }
         for (wrong, why) in [
             (reply(200, [("x-goog-generation", "7"), ("x-goog-hash", "crc32c=mnG7TA==")], "hellO"), "checksum"),
@@ -172,7 +175,7 @@ priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error
     provide { shunt.Folders([]), Source("gcs", config) } {
         answer(next.clone())
         if (try shunt.Source.describe(place("gs://b", "f"))) is .Err(why) { out.push(why.clone()) }
-        if (try shunt.Source.fetch(place("gs://b", "f"), shunt.Source.Described { size: 9, version: .Some("7") }, .None)) is .Err(why) { out.push(why.clone()) }
+        if (try shunt.Source.fetch(place("gs://b", "f"), shunt.Source.Described { size: 9, version: .Some("7") }, .None, { _ => true })) is .Err(why) { out.push(why.clone()) }
         if (try shunt.Source.list(place("gs://b", ""), .None)) is .Err(why) { out.push(why.clone()) }
     } catch { _ => assert false }
     assert out.len() == 3

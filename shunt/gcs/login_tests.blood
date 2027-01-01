@@ -52,7 +52,8 @@ priv layer SignedIn(login: Login): shunt.Source needs { shunt.Source, http.Clien
     defer forget(move held)
 
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } { describe_for(with_login(login), held, file)? }
-    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } { fetch_for(with_login(login), held, file, known, range)? }
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) fails { shunt.Source.Error } { fetch_for(with_login(login), held, file, known, range, take)? }
+    fn verify(file: shunt.Source.Place, known: shunt.Source.Described, checksum: Option<str>, bytes: [u8]) fails { shunt.Source.Error } { verify_for(with_login(login), held, file, known, checksum, bytes)? }
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } { list_for(with_login(login), held, folder, enough)? }
     fn abilities(_source: str) -> shunt.Abilities fails { shunt.Source.Error } {
         shunt.Abilities { listing: true, versions: .Always, old_versions: .Depends, checksums: true }

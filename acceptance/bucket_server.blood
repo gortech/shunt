@@ -334,7 +334,7 @@ priv fn google_sum(bytes: [u8]) -> str {
 priv fn about(file: BucketFile, url: str) -> str {
     let all: Vec<(str, str)> = [
         ("size", "\"${file.bytes.len()}\""), ("generation", "\"${file.version}\""), ("timeCreated", "\"2024-01-01T00:00:00.000Z\""),
-        ("md5Hash", "\"${std.enc.base64_str(std.crypto.md5(file.bytes), .Standard)}\""), ("metageneration", "\"1\""),
+        ("md5Hash", "\"${std.enc.base64_str(std.crypto.md5(file.bytes), .Standard)}\""), ("metageneration", "\"1\""), ("crc32c", "\"${google_sum(file.bytes)}\""),
     ]
     let notes: Vec<str> = []
     for (name, value) in file.details {
@@ -407,7 +407,10 @@ priv fn with_a_message(mut b: Bucket, req: http.ClientRequest) -> http.StubReply
 
 priv fn google_file(req: http.ClientRequest, file: BucketFile) -> http.StubReply {
     if !req.url.contains("alt=media") { return said(200, [], about(file, req.url)) }
-    part_of(req, file.bytes, [("x-goog-generation", "${file.version}"), ("x-goog-hash", "crc32c=${google_sum(file.bytes)}")])
+    // Google often leaves the checksum out of a part.
+    let pairs: Vec<(str, str)> = [("x-goog-generation", "${file.version}")]
+    if !req.headers.contains("Range") { pairs.push(("x-goog-hash", "crc32c=${google_sum(file.bytes)}")) }
+    part_of(req, file.bytes, pairs)
 }
 
 priv fn google_name(url: str) -> str {

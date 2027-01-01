@@ -204,6 +204,7 @@ priv fn name_of(failure: shunt.Source.Error) -> str {
         .CannotList(_) => "CannotList",
         .Refused(_) => "Refused",
         .NoSource => "NoSource",
+        .WholeOnly => "WholeOnly",
     }
 }
 

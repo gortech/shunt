@@ -201,7 +201,7 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
             told = cut_off()
         } else if now.any({ mishap => mishap.trick is .CutsAnswer }) {
             fates.push(.AnswerCut)
-            told = .BodyErr { status: 200, kind: .BodyRead { detail: "cut" } }
+            if told is .Ok { status, headers, body } { told = .BodyErr { status, headers: headers.clone(), prefix: body[..body.len() / 2].to_vec(), kind: .BodyRead { detail: "cut" } } }
         }
     }
     s.asked.push(Asked { moment: s.moment, what: in_brief(req), is_change, about: names_in(s.kind, req), fates, wait_s })

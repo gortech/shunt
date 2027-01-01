@@ -39,11 +39,11 @@ test "another server gets the question, but nothing from the keys" {
         assert secrets_in(http.ClientStubCtrl.requests()[0]).len() == 4
 
         redirecting(reply(200, [("ETag", "\"v1\"")], "the bytes"))
-        assert shunt.Source.fetch(place("s3://b", "f"), known, .None)?.bytes == std.bytes.of_str("the bytes")
+        assert all_of(place("s3://b", "f"), known, .None)?.bytes == std.bytes.of_str("the bytes")
         assert passed_on().len() == 1 && secrets_in(passed_on()[0]).is_empty()
 
         redirecting(reply(206, [("Content-Range", "bytes 4-8/9"), ("ETag", "\"v1\"")], "bytes"))
-        assert shunt.Source.fetch(place("s3://b", "f"), known, .Some(shunt.Source.Range { from: 4, len: 5 }))?.bytes == std.bytes.of_str("bytes")
+        assert all_of(place("s3://b", "f"), known, .Some(shunt.Source.Range { from: 4, len: 5 }))?.bytes == std.bytes.of_str("bytes")
         assert passed_on().len() == 1 && secrets_in(passed_on()[0]).is_empty()
 
         redirecting(names("<Contents><Key>f</Key></Contents>"))

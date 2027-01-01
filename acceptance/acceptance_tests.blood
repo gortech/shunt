@@ -390,11 +390,11 @@ priv struct Busy {
 
 priv layer Slow(busy: Shared<Mutex<Busy>>): shunt.Source needs { shunt.Source, std.tasks.Tasks } {
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } { shunt.Source.describe(file)? }
-    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) fails { shunt.Source.Error } {
         Shared.with_mutex(busy) { mut b => { b.now += 1; b.most = std.num.max(b.most, b.now) } }
         defer Shared.with_mutex(busy) { mut b => b.now -= 1 }
         std.tasks.sleep(std.time.millis(20)) catch { _ => fail .Unreachable("cancelled") }
-        shunt.Source.fetch(file, known, range)?
+        shunt.Source.fetch(file, known, range, take)?
     }
     ..
 }

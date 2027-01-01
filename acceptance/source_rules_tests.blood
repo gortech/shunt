@@ -57,7 +57,7 @@ test "a setting that is given but empty is an error that names it, and no reques
             ] {
                 let place = shunt.Source.Place { source: source.clone(), address: address.clone(), name: "f" }
                 assert (try shunt.Source.describe(place)) is .Err(why) && why == want
-                assert (try shunt.Source.fetch(place, shunt.Source.Described { size: 1, version: .Some("1") }, .None)) is .Err(why) && why == want
+                assert (try shunt.Source.fetch(place, shunt.Source.Described { size: 1, version: .Some("1") }, .None, { _ => true })) is .Err(why) && why == want
                 if shunt.Source.abilities(source)?.listing { assert (try shunt.Source.list(place, .None)) is .Err(why) && why == want }
             }
             assert http.ClientStubCtrl.request_count() == 0
@@ -126,12 +126,15 @@ priv fn bytes_reply(now: Situation, req: http.ClientRequest, pairs: Vec<(str, st
 priv fn web_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
     match now {
         .NoConnection => cut_off(),
-        .BreaksOff => .BodyErr { status: 200, kind: .BodyRead { detail: "cut" } },
         .Busy(status) => overloaded("web", status, .None),
         .BusyFor(seconds) => overloaded("web", 429, .Some(seconds)),
         .NoFile => said(404, [], ""),
         .NotAllowed | .GoneAndHidden => said(403, [], ""),
         .Refused => said(401, [], ""),
+        .BreaksOff => {
+            let reply = file_reply(now, req)
+            if reply is .Ok { status, headers, .. } { .BodyErr { status, headers: headers.clone(), kind: .BodyRead { detail: "cut" } } } else { reply }
+        },
         _ => file_reply(now, req),
     }
 }

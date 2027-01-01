@@ -27,11 +27,17 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
         provide { shunt.https.WithToken(SITE, token) } { hf_describe(token, held, locks, place)? }
     }
 
-    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
-        if file.source != name { return shunt.Source.fetch(file, known, range)? }
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Source.fetch(file, known, range, take)? }
         let place = hf_place(file)?
         let token = shunt.https.token_of(config.token)?
-        provide { shunt.https.WithToken(SITE, token) } { hf_fetch(token, place, known, range)? }
+        provide { shunt.https.WithToken(SITE, token) } { hf_fetch(token, place, known, range, take)? }
+    }
+
+    fn verify(file: shunt.Source.Place, known: shunt.Source.Described, checksum: Option<str>, bytes: [u8]) fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Source.verify(file, known, checksum, bytes)? }
+        let (_, hash) = parts_of(known.version ?? "")?
+        if !has_hash(bytes, hash) { fail .BadReply("the bytes do not have the hash that Hugging Face gives") }
     }
 
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
@@ -252,19 +258,19 @@ priv fn parts_of(version: str) -> (str, str) fails { shunt.Source.Error } {
     (commit, hash)
 }
 
-priv fn hf_fetch(token: str, place: Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client } fails { shunt.Source.Error } {
-    let (commit, hash) = parts_of(known.version ?? "")?
+priv fn hf_fetch(token: str, place: Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) needs { http.Client } fails { shunt.Source.Error } {
+    let (commit, _) = parts_of(known.version ?? "")?
     let url = shunt.https.file_url(SITE, "${repo_path(place)}/resolve/$commit/${place.path}")?
     // The version is in the address. It is no ETag, so `known` goes on without one.
     let unversioned = shunt.Source.Described { size: known.size, version: .None }
-    let reply = shunt.https.ask_for_file(url, unversioned, range, true)?
-    // The file was there with this version.
-    hf_refusal(reply, token, ["EntryNotFound", "RevisionNotFound"], .Changed)?
-    let bytes = shunt.https.fetched(move reply, unversioned, range)?.bytes
-    // The hash is that of the whole file, so parts cannot be compared with it.
-    if range is .None && !has_hash(bytes, hash) { fail .BadReply("the bytes do not have the hash that Hugging Face gives") }
-    // A commit never changes, so these are the bytes of the version that was asked for.
-    shunt.Source.Fetched { bytes, version: known.version.clone() }
+    shunt.https.fetch_file(url, unversioned, range, true, { reply =>
+        try {
+            // The file was there with this version.
+            hf_refusal(reply, token, ["EntryNotFound", "RevisionNotFound"], .Changed)?
+            // A commit never changes, so these are the bytes of the version that was asked for.
+            shunt.https.FileReply { version: known.version.clone() }
+        }
+    }, take)?
 }
 
 /// `hash` is the SHA-256 of a file that is stored apart, or Git's hash of one in the repository.

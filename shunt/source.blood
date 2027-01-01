@@ -31,11 +31,15 @@ pub struct Source.Range {
     pub len: u64
 }
 
-/// Bytes, and the version they came from. Take the version from the reply that carried the
-/// bytes; repeating the version that was asked for hides a change.
+/// Some of the bytes that were asked for, and the version they came from. Take the version from the
+/// reply that carried the bytes; repeating the version that was asked for hides a change.
 pub struct Source.Fetched {
+    /// Where in the file the first of these bytes is.
+    pub at: u64
     pub bytes: Vec<u8>
     pub version: Option<str>
+    /// The checksum of the whole file, if the reply has one. shunt gives it back to `verify`.
+    pub checksum: Option<str> = .None
 }
 
 /// Something that is directly in a folder.
@@ -92,6 +96,8 @@ pub enum Source.Error {
     }
     /// The reply was incomplete, or not what was asked for.
     BadReply(str)
+    /// The server sends this file only as a whole, and was asked for a part. Report this before the first byte.
+    WholeOnly
     /// The source cannot use this address.
     BadAddress(str)
     /// The source cannot list this folder, or a local folder could not hold what is in it.
@@ -111,8 +117,14 @@ pub shareable service Source {
     /// The size and version of a file. A name that only a folder has is `Missing`.
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error };
 
-    /// The bytes of `range`, or of the whole file without one, at the version in `known`.
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error };
+    /// Hands the bytes of `range`, or of the whole file without one, at the version in `known` to `take`, in order and
+    /// as soon as they arrive. It stops when `take` answers false. When it fails, shunt keeps what `take` already has,
+    /// so these bytes must be right by themselves.
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error };
+
+    /// Fails with `BadReply` if the service publishes a checksum of the file, and these bytes do not have it. They are
+    /// the whole file. `checksum` is the one from `fetch`, if a reply had it.
+    fn verify(file: Source.Place, known: Source.Described, checksum: Option<str>, bytes: [u8]) fails { Source.Error };
 
     /// Everything directly in a folder, in any order, or `Missing` when there is no such folder.
     /// With `enough`, that many entries will do: shunt then only wants to know whether the folder

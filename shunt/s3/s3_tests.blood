@@ -39,6 +39,17 @@ priv fn asked() -> Vec<str> needs { http.ClientStubCtrl } {
     http.ClientStubCtrl.requests().map { request => "${http.method_name(request.method)} ${request.url}" }
 }
 
+/// All bytes that the source hands over for one request.
+priv fn all_of(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { shunt.Source } fails { shunt.Source.Error } {
+    let got = shunt.Source.Fetched { at: 0, bytes: [], version: .None }
+    shunt.Source.fetch(file, known, range, { piece =>
+        got.bytes.append_copy(piece.bytes)
+        got.version = piece.version.clone()
+        true
+    })?
+    got
+}
+
 /// What the three questions to a source give when it answers like this, for the file or folder at `s3://b`.
 priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error> needs { http.Client, http.ClientStubCtrl, std.sys.Clock } {
     let out: Vec<shunt.Source.Error> = []
@@ -47,7 +58,7 @@ priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error
         if (try shunt.Source.describe(place("s3://b", "f"))) is .Err(why) { out.push(why.clone()) }
         assert http.ClientStubCtrl.request_count() == 1
         answer(next.clone())
-        if (try shunt.Source.fetch(place("s3://b", "f"), shunt.Source.Described { size: 9, version: .None }, .None)) is .Err(why) { out.push(why.clone()) }
+        if (try all_of(place("s3://b", "f"), shunt.Source.Described { size: 9, version: .None }, .None)) is .Err(why) { out.push(why.clone()) }
         assert http.ClientStubCtrl.request_count() == 1
         answer(next.clone())
         if (try shunt.Source.list(place("s3://b", ""), .None)) is .Err(why) { out.push(why.clone()) }
@@ -107,9 +118,9 @@ test "a file that is stored compressed is given as it is stored" {
         let known = shunt.Source.describe(place("s3://b", "f"))?
         assert known == shunt.Source.Described { size: 9, version: .Some("\"v1\"") }
         answer(reply(200, [gzip.clone(), ("ETag", "\"v1\"")], "packed it"))
-        assert shunt.Source.fetch(place("s3://b", "f"), known, .None)?.bytes == std.bytes.of_str("packed it")
+        assert all_of(place("s3://b", "f"), known, .None)?.bytes == std.bytes.of_str("packed it")
         answer(reply(206, [gzip.clone(), ("Content-Range", "bytes 2-4/9"), ("ETag", "\"v1\"")], "cke"))
-        assert shunt.Source.fetch(place("s3://b", "f"), known, .Some(shunt.Source.Range { from: 2, len: 3 }))?.bytes == std.bytes.of_str("cke")
+        assert all_of(place("s3://b", "f"), known, .Some(shunt.Source.Range { from: 2, len: 3 }))?.bytes == std.bytes.of_str("cke")
         answer(reply(200, [gzip.clone(), ("ETag", "\"v1\""), ("x-amz-checksum-sha256", std.enc.base64_str(std.crypto.sha256("hello"), .Standard))], ""))
         assert shunt.Writer.same(place("s3://b", "f"), known, std.bytes.of_str("hello"))? == .Some(true)
     }
@@ -217,7 +228,7 @@ test "a missing file is missing, also when the service sends a whole web page ab
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
         answer(reply(404, [], "<Error><Code>NoSuchKey</Code><Message>${std.text.repeat("page ", 20_000)}</Message></Error>"))
         assert (try shunt.Source.describe(place("s3://b", "f"))).err() == .Some(.Missing)
-        assert (try shunt.Source.fetch(place("s3://b", "f"), shunt.Source.Described { size: 3, version: .None }, .None)).err() == .Some(.Missing)
+        assert (try all_of(place("s3://b", "f"), shunt.Source.Described { size: 3, version: .None }, .None)).err() == .Some(.Missing)
     }
 }
 
@@ -225,7 +236,7 @@ test "a file about a busy service is read as it is" {
     let text = "<Error><Code>SlowDown</Code></Error>"
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
         answer(reply(200, [], text))
-        let got = shunt.Source.fetch(place("s3://b", "f"), shunt.Source.Described { size: text.len(), version: .None }, .None)?
+        let got = all_of(place("s3://b", "f"), shunt.Source.Described { size: text.len(), version: .None }, .None)?
         assert got.bytes == std.bytes.of_str(text)
     }
 }
@@ -233,7 +244,7 @@ test "a file about a busy service is read as it is" {
 test "a large file keeps the limits that its request asks for" {
     provide { http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed, shunt.Folders([]), Source("s3", at_service()) } {
         answer(refusal(503, "SlowDown"))
-        let _ = try shunt.Source.fetch(place("s3://b", "f"), shunt.Source.Described { size: 50_000_000_000, version: .None }, .None)
+        let _ = try all_of(place("s3://b", "f"), shunt.Source.Described { size: 50_000_000_000, version: .None }, .None)
         let sent = http.ClientStubCtrl.requests()[0].clone()
         assert sent.max_response_bytes == 50_000_000_000 && sent.timeout == http.ClientTimeout { total_ms: 0 }
     }

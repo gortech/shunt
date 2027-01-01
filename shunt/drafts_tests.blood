@@ -203,10 +203,9 @@ test "a copy of a file that was made longer can be written anywhere" {
 
 /// Every answer takes a moment, so that tasks meet while they wait for it.
 priv layer Source.Waits: Source needs { Source, std.sys.Clock } {
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        let got = Source.fetch(file, known, range)?
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
+        Source.fetch(file, known, range, take)?
         std.sys.Clock.sleep(std.time.millis(5))
-        got
     }
     ..
 }

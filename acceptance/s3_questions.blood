@@ -44,14 +44,14 @@ pub fn ask_s3(address: str, open: str, guarded: str) needs { Quiz, Upstream, shu
     let _ = question("add a file that is there", "PUT 412 PreconditionFailed") { => saved(f, "other", nothing) }
     let _ = question("look at a file", "GET 206 `o` bytes 0-0/10 etag date") { => looked(f) }
     let known = or_never(first)
-    let _ = question("read a file", "GET 200 `older text` etag date") { => try shunt.Source.fetch(f, known, .None) }
-    let _ = question("read a part of a file", "GET 206 `text` bytes 6-9/10 etag date") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 6, len: 4 })) }
-    let _ = question("read more than there is", "GET 206 `text` bytes 6-9/10 etag date") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 6, len: 40 })) }
-    let _ = question("read after the end", "GET 416 InvalidRange") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 10, len: 4 })) }
+    let _ = question("read a file", "GET 200 `older text` etag date") { => try all_of(f, known, .None) }
+    let _ = question("read a part of a file", "GET 206 `text` bytes 6-9/10 etag date") { => try all_of(f, known, .Some(shunt.Source.Range { from: 6, len: 4 })) }
+    let _ = question("read more than there is", "GET 206 `text` bytes 6-9/10 etag date") { => try all_of(f, known, .Some(shunt.Source.Range { from: 6, len: 40 })) }
+    let _ = question("read after the end", "GET 416 InvalidRange") { => try all_of(f, known, .Some(shunt.Source.Range { from: 10, len: 4 })) }
     let _ = question("compare a file with its checksum", "HEAD 200 etag date sha256 FULL_OBJECT") { => try shunt.Writer.same(f, known, []) }
 
     let second = question("replace a file", "PUT 200 etag") { => saved(f, "newer text", first) }
-    let _ = question("read a version that was replaced", "GET 412 PreconditionFailed") { => try shunt.Source.fetch(f, known, .None) }
+    let _ = question("read a version that was replaced", "GET 412 PreconditionFailed") { => try all_of(f, known, .None) }
     let _ = question("compare a version that was replaced", "HEAD 412") { => try shunt.Writer.same(f, known, []) }
     let _ = question("replace a version that was replaced", "PUT 412 PreconditionFailed") { => saved(f, "other", first) }
     // A file of its own, because some services delete it all the same.
@@ -75,7 +75,7 @@ pub fn ask_s3(address: str, open: str, guarded: str) needs { Quiz, Upstream, shu
     deleted(f, second)
     question("delete a file that is gone", "DELETE 404 NoSuchKey") { => deleted(f, second) }
     let _ = question("replace a file that is gone", "PUT 404 NoSuchKey") { => saved(f, "other", second) }
-    let _ = question("read a file that is gone", "GET 404 NoSuchKey") { => try shunt.Source.fetch(f, or_never(second), .None) }
+    let _ = question("read a file that is gone", "GET 404 NoSuchKey") { => try all_of(f, or_never(second), .None) }
     let _ = question("compare a file that is gone", "HEAD 404") { => try shunt.Writer.same(f, or_never(second), []) }
 
     ask_about_parts(address)
@@ -164,7 +164,7 @@ priv fn ask_about_details(address: str) needs { Quiz, shunt.Source, shunt.Writer
 
     let packed = at_s3("$address-ready", "packed")
     let stored = question("look at a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip") { => looked(packed) }
-    let _ = question("read a compressed file", "GET 200 `packed bytes` etag date gzip") { => try shunt.Source.fetch(packed, or_never(stored), .None) }
+    let _ = question("read a compressed file", "GET 200 `packed bytes` etag date gzip") { => try all_of(packed, or_never(stored), .None) }
     let copy = at_s3("$address-ready", "copy")
     let same = shunt.Writer.Change { file: copy.clone(), bytes: .Some(std.bytes.of_str("packed bytes")), was: .None, like: .Some(shunt.Writer.Like { file: packed.clone(), known: or_never(stored), is_same: true }) }
     let _ = question("copy a compressed file", "GET 206 `p` bytes 0-0/12 etag date gzip; PUT 200 etag") { => changed_at(same) }

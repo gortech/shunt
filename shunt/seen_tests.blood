@@ -296,13 +296,12 @@ test "without a writable folder on the same place, shunt does not note what the 
 
 /// While the first bytes of the file are on their way, another program saves it, and another task looks at it.
 priv layer Source.WhileFetching(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, server: Shared<Mutex<Server>>): Source needs { std.sys.Clock, std.sys.Fs, Source } {
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        let got = Source.fetch(file, known, range)?
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
+        Source.fetch(file, known, range, take)?
         elsewhere(server, file.name, .Some("theirs"))
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         if (try path_exists(folders, log, state, set, "exists", "/data/f")) != .Ok(true) { fail .BadReply("the other task found nothing") }
-        got
     }
     ..
 }

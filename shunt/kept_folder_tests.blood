@@ -188,9 +188,9 @@ test "a folder that cannot be written fails the read by name, and kept files sti
 
 priv layer Source.Meanwhile(folder: Folder, server: Shared<Mutex<Server>>): Source needs { std.sys.Clock, std.sys.Fs, Source } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
         if read_once(folder, server) != .Ok("same") { fail .BadReply("the second program failed") }
-        Source.fetch(file, known, range)?
+        Source.fetch(file, known, range, take)?
     }
     ..
 }

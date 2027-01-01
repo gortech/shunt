@@ -37,8 +37,8 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
             Source.Described { size: bytes.len(), version: given(s.versions.lookup(file.name) ?? s.version), modified: s.modified }
         }
     }
-    fn fetch(file: Source.Place, _known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        Shared.with_mutex(server) { mut s =>
+    fn fetch(file: Source.Place, _known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
+        let piece = Shared.with_mutex(server) { mut s =>
             if s.broken is .Some(failure) { fail failure.clone() }
             let .Some(bytes) = s.files.lookup(file.name) else { fail .Missing }
             let (from, len): (u64, u64) = match range {
@@ -48,9 +48,11 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
             if from + len > bytes.len() { fail .Changed }
             if s.fails_from is .Some(at) && from >= at { fail .Unreachable("gone") }
             s.fetches.push(if range is .None { file.name.clone() } else { "${file.name} $from+$len" })
-            Source.Fetched { bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.versions.lookup(file.name) ?? s.version) }
+            Source.Fetched { at: from, bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.versions.lookup(file.name) ?? s.version) }
         }
+        let _ = take(piece)
     }
+    fn verify(_file: Source.Place, _known: Source.Described, _checksum: Option<str>, _bytes: [u8]) fails { Source.Error } { () }
     fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } {
         Shared.with_mutex(server) { mut s =>
             s.lists.push("${folder.name} ${enough ?? 0}")
@@ -458,7 +460,7 @@ test "two open files without versions never share bytes" {
 
 priv layer Source.Overtaken(state: Shared<Mutex<State>>, fd: u32): Source needs { Source } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
-    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>, _take: (Source.Fetched) -> bool) fails { Source.Error } {
         assert move_position(state, fd, 2, 100) == 2
         fail .Refused("gone")
     }

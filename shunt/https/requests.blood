@@ -5,6 +5,8 @@ namespace shunt.https
 /// The least that a reply may hold. Some services explain a missing file with a whole web page.
 const REPLY_ROOM: u64 = 1_048_576
 
+const READ_AT_ONCE: u64 = 262_144
+
 /// The web address of the file `name` in the folder at `address`. Each part of the name is encoded, so
 /// that none of it reads as URL syntax.
 pub fn file_url(address: str, name: str) -> str fails { shunt.Source.Error } {
@@ -83,29 +85,71 @@ pub fn open_without_key(req: http.ClientRequest) -> http.OpenedResponse needs { 
     http.OpenedResponse.new(status, move headers, move body)
 }
 
-/// Asks for the bytes of `range`, or of the whole file without one. [[fetched]] reads the reply.
-pub fn ask_for_file(url: str, known: shunt.Source.Described, range: Option<shunt.Source.Range>, redirects: bool) -> http.ClientResponse needs { http.Client } fails { shunt.Source.Error } {
-    // The default total limit would stop a large download that is still moving.
-    let request = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 0 })
-    if known.version is .Some(version) { set_header(mut request, "If-Match", version)? }
-    if range is .Some(part) { set_header(mut request, "Range", "bytes=${part.from}-${part.from + part.len - 1}")? }
-    let len = if range is .Some(part) { part.len } else { known.size }
-    // The client holds error replies to this limit too, so a short range must not shrink it.
-    request.max_response_bytes = std.num.max(len, REPLY_ROOM)
-    send(move request, redirects)?
+/// What a source reads from the reply that carries a file.
+pub struct FileReply {
+    pub version: Option<str>
+    pub checksum: Option<str> = .None
+    /// The service never packs a file for sending. What it says about that is only what somebody has noted.
+    pub is_as_stored: bool = false
 }
 
-/// The file in a reply to [[ask_for_file]]. It fails unless these are exactly the bytes that were asked for.
-pub fn fetched(move reply: http.ClientResponse, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
+/// Hands the bytes of `range`, or of the whole file without one, to `take` as they arrive. It fails unless the reply
+/// says that it has exactly these bytes. `read` gets the reply first, without the bytes of a file, and can refuse it.
+pub fn fetch_file(url: str, known: shunt.Source.Described, range: Option<shunt.Source.Range>, redirects: bool, read: (http.ClientResponse) -> Result<FileReply, shunt.Source.Error>, take: (shunt.Source.Fetched) -> bool) needs { http.Client } fails { shunt.Source.Error } {
+    // The default total limit would stop a large download that is still moving.
+    let request = http.ClientRequest.get(url).with_timeout(http.ClientTimeout { total_ms: 0 })
+    set_header(mut request, "Accept-Encoding", "identity")?
+    if known.version is .Some(version) { set_header(mut request, "If-Match", version)? }
+    if range is .Some(part) { set_header(mut request, "Range", "bytes=${part.from}-${part.from + part.len - 1}")? }
+    request.max_response_bytes = std.num.max(known.size, REPLY_ROOM)
+    let last = std.sync.Shared.new_mutex<str>(url.clone())
+    defer std.sync.Shared.release_mutex<str>(move last)
+    if !redirects { return hand_over(request, last, known, range, read, take)? }
+    provide { Followed(last), http.Client.Redirects(http.RedirectConfig {}) } { hand_over(request, last, known, range, read, take)? }
+}
+
+/// Notes in `last` where each request goes, because the reply after a redirect does not say that.
+priv layer Followed(last: std.sync.Shared<std.sync.Mutex<str>>): http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        std.sync.Shared.with_mutex(last) { mut l => l = req.url.clone() }
+        http.Client.open(req)?
+    }
+    ..
+}
+
+priv fn hand_over(request: http.ClientRequest, last: std.sync.Shared<std.sync.Mutex<str>>, known: shunt.Source.Described, range: Option<shunt.Source.Range>, read: (http.ClientResponse) -> Result<FileReply, shunt.Source.Error>, take: (shunt.Source.Fetched) -> bool) needs { http.Client } fails { shunt.Source.Error } {
+    let (status, headers, body) = http.OpenedResponse.into_parts(http.Client.open(request) catch { e => fail failure(e) })
+    defer http.Client.close_body_quiet(move body)
+    let said: Vec<u8> = []
+    while !(status is 200 | 206) && said.len() < REPLY_ROOM {
+        let chunk = http.Client.read_body(mut body, READ_AT_ONCE) catch { e => fail failure(e) }
+        said.append_copy(chunk.data)
+        if chunk.done { break }
+    }
+    let reply = http.ClientResponse { status, headers, body: said, url: std.sync.Shared.with_mutex(last) { mut l => l.clone() } }
+    let told = read(reply)?
+    if told.is_as_stored { reply.headers.remove("Content-Encoding") }
+    if range is .Some(_) && status == 200 {
+        check(reply, 200)?
+        fail if known.version is .Some(_) && told.version is .Some(_) && told.version != known.version { shunt.Source.Error.Changed } else { shunt.Source.Error.WholeOnly }
+    }
     check(reply, if range is .Some(_) { 206 } else { 200 })?
-    let len = known.size
-    if range is .Some(part) {
-        len = part.len
-        let want = "bytes ${part.from}-${part.from + part.len - 1}/${known.size}"
+    let (at, len): (u64, u64) = if range is .Some(part) { (part.from, part.len) } else { (0, known.size) }
+    if range is .Some(_) {
+        let want = "bytes $at-${at + len - 1}/${known.size}"
         if reply.headers.get("Content-Range") != .Some(want.clone()) { fail .BadReply("Content-Range is not $want") }
     }
-    if reply.body.len() != len { fail .BadReply("${reply.body.len()} bytes, not $len") }
-    shunt.Source.Fetched { version: version(reply), bytes: std.mem.take(mut reply.body) }
+    if reply.headers.get("Content-Length") is .Some(stated) && (std.num.parse_u64(stated) ?? len + 1) != len { fail .BadReply("$stated bytes, not $len") }
+    let left = len
+    loop {
+        let chunk = http.Client.read_body(mut body, READ_AT_ONCE) catch { e => fail failure(e) }
+        let n = chunk.data.len()
+        if n > left { fail .BadReply("more than $len bytes") }
+        if n > 0 && !take(shunt.Source.Fetched { at: at + len - left, bytes: std.mem.take(mut chunk.data), version: told.version.clone(), checksum: told.checksum.clone() }) { return }
+        left -= n
+        if chunk.done { break }
+    }
+    if left > 0 { fail .BadReply("${len - left} bytes, not $len") }
 }
 
 /// The file that a reply to a HEAD request describes.

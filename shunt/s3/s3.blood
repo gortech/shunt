@@ -8,13 +8,20 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
         provide { Signed(config) } { s3_describe(config, file)? }
     }
 
-    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
-        if file.source != name { return shunt.Source.fetch(file, known, range)? }
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Source.fetch(file, known, range, take)? }
         provide { Signed(config) } {
-            let reply = shunt.https.ask_for_file(s3_url(config, file)?, known, range, config.redirects)?
-            s3_refusal(reply)?
-            shunt.https.fetched(as_stored(config, reply), known, range)?
+            shunt.https.fetch_file(s3_url(config, file)?, known, range, config.redirects, { reply =>
+                try {
+                    s3_refusal(reply)?
+                    shunt.https.FileReply { version: shunt.https.version(reply), is_as_stored: is_own(config, reply) }
+                }
+            }, take)?
         }
+    }
+
+    fn verify(file: shunt.Source.Place, known: shunt.Source.Described, checksum: Option<str>, bytes: [u8]) fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Source.verify(file, known, checksum, bytes)? }
     }
 
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
@@ -108,9 +115,11 @@ priv fn s3_describe(config: Config, file: shunt.Source.Place) -> shunt.Source.De
 /// S3 never packs a file for sending. What it says about that is only what somebody has noted, so these are the bytes
 /// of the file. Another server, which a redirect leads to, can have packed it.
 priv fn as_stored(config: Config, move reply: http.ClientResponse) -> http.ClientResponse {
-    if shunt.https.same_server(service(config), reply.url) { reply.headers.remove("Content-Encoding") }
+    if is_own(config, reply) { reply.headers.remove("Content-Encoding") }
     reply
 }
+
+priv fn is_own(config: Config, reply: http.ClientResponse) -> bool { shunt.https.same_server(service(config), reply.url) }
 
 /// Fails when an S3 service is busy or refuses a request. Only `NoSuchKey` and `AccessDenied` are about the file.
 /// "No such bucket" can mean a wrong region, and a 404 without a reason another server.

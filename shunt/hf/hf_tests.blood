@@ -111,7 +111,12 @@ test "an address names a repository, a branch and a folder" {
             assert request.body is .Json { data } && data == "{\"paths\":[\"$start$name\"],\"expand\":true}"
             assert request.headers.get("Authorization") == .None
             answer(reply(200, [], "hello"))
-            assert shunt.Source.fetch(place(address, name), known, .None)?.bytes == std.bytes.of_str("hello")
+            let got: Vec<u8> = []
+            shunt.Source.fetch(place(address, name), known, .None, { piece =>
+                got.append_copy(piece.bytes)
+                true
+            })?
+            assert got == std.bytes.of_str("hello")
             let folder = std.text.replace(start, "@", "%40")
             let kind = std.text.replace(repo, "models/", "")
             assert asked() == ["GET ${HUB}$kind/resolve/$OLD/${folder}x/a%23b%20%2541%2B%3F%C3%A9%401"]
@@ -257,7 +262,7 @@ test "a locked run gets the recorded version back while the history has it" {
     }
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", Config {}) } {
         for version in ["", "main", "main-$HELLO_GIT", OLD, "$OLD-", "$OLD-../x", "$OLD/../../x-$HELLO_GIT"] {
-            assert (try shunt.Source.fetch(place("hf://o/n", "f"), shunt.Source.Described { size: 5, version: .Some(version.clone()) }, .None)) is .Err(.BadReply(_))
+            assert (try shunt.Source.fetch(place("hf://o/n", "f"), shunt.Source.Described { size: 5, version: .Some(version.clone()) }, .None, { _ => true })) is .Err(.BadReply(_))
         }
         assert asked().is_empty()
     }
@@ -311,7 +316,7 @@ priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error
     provide { shunt.Folders([]), Source("hf", config) } {
         answer(next.clone())
         if (try shunt.Source.describe(place("hf://o/n", "f"))) is .Err(why) { out.push(why.clone()) }
-        if (try shunt.Source.fetch(place("hf://o/n", "f"), shunt.Source.Described { size: 5, version: .Some("$OLD-$HELLO_GIT") }, .None)) is .Err(why) { out.push(why.clone()) }
+        if (try shunt.Source.fetch(place("hf://o/n", "f"), shunt.Source.Described { size: 5, version: .Some("$OLD-$HELLO_GIT") }, .None, { _ => true })) is .Err(why) { out.push(why.clone()) }
     } catch { _ => assert false }
     assert out.len() == 2
     out
