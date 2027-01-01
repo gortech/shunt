@@ -85,7 +85,11 @@ pub enum Source.Error {
     Unreachable(str)
     /// The server has too much to do, or a problem of its own that should pass. It says nothing about
     /// the file.
-    Busy(str)
+    Busy {
+        why: str
+        /// So many seconds the server wants shunt to wait, counted from this answer. Leave it out if it does not say.
+        wait_s: Option<u64> = .None
+    }
     /// The reply was incomplete, or not what was asked for.
     BadReply(str)
     /// The source cannot use this address.

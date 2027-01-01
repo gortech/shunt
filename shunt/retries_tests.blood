@@ -8,7 +8,7 @@ priv enum Meanwhile {
 
 pub struct Trouble {
     times: u64 = 0
-    why: Source.Error = .Busy("busy")
+    why: Source.Error = .Busy { why: "busy" }
     failed: u64 = 0
     asked: u64 = 0
     meanwhile: Meanwhile = .Nothing
@@ -68,7 +68,7 @@ priv fn asked_and_waited(folder: Folder, move plan: Trouble) -> (u64, Vec<i64>) 
 }
 
 test "a program does not notice a short problem" {
-    for why in [Source.Error.Busy("busy"), .Unreachable("gone")] {
+    for why in [Source.Error.Busy { why: "busy" }, .Unreachable("gone")] {
         for (op, folder) in [("read", data()), ("exists", data()), ("stat", data()), ("list", with_listing()), ("exists sub", with_listing()), ("part", in_pieces()), ("fetch_all", data())] {
             let server = serving("f", "abcdef")
             defer Shared.release_mutex<Server>(move server)
@@ -185,7 +185,7 @@ test "a file that is missing at the second try is missing" {
 priv layer Source.Slow(done: Shared<Mutex<Vec<str>>>, when: str): Source, std.sys.Clock needs { Source, std.sys.Clock } {
     fn describe(_file: Source.Place) -> Source.Described fails { Source.Error } {
         take_part(done, "asked", when)
-        fail .Busy("busy")
+        fail .Busy { why: "busy" }
     }
     fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { Source.fetch(file, known, range)? }
     fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { Source.list(folder, enough)? }

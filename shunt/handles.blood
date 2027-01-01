@@ -292,7 +292,7 @@ priv fn ask_again<T>(folder: Folder, question: () -> Result<T, Source.Error>) ->
     ask_while(folder, question, { failure => passes(failure) })?
 }
 
-priv fn passes(failure: Source.Error) -> bool { failure is .Busy(_) | .Unreachable(_) }
+priv fn passes(failure: Source.Error) -> bool { failure is .Busy { .. } | .Unreachable(_) }
 
 priv fn is_passing(why: Cause.Why) -> bool { why is .Source(failure) | .MayHaveArrived(failure) && passes(failure) }
 

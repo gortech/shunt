@@ -121,7 +121,7 @@ priv fn s3_refusal(reply: http.ClientResponse) fails { shunt.Source.Error } {
     if http.is_redirect(reply.status) && reply.headers.contains("Location") { return }
     let text = std.text.from_utf8_lossy(reply.body)
     let reason = between(text, "Code").get(0) ?? "no reason given"
-    if http.is_retryable_status(reply.status) || reason == "RequestTimeout" || reason == "SlowDown" { fail .Busy("status ${reply.status}, $reason") }
+    if http.is_retryable_status(reply.status) || reason == "RequestTimeout" || reason == "SlowDown" { fail shunt.https.busy(reply, "status ${reply.status}, $reason") }
     if !(reply.status <= 401 || reply.status == 403 || reply.status == 404) { return }
     if reason == "NoSuchKey" { return }
     if reason == "AccessDenied" { fail .Forbidden }

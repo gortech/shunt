@@ -101,7 +101,7 @@ test "a renamed file is sent under its new name before the old one is deleted" {
         assert at_source(server, "b") == .Some("1") && at_source(server, "a") is .None
         assert Shared.with_mutex(server) { mut s => s.writer.likes.clone() } == ["b<a"]
 
-        writing(server) { mut w => w.broken.insert("c", .Busy("full")) }
+        writing(server) { mut w => w.broken.insert("c", .Busy { why: "full" }) }
         assert kind_of(try std.sys.Fs.rename("/data/b", "/data/c")) is .Some(_)
         assert at_source(server, "b") == .Some("1") && at_source(server, "c") is .None
 

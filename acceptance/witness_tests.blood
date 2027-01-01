@@ -73,9 +73,9 @@ test "an error needs something that explains it" {
     assert save_failing(.Source(.Changed), []) == "0 Rule.TrueReason"
     assert save_failing(.Source(.Unreachable("")), []) == "0 Rule.TrueReason"
     assert save_failing(.Source(.Unreachable("")), [.NeverArrived]) == ""
-    assert save_failing(.Source(.Busy("")), [.NeverArrived]) == "0 Rule.TrueReason"
+    assert save_failing(.Source(.Busy { why: "" }), [.NeverArrived]) == "0 Rule.TrueReason"
     // A server that was busy all the time says nothing about the change either.
-    assert save_failing(.MayHaveArrived(.Busy("")), [.WasBusy]) == ""
+    assert save_failing(.MayHaveArrived(.Busy { why: "" }), [.WasBusy]) == ""
     assert save_failing(.MayHaveArrived(.Unreachable("")), []) == "0 Rule.TrueReason"
     assert save_failing(.Source(.Forbidden), [.NeverArrived]) == "0 Rule.TrueReason"
     assert broken(two_folders(plain()), [("a", versions([(1, 1, false)]))], [Moment { from: 1, to: 5, act: saving("/one/a", 2), told: .Failed { is_missing: false, causes: [] } }]) == "0 Rule.TrueReason"
@@ -597,7 +597,7 @@ test "without a new reason, the next try has to send a file again" {
         (.MayHaveArrived(.Unreachable("")), .NeverArrived, [.NeverArrived], "")
         (.Source(.Changed), .WasBusy, [], "3 Rule.TrueReason")
     ] {
-        let before: shunt.Cause.Why = if first is .WasBusy { .Source(.Busy("")) } else { why.clone() }
+        let before: shunt.Cause.Why = if first is .WasBusy { .Source(.Busy { why: "" }) } else { why.clone() }
         let got = broken(two_folders(plain()), [("a", versions([(1, 1, false)]))], in_a_set([
             Moment { from: 1, to: 2, act: saving("/one/a", 2), told: .Done, asked: [answered(2, "a")] }
             Moment { from: 2, to: 4, act: .Publish, told: failed("/one/a", before), asked: [sent(3, "a", [first]), answered(4, "a")] }
@@ -622,7 +622,7 @@ test "the next try can fail for what was unclear before the set was started" {
 
 test "the rest of a set still relies on what the set has listed" {
     let list = Act.List { path: "/one" }
-    let refused = failed("/one/a", .Source(.Busy("")))
+    let refused = failed("/one/a", .Source(.Busy { why: "" }))
     let got = broken(two_folders(plain()), [("a", versions([(3, 1, false), (9, GONE, true)]))], [
         Moment { from: 1, to: 2, act: list.clone(), told: .Names([]), asked: [answered(2, "")] }
         Moment { from: 3, to: 3, act: .Start, told: .Done }

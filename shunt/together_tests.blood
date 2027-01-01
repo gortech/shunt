@@ -73,7 +73,7 @@ test "when one file of a step cannot be sent, none is, and the others name it" {
             }
             let failed = published(move changes, move result)?
             let b = if what is "refused" | "large and refused" { "not this one" } else { "changed" }
-            let want: Vec<str> = if what == "unreachable" { names.map { name => "/data/$name: Why.Source { 0: Error.Busy { 0: not now } }" } } else { ["/data/a: held", "/data/b: $b", "/data/c: held"] }
+            let want: Vec<str> = if what == "unreachable" { names.map { name => "/data/$name: Why.Source { 0: Error.Busy { why: not now, wait_s: Option.None } }" } } else { ["/data/a: held", "/data/b: $b", "/data/c: held"] }
             assert "$what: $failed" == "$what: $want"
             assert steps_done(server).is_empty() && at_source(server, "a") == .Some("old a")
         }
@@ -158,7 +158,7 @@ priv layer Writer.Meanwhile(server: Shared<Mutex<Server>>, what: str): Writer ne
         }
         if what == "busy, then deleted" && base is .Some(_) && at_source(server, "new") is .Some(_) {
             elsewhere(server, "new", .None)
-            fail Writer.Failure { why: .Source(.Busy("too many requests")) }
+            fail Writer.Failure { why: .Source(.Busy { why: "too many requests" }) }
         }
         Writer.change_together(source, parts, base)?
     }
@@ -174,7 +174,7 @@ test "once an answer was lost, only the source can say that a change did not arr
         provide { Writer.Refusing(server) } {
             provide { Remote } {
                 assert (try std.sys.write_text("/data/a", "mine")).is_err()
-                assert why_not("/data/a") == .Some(.MayHaveArrived(.Busy("too many requests")))
+                assert why_not("/data/a") == .Some(.MayHaveArrived(.Busy { why: "too many requests" }))
             }
         }
     }
@@ -196,7 +196,7 @@ test "folders of one place share the most patient setting" {
 /// Refuses every call but the first one.
 priv layer Writer.Refusing(server: Shared<Mutex<Server>>): Writer needs { Writer } {
     fn change_together(source: str, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } {
-        if base is .Some(_) { fail Writer.Failure { why: .Source(.Busy("too many requests")) } }
+        if base is .Some(_) { fail Writer.Failure { why: .Source(.Busy { why: "too many requests" }) } }
         Writer.change_together(source, parts, base)?
     }
     ..

@@ -56,7 +56,7 @@ priv fn token(login: Login, held: std.sync.Mutex<Held>) -> str needs { std.sys.C
         if now < h.ends - RENEW_BEFORE { return h.token.clone() }
         // A short problem can be over already, so only those who waited for this sign-in share its failure.
         // The old token bridges it as long as it works.
-        let shared = if h.failure is .Some(.Busy(_) | .Unreachable(_)) && now >= h.ends { arrived < h.failed } else { std.sys.Clock.now() < h.failed + REMEMBER_FAILURE }
+        let shared = if h.failure is .Some(.Busy { .. } | .Unreachable(_)) && now >= h.ends { arrived < h.failed } else { std.sys.Clock.now() < h.failed + REMEMBER_FAILURE }
         let recent: Option<shunt.Source.Error> = if shared { h.failure.clone() } else { .None }
         let why = recent ?? match try sign_in(login, now, h.writes) {
             .Ok(got) => {
@@ -95,7 +95,7 @@ priv fn sign_in(login: Login, now: i64, writes: bool) -> Token needs { LoginConn
     if busy || reply.status is 400 | 401 | 403 | 404 {
         let said = std.json.decode<SignInError>(text) catch { _ => SignInError {} }
         let why = "$who, status ${reply.status}: ${shown("${said.error} ${said.error_description}", .Some(login.clone()), "")}"
-        if busy { fail .Busy(why) }
+        if busy { fail shunt.https.busy(reply, why) }
         fail .Refused(why)
     }
     if reply.status != 200 { fail .BadReply("$who, status ${reply.status}") }

@@ -206,8 +206,9 @@ test "only a service that denies access to a file calls it forbidden" {
         let gone = failures(at_service(), refusal(404, "NoSuchKey"))
         assert gone[0] == .Missing && gone[1] == .Missing && gone[2] is .BadReply(_)
         for (status, reason) in [(400u16, "RequestTimeout"), (403, "SlowDown"), (429, "TooManyRequests"), (503, "SlowDown")] {
-            for busy in failures(at_service(), refusal(status, reason)) { assert busy == .Busy("status $status, $reason") }
+            for busy in failures(at_service(), refusal(status, reason)) { assert busy == .Busy { why: "status $status, $reason" } }
         }
+        for busy in failures(at_service(), reply(503, [("Retry-After", "60")], "")) { assert busy == .Busy { why: "status 503, no reason given", wait_s: .Some(60) } }
         for cut in failures(at_service(), .Err { kind: .Transport { detail: "cut" } }) { assert cut is .Unreachable(_) }
     }
 }

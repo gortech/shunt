@@ -190,10 +190,10 @@ priv layer SlowClient: http.Client needs { http.Client, std.sys.Clock } {
 
 test "files that wait for the same folder share its failure, and later ones ask again" {
     provide { std.tasks.PoolTasks, std.sys.Clock.Live, http.Client.Stub(http.ClientStubConfig {}) } {
-        on(tree_url("$OLD?cursor=600"), said(503, "", "busy"))
+        on(tree_url("$OLD?cursor=600"), reply(429, [("RateLimit", "\"api\";r=0;t=55")], ""))
         serve_pages(700)
         provide { SlowClient, shunt.Folders([]), Source("hf", Config {}) } {
-            let failed = std.tasks.for_n_bounded(8, 8) { i => (try shunt.Source.describe(place(FIXED, "$i"))) is .Err(.Busy(_)) }
+            let failed = std.tasks.for_n_bounded(8, 8) { i => (try shunt.Source.describe(place(FIXED, "$i"))) is .Err(.Busy { wait_s: .Some(55), .. }) }
             assert !failed.contains(false)
             // Seven pages for each reading. How many wait together depends on the computer.
             assert http.ClientStubCtrl.request_count() < 8 * 7

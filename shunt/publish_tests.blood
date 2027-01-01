@@ -347,7 +347,7 @@ test "a set outlived by nothing around it cannot be published" {
 test "many files, many failures, and a second run that sends the rest" {
     let server = serving_all([])
     defer Shared.release_mutex<Server>(move server)
-    writing(server) { mut w => for i in 0..300 { w.broken.insert("dir/$i", .Busy("full")) } }
+    writing(server) { mut w => for i in 0..300 { w.broken.insert("dir/$i", .Busy { why: "full" }) } }
     provide { std.sys.MemFs, std.tasks.PoolTasks, Folders([Folder { retries: Folder.Retries { tries: 1 }, ..open_to(.Add) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         for (missing, sent) in [(300u64, 200u64), (0, 500)] {
             let changes = start()

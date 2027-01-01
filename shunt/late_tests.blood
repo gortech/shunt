@@ -5,7 +5,7 @@ priv fn short(failed: Vec<Cause>) -> Vec<str> {
         let why = match cause.why {
             .MayHaveArrived(_) => "unsure",
             .Keep(text) => if text.starts_with("the change has arrived") { "not noted" } else { "keep" },
-            .Source(.Busy(_)) => "busy",
+            .Source(.Busy { .. }) => "busy",
             .Source(.Unreachable(_)) => "unreachable",
             other => reason(other),
         }
@@ -41,7 +41,7 @@ priv fn change_one(name: str, text: Option<str>) needs { std.sys.Fs } fails { st
 
 test "a change that arrives after shunt has given up is found, and not sent again" {
     for (name, text) in small_changes() {
-        for (failure, first) in [(Source.Error.Unreachable("gone"), "unsure"), (.Busy("status 504"), "busy")] {
+        for (failure, first) in [(Source.Error.Unreachable("gone"), "unsure"), (.Busy { why: "status 504" }, "busy")] {
             for what in ["arrives", "never arrives", "arrives, and is replaced", "is replaced by as many bytes"] {
                 let server = serving_all([("f", "old")])
                 defer Shared.release_mutex<Server>(move server)
@@ -131,7 +131,7 @@ test "a second try can delete a file where a missing one looks forbidden" {
 }
 
 test "a look without an answer changes nothing, and neither does a try that is refused" {
-    for (failure, first) in [(Source.Error.Unreachable("gone"), "unsure"), (.Busy("status 504"), "busy")] {
+    for (failure, first) in [(Source.Error.Unreachable("gone"), "unsure"), (.Busy { why: "status 504" }, "busy")] {
         let server = serving_all([("f", "old"), ("gone", "old")])
         defer Shared.release_mutex<Server>(move server)
         provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {

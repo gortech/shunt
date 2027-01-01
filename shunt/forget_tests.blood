@@ -142,7 +142,7 @@ test "only a change that may have arrived makes shunt forget" {
         provide { std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
             assert text_at("/data/f") == "old"
             writing(server) { mut w => w.requests_to_refuse = 100 }
-            assert (try std.sys.write_text("/data/f", "mine")).is_err() && why_not("/data/f") is .Some(.Source(.Busy(_)))
+            assert (try std.sys.write_text("/data/f", "mine")).is_err() && why_not("/data/f") is .Some(.Source(.Busy { .. }))
             writing(server) { mut w => w.requests_to_refuse = 0 }
             let before = requests(server)
             assert text_at("/data/f") == "old" && requests(server) == before

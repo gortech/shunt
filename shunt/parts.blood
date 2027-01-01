@@ -190,7 +190,7 @@ priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Sour
     let failure = match try (ask_again(folder) { =>
         let is_sent = false
         let answer = try finish_once(upload, names, mut is_sent)
-        if is_sent && answer is .Err(why) && why is .Unreachable(_) | .Busy(_) | .BadReply(_) { lost = .Some(why.clone()) }
+        if is_sent && answer is .Err(why) && why is .Unreachable(_) | .Busy { .. } | .BadReply(_) { lost = .Some(why.clone()) }
         answer
     }) {
         .Ok(now) => return now,

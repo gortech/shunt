@@ -195,7 +195,7 @@ priv fn name_of(failure: shunt.Source.Error) -> str {
         .Changed => "Changed",
         .Unreachable(_) => "Unreachable",
         // With the status, as in "status 503, SlowDown".
-        .Busy(text) => "Busy ${std.text.strip_prefix(text.split(",")[0], "status ") ?? "without a status"}",
+        .Busy { why, .. } => "Busy ${std.text.strip_prefix(why.split(",")[0], "status ") ?? "without a status"}",
         .BadReply(_) => "BadReply",
         .BadAddress(_) => "BadAddress",
         .CannotList(_) => "CannotList",

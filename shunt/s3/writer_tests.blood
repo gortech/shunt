@@ -88,11 +88,11 @@ test "what stops a change is told apart" {
             for (next, want) in [
                 (refusal(412, "PreconditionFailed"), shunt.Source.Error.Changed),
                 (refusal(404, "NoSuchKey"), .Changed),
-                (refusal(409, "ConditionalRequestConflict"), .Busy("status 409, another change of this file is under way")),
+                (refusal(409, "ConditionalRequestConflict"), .Busy { why: "status 409, another change of this file is under way" }),
                 (refusal(403, "AccessDenied"), .Forbidden),
                 (refusal(403, "SignatureDoesNotMatch"), .Refused("SignatureDoesNotMatch")),
                 (refusal(404, "NoSuchBucket"), .Refused("NoSuchBucket")),
-                (refusal(503, "SlowDown"), .Busy("status 503, SlowDown")),
+                (refusal(503, "SlowDown"), .Busy { why: "status 503, SlowDown" }),
                 (.Err { kind: .Transport { detail: "cut" } }, .Unreachable("request error [PUT https://s3.test/b/dir/f]: transport error: cut")),
             ] {
                 answer(next.clone())
@@ -209,9 +209,9 @@ test "a service that gives no clear answer about its checks is an error" {
         for (next, want) in [
             (refusal(403, "AccessDenied"), shunt.Source.Error.Forbidden),
             (refusal(404, "NoSuchBucket"), .Refused("NoSuchBucket")),
-            (refusal(409, "ConditionalRequestConflict"), .Busy("status 409, another change of this file is under way")),
+            (refusal(409, "ConditionalRequestConflict"), .Busy { why: "status 409, another change of this file is under way" }),
             (refusal(501, "NotImplemented"), .BadReply("status 501, not 412")),
-            (refusal(503, "SlowDown"), .Busy("status 503, SlowDown")),
+            (refusal(503, "SlowDown"), .Busy { why: "status 503, SlowDown" }),
         ] {
             assert checked(at_service(), .Delete, [next.clone()])?.0 == .Err(want.clone())
             assert checked(at_service(), .Delete, [gone.clone(), next.clone()])?.0 == .Err(want.clone())

@@ -299,6 +299,6 @@ priv fn hf_refusal(reply: http.ClientResponse, token: str, gone: [str], meaning:
     let told = if code.is_empty() || message.is_empty() { "$code$message" } else { "$code: $message" }
     // The message can contain a signed download address.
     let why = shunt.https.without_url_queries("status ${reply.status}, ${if told.is_empty() { "no reason given" } else { told }}")
-    if busy { fail .Busy(why) }
+    if busy { fail shunt.https.busy(reply, why) }
     fail .Refused(why)
 }

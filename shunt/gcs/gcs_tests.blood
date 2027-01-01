@@ -201,9 +201,10 @@ test "only two answers of Google are about the file" {
         for why in failures(Config {}, reply(302, [], GONE)) { assert why is .BadReply(_) }
         for status in [429u16, 500, 503] {
             for next in said(status, GONE) {
-                for why in failures(Config {}, next) { assert why == .Busy("status $status, $GONE") }
+                for why in failures(Config {}, next) { assert why == .Busy { why: "status $status, $GONE" } }
             }
         }
+        for why in failures(Config {}, reply(429, [("Retry-After", "60")], "")) { assert why == .Busy { why: "status 429, no reason given", wait_s: .Some(60) } }
         for why in failures(Config {}, .Err { kind: .Transport { detail: "cut" } }) { assert why is .Unreachable(_) }
     }
 }
@@ -260,7 +261,7 @@ test "a redirect is followed without the token when the source allows it" {
                 provide { shunt.Folders([]), Source("gcs", config) } {
                     match try shunt.Source.describe(place("gs://b", "f")) {
                         .Ok(known) => assert redirects && good && known.size == 5,
-                        .Err(why) => assert !(redirects && good) && why is .BadReply(text) | .Busy(text) && text.contains("https://elsewhere.test/f") && !text.contains("s3cret"),
+                        .Err(why) => assert !(redirects && good) && why is .BadReply(text) | .Busy { why: text, .. } && text.contains("https://elsewhere.test/f") && !text.contains("s3cret"),
                     }
                 }
                 let sent = http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" }

@@ -216,7 +216,7 @@ priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Descr
     if std.mem.take(mut s.writer.before_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
     if s.writer.requests_to_refuse > 0 {
         s.writer.requests_to_refuse -= 1
-        fail .Busy("not now")
+        fail .Busy { why: "not now" }
     }
     if s.writer.broken.lookup(name) is .Some(failure) { fail failure }
     if s.writer.ends_after is .Some(left) {
@@ -248,7 +248,7 @@ priv fn make_changes(mut s: Server, parts: Vec<Writer.Part>, base: Option<str>) 
     if std.mem.take(mut s.writer.before_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
     if s.writer.requests_to_refuse > 0 {
         s.writer.requests_to_refuse -= 1
-        fail Writer.Failure { why: .Source(.Busy("not now")) }
+        fail Writer.Failure { why: .Source(.Busy { why: "not now" }) }
     }
     let state = "${s.writer.moves}"
     let todo: Vec<(str, Option<Vec<u8>>)> = []
@@ -344,7 +344,7 @@ test "a service that deletes without checking is refused only by a strict folder
 test "a start without a clear answer about the checks fails with the reason" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    for failure in [Source.Error.Busy("too much to do"), .Forbidden, .Unreachable("no route")] {
+    for failure in [Source.Error.Busy { why: "too much to do" }, .Forbidden, .Unreachable("no route")] {
         checking(server, .Err(failure.clone()))
         assert start_of(server, [Folder { writes: .Add, ..data() }]).contains("$failure")
     }

@@ -115,7 +115,7 @@ test "a token is shared, and renewed shortly before its end" {
         for _ in 0..2 { assert token(user, held)? == "t2" && http.ClientStubCtrl.request_count() == 3 }
         // Without it, the next question signs in again: the problem can be over.
         std.sys.Clock.TestControl.advance(std.time.seconds(1))
-        assert (try token(user, held)) is .Err(.Busy(_)) && http.ClientStubCtrl.request_count() == 4
+        assert (try token(user, held)) is .Err(.Busy { .. }) && http.ClientStubCtrl.request_count() == 4
         http.ClientStubCtrl.set_default_reply(.Some(new_token("t3")))
         assert token(user, held)? == "t3"
     }
@@ -225,10 +225,12 @@ test "a login that is refused is never a missing or forbidden file" {
         // A busy machine may leave out what shows that it is Google's.
         for flavor in ["Google", ""] {
             provide { ScriptedLogin(503, flavor, "") } {
-                assert (try first_token(login(key_file()))) == .Err(.Busy("Google's sign-in service, status 503: odd"))
-                assert (try first_token(.Machine)) == .Err(.Busy("the Google machine, status 503: "))
+                assert (try first_token(login(key_file()))) == .Err(.Busy { why: "Google's sign-in service, status 503: odd" })
+                assert (try first_token(.Machine)) == .Err(.Busy { why: "the Google machine, status 503: " })
             }
         }
+        http.ClientStubCtrl.set_default_reply(.Some(reply(429, [("Retry-After", "60")], "")))
+        provide { ScriptedLogin(500, "", "") } { assert (try first_token(login(user_file()))) is .Err(.Busy { wait_s: .Some(60), .. }) }
         http.ClientStubCtrl.set_default_reply(.Some(.Err { kind: .Transport { detail: "cut" } }))
         provide { ScriptedLogin(500, "", "") } {
             assert (try first_token(login(user_file()))) is .Err(.Unreachable(_))

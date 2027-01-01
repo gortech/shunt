@@ -23,7 +23,7 @@ priv fn s3_limits(config: Config, folder: shunt.Source.Place, sample: Option<(sh
     limits
 }
 
-priv fn is_passing(why: shunt.Source.Error) -> bool { why is .Busy(_) | .Unreachable(_) }
+priv fn is_passing(why: shunt.Source.Error) -> bool { why is .Busy { .. } | .Unreachable(_) }
 
 priv fn tested(config: Config, upload: shunt.Writer.Upload, sample: Option<(shunt.Source.Place, shunt.Source.Described)>) -> Option<shunt.Writer.PartRules> needs { http.Client } fails { shunt.Source.Error } {
     let never = shunt.Source.Described { size: 1, version: .Some(NEVER) }

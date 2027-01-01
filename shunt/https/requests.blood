@@ -155,14 +155,34 @@ pub fn send_change(move request: http.ClientRequest, wait_ms: u64 = 30_000) -> h
 
 /// Fails unless the change was made, which the service says with `status`.
 pub fn check_change(reply: http.ClientResponse, status: u16) fails { shunt.Source.Error } {
-    if reply.status == 409 { fail .Busy("status 409, another change of this file is under way") }
+    if reply.status == 409 { fail busy(reply, "status 409, another change of this file is under way") }
     check(reply, status)?
+}
+
+/// The failure for a reply of a server that has too much to do, with the time that it asks for.
+pub fn busy(reply: http.ClientResponse, why: str) -> shunt.Source.Error {
+    let asked = if reply.status == 429 { until_reset(reply) } else { [] }
+    if reply.retry_after_secs() is .Some(seconds) { asked.push(seconds) }
+    asked.sort()
+    .Busy { why: why.clone(), wait_s: (try asked.pop()).ok() }
+}
+
+/// In how many seconds there are new requests, for each limit that is used up, as in `"api";r=0;t=55`. Hugging Face
+/// sends this header with every reply, so it means nothing while requests are left.
+priv fn until_reset(reply: http.ClientResponse) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for limit in std.text.join(reply.headers.get_all("RateLimit"), ",").split(",") {
+        let fields = std.text.replace(limit, " ", "").split(";")
+        if !fields.contains("r=0") { continue }
+        for field in fields { if http.parse_retry_after_secs(std.text.strip_prefix(field, "t=") ?? "") is .Some(seconds) { out.push(seconds) } }
+    }
+    out
 }
 
 /// Fails unless the reply has this status and plain bytes. A service that says more about its errors
 /// than HTTP does has to look at them first.
 pub fn check(reply: http.ClientResponse, status: u16) fails { shunt.Source.Error } {
-    if http.is_retryable_status(reply.status) { fail .Busy("status ${reply.status}") }
+    if http.is_retryable_status(reply.status) { fail busy(reply, "status ${reply.status}") }
     if reply.status == 401 { fail .Refused("status 401, no valid token") }
     if reply.status == 404 { fail .Missing }
     if reply.status == 403 { fail .Forbidden }
