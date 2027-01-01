@@ -10,27 +10,28 @@ priv fn receive(folder: Folder, all: Option<Unfinished>, file: Source.Place, kno
     let there: Map<u64, Vec<u8>> = Map.new()
     let gaps: Vec<Source.Range> = []
     for i in 0..(blocks.size - 1) / blocks.block + 1 {
-        let (from, to) = (i * blocks.block, std.num.min((i + 1) * blocks.block, blocks.size))
         if block_there(blocks, i) is .Some(bytes) {
             there.insert(i, bytes)
             continue
         }
         // Blocks that are missing one after another are one gap.
-        if i == 0 || there.contains(i - 1) { gaps.push(Source.Range { from, len: 0 }) }
-        gaps[gaps.len() - 1].len += to - from
+        if i == 0 || there.contains(i - 1) { gaps.push(Source.Range { from: i * blocks.block, len: 0 }) }
+        gaps[gaps.len() - 1].len += block_len(blocks, i)
     }
     let parts = cut(gaps, folder.parts_at_once.to_u64(), blocks.block)
     if there.is_empty() && parts.len() == 1 { return get_part(folder, file, known, .None, all) }
     // The first one that gives up cancels the others.
     let tried = std.tasks.all_n(parts.len(), folder.parts_at_once.to_u64(), { i => get_part(folder, file, known, .Some(parts[i]), all) })
-    if tried is .Err(why) { return if why is .Source(.WholeOnly) { get_part(folder, file, known, .None, all) } else { .Err(why.clone()) } }
+    let arrived = match move tried {
+        .Ok(arrived) => arrived,
+        .Err(why) => return if why is .Source(.WholeOnly) { get_part(folder, file, known, .None, all) } else { .Err(move why) },
+    }
     let got = Source.Fetched { at: 0, bytes: [], version: known.version.clone() }
-    let arrived = tried.ok() ?? []
     for part in move arrived {
         let Source.Fetched { bytes, checksum, .. } = move part
         join_blocks(mut got.bytes, mut there, blocks.block)
         if checksum is .Some(_) { got.checksum = checksum }
-        if got.bytes.is_empty() { got.bytes = bytes } else { got.bytes.append_move(bytes) }
+        if got.bytes.is_empty() { got.bytes = bytes } else { got.bytes.append_copy(bytes) }
     }
     join_blocks(mut got.bytes, mut there, blocks.block)
     .Ok(got)
@@ -58,9 +59,8 @@ priv fn cut(gaps: Vec<Source.Range>, most: u64, block: u64) -> Vec<Source.Range>
     out
 }
 
-/// Appends the blocks that come next.
 priv fn join_blocks(mut bytes: Vec<u8>, mut blocks: Map<u64, Vec<u8>>, block: u64) {
-    while blocks.remove(bytes.len() / block) is .Some(next) { bytes.append_move(next) }
+    while blocks.remove(bytes.len() / block) is .Some(next) { bytes.append_copy(next) }
 }
 
 /// The bytes of one stretch, or of the whole file without one. Each request asks for what the ones before did not bring.
@@ -84,9 +84,9 @@ priv fn get_part(folder: Folder, file: Source.Place, known: Source.Described, ra
                 goes_on = false
                 continue
             }
-            let before = furthest
-            furthest = std.num.max(before, got.bytes.len())
-            break Result<(), Stopped>.Err(Stopped { why, is_further: furthest > before })
+            let is_further = got.bytes.len() > furthest
+            if is_further { furthest = got.bytes.len() }
+            break Result<(), Stopped>.Err(Stopped { why, is_further })
         }
     }, { stopped => if stopped.why is .Source(why) { .Some(why.clone()) } else { .None } }, { stopped => stopped.is_further }) is .Err(stopped) { return .Err(stopped.why) }
     .Ok(got)
