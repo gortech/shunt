@@ -15,9 +15,9 @@ shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new
   reports a missing file.
 
 **Retries.** When a source is busy or cannot be reached, or the connection breaks, shunt asks again: up to 3 times in all,
-after 0.5 and 1 second. It goes on where [a download broke off](#downloads-that-break-off). If a busy server says how long to wait, shunt waits that long, up to 300 seconds. If the server wants
-more, shunt gives up at once, and [the error](errors.md#when-something-fails) says how long. This works for every source.
-Each folder can have its own setting:
+after 0.5 and 1 second. It goes on where [a download broke off](#downloads-that-break-off). If a busy server says how long
+to wait, shunt waits that long, up to 300 seconds. If the server wants more, shunt gives up at once, and
+[the error](errors.md#when-something-fails) says how long. This works for every source. Each folder can have its own setting:
 
 ```rust
 // Waits at most 10 seconds for a busy server.

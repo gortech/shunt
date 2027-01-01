@@ -29,11 +29,13 @@ shunt.Folder {
 ## Unfinished downloads
 
 With `keep: .Folder`, shunt saves what has arrived of a file of more than 16 MiB, in blocks of 16 MiB. If the program is
-stopped or the connection is lost for good, the next run fetches only the rest, as long as the file has the same version.
+stopped or the connection is lost for good, the next run fetches only the rest, as long as the file has the same version and
+the server can send parts of it.
 
 - At most 16 MiB are fetched twice, or so much for each of [several parts](folders.md#large-files-in-parts). After a power
   cut it can be more.
 - shunt checks these blocks before it uses them, and fetches damaged ones again.
+- To go on from there, shunt can need twice the size of the file in memory for a moment.
 - An unfinished file is no copy. Offline, opening it fails.
 - When the file is complete, its blocks are removed, and those of its older versions, too. For a moment it can take twice
   its size on the disk. If there is no room for that, shunt removes the blocks first.
@@ -70,7 +72,8 @@ let failed_below = shunt.refresh("/data/csv", deep: true)
 ## Removing old copies
 
 `shunt.clean` removes the copies of older versions from a local folder, [unfinished downloads](#unfinished-downloads), and
-what a crash has left of unsent changes. It returns how many bytes that was. Call it when no program uses the folder, and outside of the `provide` with `shunt.Remote`:
+what a crash has left of unsent changes. It returns how many bytes that was. Call it when no program uses the folder, and
+outside of the `provide` with `shunt.Remote`:
 
 ```rust
 let freed = shunt.clean("cache", lockfiles: ["data.lock"])?

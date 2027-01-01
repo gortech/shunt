@@ -148,8 +148,28 @@ test "what arrives before a connection breaks is handed over, and bytes that can
         let (text, _, why) = handed_over(answer, range, 99)
         assert text == "" && why is .Some(.BadReply(_))
     }
+    let (_, _, odd) = handed_over(reply(200, [("Content-Length", "https://elsewhere.test/f?sig=s3cret")], "abcdefghi")?, .None, 99)
+    assert odd is .Some(.BadReply(text)) && !text.contains("s3cret")
     let (_, _, stopped) = handed_over(reply(200, [], "abcdefghi")?, .None, 1)
     assert stopped is .None
+}
+
+/// Like `http.ClientFetch`, which takes in the whole answer before it gives any of it.
+priv layer TakesAllFirst(size: u64): http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if size > req.max_response_bytes { fail .Response { method: req.method, url: req.url.clone(), status: 200, headers: http.ClientHeaders.new(), body: [], kind: .BodyTooLarge { seen: size, max: req.max_response_bytes } } }
+        http.Client.open(req)?
+    }
+    ..
+}
+
+test "a client that takes in whole answers does not take in a large file for a part of it" {
+    let size: u64 = 50_000_000_000
+    provide { http.Client.Stub(http.ClientStubConfig { default_reply: .Some(reply(200, [], "")?) }), TakesAllFirst(size), shunt.Folders([]), Source("https", Config {}) } {
+        let known = shunt.Source.Described { size, version: .Some("\"v1\"") }
+        assert (try all_of(place("f"), known, middle())) is .Err(.WholeOnly)
+        assert (try all_of(place("f"), shunt.Source.Described { size: 9, ..known }, .None)) is .Err(.BadReply(_))
+    }
 }
 
 test "fetch reports the version of its own reply, never the one it asked for" {

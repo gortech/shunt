@@ -12,6 +12,7 @@ pub struct Step {
     at: Option<u64> = .None
     /// So many bytes come behind the last one.
     extra: u64 = 0
+    checksum: Option<str> = .None
 }
 
 /// A source with one file, for downloads that go wrong step by step. Without a step left, all goes well.
@@ -40,6 +41,8 @@ pub struct Stepping {
     /// The bytes do not have the checksum of the service.
     damaged: bool = false
     verified: u64 = 0
+    /// The checksums that were to be compared.
+    checksums: Vec<Option<str>> = []
 }
 
 pub layer Source.Stepwise(stepping: Shared<Mutex<Stepping>>): Source needs { Source, std.sys.Clock } {
@@ -72,7 +75,7 @@ pub layer Source.Stepwise(stepping: Shared<Mutex<Stepping>>): Source needs { Sou
             left -= n
             if left == 0 { bytes.resize_u8(bytes.len() + step.extra, 33) }
             Shared.with_mutex(stepping) { mut s => s.sent += n }
-            if !take(Source.Fetched { at: step.at ?? at, bytes, version: version.clone() }) { break }
+            if !take(Source.Fetched { at: step.at ?? at, bytes, version: version.clone(), checksum: step.checksum.clone() }) { break }
             at += n
             if pause_ms > 0 { std.sys.Clock.sleep(std.time.millis(pause_ms)) }
         }
@@ -85,9 +88,10 @@ pub layer Source.Stepwise(stepping: Shared<Mutex<Stepping>>): Source needs { Sou
         }
         if step.then is .Some(why) { fail why }
     }
-    fn verify(_file: Source.Place, _known: Source.Described, _checksum: Option<str>, _bytes: [u8]) fails { Source.Error } {
+    fn verify(_file: Source.Place, _known: Source.Described, checksum: Option<str>, _bytes: [u8]) fails { Source.Error } {
         Shared.with_mutex(stepping) { mut s =>
             s.verified += 1
+            s.checksums.push(checksum.clone())
             if s.damaged { fail .BadReply("a wrong checksum") }
         }
     }
@@ -148,10 +152,19 @@ test "a download starts again where its bytes cannot be joined" {
         assert told_after(data(), Stepping { text: TEXT, version: .None, steps: [breaks_after(3) for _ in 0..9] }) == ("$cut", "all all all all")
         assert told_after(data(), Stepping { text: TEXT, version: .None, steps: [breaks_after(i) for i in 1u64..9] }) == (TEXT, "all all all all all all all all all")
         assert told_after(data(), Stepping { text: TEXT, whole_only: true, steps: [breaks_after(10)] }) == (TEXT, "all 10+26 all")
+        // The file can have grown, and nobody would know.
+        assert told_after(data(), Stepping { text: TEXT, version: .None, steps: [breaks_after(36)] }) == (TEXT, "all all")
         // The request that only learned this uses up no try.
         assert told_after(data(), Stepping { text: TEXT, whole_only: true, steps: [breaks_after(10), Step {}, breaks_after(0), breaks_after(0)] }) == (TEXT, "all 10+26 all all all")
         assert told_after(data(), Stepping { text: TEXT, whole_only: true, steps: [breaks_after(10), Step {}, breaks_after(10), breaks_after(10), breaks_after(10)] }) == ("$cut", "all 10+26 all all all")
     }
+}
+
+test "the checksum of an answer goes with its bytes" {
+    let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT, version: .None, steps: [Step { checksum: .Some("old"), ..breaks_after(10) }] })
+    defer Shared.release_mutex<Stepping>(move stepping)
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } { assert program_reads(data(), stepping) == TEXT }
+    assert Shared.with_mutex(stepping) { mut s => s.checksums.clone() } == [.None]
 }
 
 test "the bytes after a break are from the version before it" {

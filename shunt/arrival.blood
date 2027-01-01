@@ -73,7 +73,7 @@ priv fn get_part(folder: Folder, file: Source.Place, known: Source.Described, ra
     let saved: u64 = 0
     if ask_while(folder, { =>
         loop {
-            if !goes_on { got.bytes.clear() }
+            if !goes_on { got = Source.Fetched { at: start, bytes: [], version: known.version.clone() } }
             let at = start + got.bytes.len()
             let rest = Source.Range { from: at, len: start + len - at }
             let why = match get_rest(file, known, if range is .None && at == 0 { .None } else { .Some(rest) }, rest, all, mut got, mut saved) {
@@ -123,8 +123,8 @@ priv fn get_rest(file: Source.Place, known: Source.Described, range: Option<Sour
         wrong is .None
     })
     if wrong is .Some(why) { return .Err(why) }
-    // A connection that breaks after the last byte has done its work.
-    if ended is .Err(why) && !(passes(why) && at == end && at > rest.from) { return .Err(.Source(why)) }
+    // A connection that breaks after the last byte has done its work. Without a version, the file can have grown.
+    if ended is .Err(why) && !(passes(why) && at == end && at > rest.from && known.version is .Some(_)) { return .Err(.Source(why)) }
     if at != end { return .Err(.Source(.BadReply("${at - rest.from} bytes instead of ${rest.len}"))) }
     .Ok(())
 }
