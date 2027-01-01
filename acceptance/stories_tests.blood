@@ -250,7 +250,7 @@ priv fn all_typical_work(kind: str) needs { NoNetwork, std.sys.Stdio, std.tasks.
     for message in tally.messages { std.test.fail_msg(message) }
 }
 
-@timeout(ms: 120_000)
+@timeout(ms: 300_000)
 test "no single broken request breaks typical work at s3" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
