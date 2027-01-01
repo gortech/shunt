@@ -400,7 +400,10 @@ test "a descriptor from elsewhere is refused by every operation" {
     defer Shared.release_mutex<Server>(move server)
     let time = std.sys.FileTime.Omit
     provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
-        let fd = std.os.from_raw(3)
+        let open = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move open)
+        // The number that a disk in memory gives to its first file.
+        let fd = as_fd(3)?
         let into = std.bytes.Bytes.new()
         match try std.sys.Fs.mmap_ro_fd(fd) {
             .Ok(map) => { map.close() catch { _ => () }; assert false },
@@ -453,7 +456,7 @@ test "two open files without versions never share bytes" {
     }
 }
 
-priv layer Source.Overtaken(state: Shared<Mutex<State>>, fd: i32): Source needs { Source } {
+priv layer Source.Overtaken(state: Shared<Mutex<State>>, fd: u32): Source needs { Source } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
     fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
         assert move_position(state, fd, 2, 100) == 2
@@ -468,7 +471,7 @@ test "a failed read does not give another thread's bytes again" {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     let folders = checked_folders([in_pieces()])?
     provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
         let fd = open_file(folders, log, state, 0, "open", "/data/f", .Read)?

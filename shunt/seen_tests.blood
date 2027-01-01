@@ -9,7 +9,7 @@ priv fn after_steps(fetch: Folder.Fetch, steps: str, together: bool = false) -> 
     if together { in_one_step(server, 1_000) }
     provide { Folders([Folder { fetch, retries: Folder.Retries { tries: 1 }, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
         let said = ""
-        let files: Vec<i32> = []
+        let files: Vec<u32> = []
         let sets: Vec<u64> = [0]
         for step in steps.split(", ") {
             let before = Shared.with_mutex(server) { mut s => s.writer.moves }
@@ -24,7 +24,7 @@ priv fn after_steps(fetch: Folder.Fetch, steps: str, together: bool = false) -> 
                     "piece of 2" => piece_of(files[1], files.len() + 1)?,
                     "edit" => write_into(files[files.len() - 1])?,
                     "close" => {
-                        for raw in files { std.sys.Fs.close(std.os.from_raw(raw))? }
+                        for raw in files { std.sys.Fs.close(as_fd(raw)?)? }
                         files = []
                     },
                     "save" => SetFiles.write_in(set, "write", "/data/f", bytes("mine, number $before"))?,
@@ -49,7 +49,7 @@ priv fn after_steps(fetch: Folder.Fetch, steps: str, together: bool = false) -> 
             }
             if step == "publish" || (step is "save" | "delete" && set == 0) { assert (Shared.with_mutex(server) { mut s => s.writer.moves > before }) == (said == "arrived") }
         }
-        for raw in files { std.sys.Fs.close(std.os.from_raw(raw))? }
+        for raw in files { std.sys.Fs.close(as_fd(raw)?)? }
         said
     }
 }
@@ -61,16 +61,16 @@ priv fn reader_of(set: u64, path: str) -> Vec<u8> needs { SetFiles } fails { std
 }
 
 /// Reads something that nobody has read before.
-priv fn piece_of(raw: i32, number: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.os.from_raw(raw)
+priv fn piece_of(raw: u32, number: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = as_fd(raw)?
     let into = std.bytes.Bytes.new()
     let result = try std.sys.Fs.read_at(fd, number * PIECE, 5, mut into)
     let _ = std.os.into_raw(move fd)
     let _ = result?
 }
 
-priv fn write_into(raw: i32) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.os.from_raw(raw)
+priv fn write_into(raw: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = as_fd(raw)?
     let result = try std.sys.Fs.write_at(fd, 5, bytes("mine"))
     let _ = std.os.into_raw(move fd)
     let _ = result?
@@ -283,7 +283,7 @@ test "without a writable folder on the same place, shunt does not note what the 
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     let shows = Folder { listing: true, ..data() }
     let folders = checked_folders([shows.clone(), Folder { path: "/near", source: "near", writes: .Delete, ..shows.clone() }, Folder { path: "/away", address: "x://y2", writes: .Delete, ..shows }])?
     provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
@@ -314,7 +314,7 @@ test "of two tasks that look at one file, neither makes the other one's older co
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         let folders = checked_folders([open_to(.Delete)])?
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
             let set = if in_set { start_in(state, 0) } else { 0 }

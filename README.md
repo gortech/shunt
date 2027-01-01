@@ -68,7 +68,7 @@ For another kind of storage, only the source and the address change.
 
 ## Get started
 
-You need [Blood 0.0.28](https://github.com/anomalyco/blood#get-started). Run `blood new hello`, and replace its
+You need [Blood 0.0.30](https://github.com/anomalyco/blood#get-started). Run `blood new hello`, and replace its
 `package.blood` with this:
 
 ```rust

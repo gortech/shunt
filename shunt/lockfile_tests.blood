@@ -21,7 +21,7 @@ priv fn note_in(path: str, file: Source.Place) -> Option<Note> needs { std.sys.F
 
 priv fn added(path: str, file: Source.Place, note: Note) -> Note needs { std.sys.Fs } fails { LockfileError } {
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     add_to_lockfile(path, state, "", file, note, 0)? ?? .Missing
 }
 

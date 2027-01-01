@@ -235,7 +235,7 @@ test "the bytes of a file without a version are dropped when it is read or close
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     let folders = checked_folders([data()])?
     provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
         let fd = open_file(folders, log, state, 0, "open", "/data/f", .Read)?

@@ -335,8 +335,8 @@ test "refreshing keeps the fingerprint that another program added meanwhile" {
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let (mine, other) = (new_state(), new_state())
-        defer Shared.release_mutex<State>(move mine)
-        defer Shared.release_mutex<State>(move other)
+        defer release_state(move mine)
+        defer release_state(move other)
         let folder = Folder { data: which.clone(), ..stored_in("/kept", .Pieces) }
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             let _ = read_file(checked_folders([folder.clone()])?, log, mine, 0, "read", "/data/f")?
@@ -357,9 +357,9 @@ test "refreshing also replaces what another program noted meanwhile" {
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let (mine, other, later) = (new_state(), new_state(), new_state())
-        defer Shared.release_mutex<State>(move mine)
-        defer Shared.release_mutex<State>(move other)
-        defer Shared.release_mutex<State>(move later)
+        defer release_state(move mine)
+        defer release_state(move other)
+        defer release_state(move later)
         let folders = checked_folders([folder.clone()])?
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             assert read_file(folders, log, mine, 0, "read", "/data/f")? == std.bytes.of_str("one")
@@ -431,7 +431,7 @@ test "a first read that a refresh overtakes gives one version or fails, and the 
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         let folders = checked_folders([folder.clone()])?
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             provide { Source.RefreshedMeanwhile(folders, state, server) } {
@@ -489,7 +489,7 @@ test "a refresh is not undone by a task that has just read the old note" {
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         let folders = checked_folders([folder.clone()])?
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             assert read_once(folder, server) == .Ok("older")
@@ -539,7 +539,7 @@ test "a folder that cannot be listed now stays as it was" {
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         let folders = checked_folders([Folder { listing: true, ..folder.clone() }])?
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             for path in ["/data", "/data/sub"] { assert list_folder(folders, log, state, "list", path)?.len() == 1 }
@@ -588,7 +588,7 @@ test "of two tasks that refresh one file, the later one has the last word" {
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         let saved = Shared.new_mutex<bool>(false)
         defer Shared.release_mutex<bool>(move saved)
         let folders = checked_folders([folder])?

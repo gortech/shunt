@@ -7,7 +7,7 @@ priv struct Lock {
 }
 
 /// Locks work between the parts of one program. In a folder that is only read, nobody has to be kept out.
-priv fn lock_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, how: std.os.FlockMode) needs { std.sys.Clock } fails { std.sys.IoError } {
+priv fn lock_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: u32, how: std.os.FlockMode) needs { std.sys.Clock } fails { std.sys.IoError } {
     let opened = opened_as(log, state, "lock", fd)?
     if folders.list[opened.folder].writes is .Nothing { return }
     let range: Option<(u64, u64)> = match how {
@@ -26,7 +26,7 @@ priv fn lock_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
     }
 }
 
-priv fn take_lock(state: Shared<Mutex<State>>, fd: i32, wanted: Lock, only_asks: bool) -> bool {
+priv fn take_lock(state: Shared<Mutex<State>>, fd: u32, wanted: Lock, only_asks: bool) -> bool {
     Shared.with_mutex(state) { mut s =>
         let .Some(own) = s.files.get_view(fd) else { return true }
         for other in s.files.keys_view() {
@@ -44,7 +44,7 @@ priv fn take_lock(state: Shared<Mutex<State>>, fd: i32, wanted: Lock, only_asks:
     }
 }
 
-priv fn unlock(state: Shared<Mutex<State>>, fd: i32, range: Option<(u64, u64)>) {
+priv fn unlock(state: Shared<Mutex<State>>, fd: u32, range: Option<(u64, u64)>) {
     Shared.with_mutex(state) { mut s => let _ = s.files.modify(fd) { mut file => file.locks = without(file.locks, range) } }
 }
 

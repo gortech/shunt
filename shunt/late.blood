@@ -127,8 +127,7 @@ priv fn arrived_late(folders: CheckedFolders, state: Shared<Mutex<State>>, node:
     .None
 }
 
-/// Finishes the upload, or finds out that this has happened already. A function of its own, because Blood 0.0.28 otherwise
-/// does not build programs with several such sources.
+/// Finishes the upload, or finds out that this has happened already.
 priv fn finish_again(folder: Folder, last: Finishing) -> Source.Described needs { std.sys.Clock, Writer } fails { Source.Error } {
     ask_again(folder) { =>
         let is_sent = false

@@ -275,7 +275,7 @@ test "an answer that was on its way during a save is not remembered" {
             let log = new_log()
             defer Shared.release_mutex<Log>(move log)
             let state = new_state()
-            defer Shared.release_mutex<State>(move state)
+            defer release_state(move state)
             let waiting = Shared.new_mutex<bool>(false)
             defer Shared.release_mutex<bool>(move waiting)
             let folders = checked_folders([Folder { data: how.clone(), listing: true, ..open_to(.Delete) }])?
@@ -338,7 +338,7 @@ test "a rename does not delete what another task has just saved under the old na
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     let waiting = Shared.new_mutex<bool>(true)
     defer Shared.release_mutex<bool>(move waiting)
     let folders = checked_folders([open_to(.Delete)])?
@@ -391,7 +391,7 @@ test "a rename that ends badly does not claim that the old file is still there" 
 
 test "of two answers about one file, a set relies on the first and other code on the last" {
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     let set = provide { std.sys.Clock.Fixed } { start_in(state, 0) }
     let file = Source.Place { source: "far", address: "x://y", name: "dir/f" }
     for version in ["1", "2"] { for at in [0u64, set] { tell(state, at, file, .There(Source.Described { size: 1, version: .Some(version.clone()) }), 0) } }
@@ -464,7 +464,7 @@ test "a file that was missing and has come back is not deleted, and not called m
 
 test "two local paths to one file share what the program has seen" {
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     let known = Source.Described { size: 1, version: .Some("v1") }
     tell(state, 0, Source.Place { source: "far", address: "x://b", name: "dir/f" }, .There(known), 0)
     for (source, address, name, is_same) in [("far", "x://b/dir", "f", true), ("far", "x://b/dir/", "f", true), ("near", "x://b/dir", "f", false), ("far", "x://b/di", "r/f", false)] {
@@ -510,7 +510,7 @@ test "a folder that got a new file while its last one was deleted stays in the r
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     let folders = checked_folders([Folder { listing: true, data: .Kept, ..open_to(.Delete) }])?
     provide { std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
         for (path, count) in [("/data", 2u64), ("/data/dir", 1)] { assert list_path(folders, log, state, 0, "list", path)?.len() == count }

@@ -159,7 +159,7 @@ test "a file that is replaced or removed between two tries is not mixed up" {
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         let folders = checked_folders([Folder { fetch, ..data() }])?
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Source.Troubled(trouble, server) } {
             let .File(found) = look(folders, log, state, "read", "/data/f")? else { assert false; return }
