@@ -92,7 +92,30 @@ test "a key that has lost its rights does not make a file look deleted" {
     }
 }
 
-test "a file is known to be deleted where a missing one looks forbidden" {
+test "a delete without an answer does not count as done when the key has lost its rights" {
+    for in_set in [false, true] {
+        let server = serving_all([("f", "old")])
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            assert text_at("/data/f") == "old"
+            writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
+            let said: Vec<str> = []
+            if in_set {
+                let changes = start()
+                let result = provide { Unsent(changes.inside()) } { try std.sys.Fs.remove("/data/f") }
+                break_with(server, .Some(.Forbidden))
+                said = short(not_arrived(publish(move changes)))
+                result?
+            } else {
+                break_with(server, .Some(.Forbidden))
+                if (try std.sys.Fs.remove("/data/f")).is_err() { said = short(Control.last_causes(1)) }
+            }
+            assert said == ["/data/f: unsure"] && at_source(server, "f") == .Some("old")
+        }
+    }
+}
+
+test "a second try can delete a file where a missing one looks forbidden" {
     let server = serving_all([("f", "old")])
     defer Shared.release_mutex<Server>(move server)
     provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
@@ -141,16 +164,11 @@ test "shunt looks only for what was sent" {
         writing(server) { mut w => w.broken.insert("a", .Unreachable("gone")) }
         let changes = start()
         let result = provide { Unsent(changes.inside()) } { try { std.sys.write_text("/data/a", "new")?; std.sys.Fs.remove("/data/gone")? } }
-        let unclear: Vec<str> = []
-        match publish(move changes) {
-            .Everything => (),
-            .Rest { rest, .. } => {
-                unclear = SetFiles.unclear(rest.set).map { change => change.node.path.clone() }
-                discard(move rest)
-            },
-        }
-        result?
-        assert unclear == ["/data/a"]
+        let said = tries(move changes, move result, { =>
+            repaired(server)
+            Shared.with_mutex(server) { mut s => s.asked = 0 }
+        }, { => () })?
+        assert "$said, ${requests(server)}" == "/data/a: unsure, /data/gone: held; all, 1"
     }
 }
 

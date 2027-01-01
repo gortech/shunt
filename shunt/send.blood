@@ -157,7 +157,7 @@ priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<St
     }
     let can_tell = true
     match (now, change.bytes) {
-        (.None, .None) => return .None,
+        (.None, .None) => if lost is .Some(_) && is_forbidden(folder, change.file) { can_tell = false } else { return .None },
         (.Some(known), .Some(bytes)) if known.size == bytes.len() => match try has_same(folder, change.file, known, bytes) {
             .Ok(is_same) => if is_same { return now },
             .Err(_) => can_tell = false,
@@ -176,6 +176,9 @@ priv fn transmit(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<St
     }
     fail not_sent(log, op, path, folder, .Changed)
 }
+
+/// With `forbidden_is_missing`, a file also looks missing when the key has lost its rights.
+priv fn is_forbidden(folder: Folder, file: Source.Place) -> bool needs { Source } { folder.forbidden_is_missing && (try Source.describe(file)) is .Err(.Forbidden) }
 
 priv fn is_as_before(now: Option<Source.Described>, was: Option<Source.Described>) -> bool {
     match (now, was) {

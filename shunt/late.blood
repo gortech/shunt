@@ -113,8 +113,8 @@ priv fn arrived_late(folders: CheckedFolders, state: Shared<Mutex<State>>, node:
     let load = load_of(node)
     match there {
         .None => if load is .Gone {
-            // With `forbidden_is_missing`, a key that has lost its rights looks the same. The source then has to answer again.
-            return if folder.forbidden_is_missing && (try Source.describe(node.file)) is .Err(.Forbidden) { .None } else { .Some(.None) }
+            // This key cannot tell, so the delete is sent again and the source has to answer it.
+            return if is_forbidden(folder, node.file) { .None } else { .Some(.None) }
         },
         .Some(known) => if !(load is .Gone) && node.trace.finishing is .None && known.size == size_of_load(state, load) {
             take_turn(state, WHOLE_FILE)
