@@ -27,11 +27,12 @@ These reasons come from the source:
 |---|---|---|
 | `Missing` | The server says that there is no such file. The program sees "not found". | Check the name. |
 | `Forbidden` | The key is good, but may not read this file. | Ask for access. |
-| `Refused` | The server refuses the key, or does not know the bucket or repository. Or the key is empty, such as from an environment variable that is not set. | Correct the settings. |
+| `Refused` | The server refuses the key, or does not know the bucket or repository. Or the key is empty, such as from an environment variable that is not set. Or a server that [a redirect](websites.md) leads to refuses, because it does not get the key. | Correct the settings. |
 | `Changed` | The file was replaced or deleted after shunt saw it. | Open it again. With `.Kept` or `.Recording`, [refresh it](offline.md#getting-new-data) first. With `.Locked`, refresh it while recording. |
 | `Unreachable` | There was no complete answer, although shunt [tried again](websites.md). | Check the connection, or try later. |
 | `Busy` | The server has too much to do, or a problem of its own, although shunt [tried again](websites.md). Or it wants a longer wait than the folder allows. If it said how long to wait, `wait_s` has the seconds, counted from its refusal. | Try later, and not before `wait_s` is over. Or allow [longer waits](websites.md), or more tries. |
 | `BadReply` | The answer is damaged or something else than a file, such as [a redirect](websites.md). | Look at the text beside it. |
+| `WholeOnly` | The server sends only whole files. Reading in `.Pieces` needs parts. | Use `fetch: .Whole`. |
 | `BadAddress` | The folder's address has the wrong form, the source's `endpoint` is no web address, or its `endpoint` or `region_name` is empty. | Correct the address or the setting. Keys and passwords do not belong in an address. |
 | `CannotList` | A local folder could not hold a name in the listing. | Rename the file. |
 | `NoSource` | No installed source has the name that the folder gives. | Install the source, or correct the name. |

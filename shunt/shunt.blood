@@ -4,7 +4,7 @@ namespace shunt
 /// other path is refused, the local disk included. In a folder with `writes`, a finished file is sent at
 /// once, and everything else needs a set of changes: see [[start]]. A file error cannot carry the
 /// reason, so ask [[Control]] for it. Installing it fails when a folder has an option that its source
-/// cannot fulfil, or when a source does not say what it can do.
+/// cannot fulfil, or when a source does not say what it can do. It always needs a task pool, such as `std.tasks.PoolTasks`.
 ///
 /// Every operation is written out. Forwarding the rest with `..` would send any operation that
 /// is forgotten here, or added to Blood later, to the real disk.

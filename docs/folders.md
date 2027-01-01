@@ -10,6 +10,7 @@
 | `forbidden_is_missing` | `false` | `true`: "forbidden" means "not found", as on S3 buckets that cannot be listed |
 | `listing` | `false` | `true`: the folder and the folders inside it can be listed: see [finding files](#finding-files) |
 | `retries` | up to 3 tries, with waits of 0.5 and 1 second, or as long as a busy server asks, up to 300 seconds | such as `shunt.Folder.Retries { tries: 5, server_wait: .UpTo(10) }`: see [retries](websites.md) |
+| `parts_at_once` | `1` | up to `8`, only with `.Whole`: see [large files in parts](#large-files-in-parts) |
 | `writes` | `.Nothing` | `.Add`, `.Replace` or `.Delete`: see [writing](writing.md) |
 | `strict` | `true` | `false`: see [deleting on services like MinIO](writing.md#deleting-on-services-like-minio) |
 
@@ -76,6 +77,23 @@ for cause in failed { std.sys.Stdio.write_out("${cause.path}: ${cause.why}\n")? 
   even if nothing reads them, and recording a very long list is slow.
 - Some connections can fail when you open many. shunt tries those files again: see
   [Access tokens, retries and redirects](websites.md).
+
+### Large files in parts
+
+With `fetch: .Whole`, a folder can fetch each large file in several parts at the same time:
+
+```rust
+shunt.Folder { path: "/data", source: "noaa", address: "s3://noaa-ghcn-pds", parts_at_once: 4 }
+```
+
+- Try whether it helps. From a computer in Europe, 4 parts made a download from an S3 bucket in the USA about 30 % faster,
+  and brought nothing at Google and Hugging Face.
+- Each part has at least 16 MiB, so smaller files have fewer parts, and one of less than 32 MiB has one.
+- The numbers multiply: `shunt.fetch_all` with 32 files at once and 4 parts opens up to 128 connections.
+- Each part [goes on after a break](websites.md#downloads-that-break-off) by itself. If one gives up, the others stop.
+- A file without a version, or from a server that sends only whole files, is fetched in one request.
+
+### Code that reads in pieces
 
 With `fetch: .Pieces`, code that reads a large file from start to end gets more at a time: up to 4 MiB per request, but
 never more in advance than it has already read. On a slow connection, a single read can therefore take longer. Code that

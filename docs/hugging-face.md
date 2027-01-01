@@ -52,8 +52,9 @@ provide {
 - Hugging Face ignores a wrong token for a public repository, so shunt cannot tell you about it there.
 - If you must accept terms first, everyone can list the names, but reading a file fails until your account has accepted
   them.
-- Files that are downloaded whole are compared with the hash that Hugging Face publishes. Files in `.Pieces` are not.
-- A whole file needs as much memory as its size. For very large ones, use `.Pieces`.
+- Files that are downloaded whole are compared with the hash that Hugging Face publishes, also if they came in several
+  parts. Files in `.Pieces` are not.
+- A whole file needs as much memory as its size, and a little more when it is fetched in several parts. For very large ones, use `.Pieces`.
 - A file that is replaced while you read it in pieces can still be read to its end, and `.Locked` gets the recorded
   version back even without a local copy, as long as the repository's history has it.
 - Local copies are not encrypted, and reading them needs no token. After changing the account, use another source name or

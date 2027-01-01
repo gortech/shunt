@@ -26,6 +26,23 @@ shunt.Folder {
 - Downloads of whole files are checked by their SHA-256. Files in `.Pieces` rely on the version the source gives.
   Copies of whole files in the local folder are not checked again: if one may be damaged, delete the folder.
 
+## Unfinished downloads
+
+With `keep: .Folder`, shunt saves what has arrived of a file of more than 16 MiB, in blocks of 16 MiB. If the program is
+stopped or the connection is lost for good, the next run fetches only the rest, as long as the file has the same version.
+
+- At most 16 MiB are fetched twice, or so much for each of [several parts](folders.md#large-files-in-parts). After a power
+  cut it can be more.
+- shunt checks these blocks before it uses them, and fetches damaged ones again.
+- An unfinished file is no copy. Offline, opening it fails.
+- When the file is complete, its blocks are removed, and those of its older versions, too. For a moment it can take twice
+  its size on the disk. If there is no room for that, shunt removes the blocks first.
+- They are also removed when they are of no more use: the version is gone, the answer was damaged, or the checksum is
+  wrong. After any other failure they stay, and also when the file is now smaller than 16 MiB. Then
+  [`shunt.clean`](#removing-old-copies) removes them.
+- Two programs can fetch the same file at the same time. Neither waits for the other one.
+- Files in `.Pieces`, and files without a version, have no blocks.
+
 ## Getting new data
 
 `shunt.refresh` gets the newest version of a file, and returns what failed:
@@ -52,8 +69,8 @@ let failed_below = shunt.refresh("/data/csv", deep: true)
 
 ## Removing old copies
 
-`shunt.clean` removes the copies of older versions from a local folder, and what a crash has left of unsent changes. It
-returns how many bytes that was. Call it when no program uses the folder, and outside of the `provide` with `shunt.Remote`:
+`shunt.clean` removes the copies of older versions from a local folder, [unfinished downloads](#unfinished-downloads), and
+what a crash has left of unsent changes. It returns how many bytes that was. Call it when no program uses the folder, and outside of the `provide` with `shunt.Remote`:
 
 ```rust
 let freed = shunt.clean("cache", lockfiles: ["data.lock"])?
