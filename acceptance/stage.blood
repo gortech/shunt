@@ -203,7 +203,9 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
 }
 
 /// At Hugging Face, only a commit changes what others see.
-priv fn can_be_late(kind: str, req: http.ClientRequest) -> bool { if kind == "hub" { req.url.contains("/commit/") } else { is_change(kind, req) } }
+priv fn is_for_others(kind: str, what: str) -> bool { kind != "hub" || what.contains("/commit/") }
+
+priv fn can_be_late(kind: str, req: http.ClientRequest) -> bool { is_change(kind, req) && is_for_others(kind, req.url) }
 
 priv fn answer_of_server(mut s: Stage, req: http.ClientRequest) -> http.StubReply {
     match s.kind {

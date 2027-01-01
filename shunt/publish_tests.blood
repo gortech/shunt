@@ -11,7 +11,7 @@ priv fn not_arrived(move said: Published) -> Vec<Cause> needs { SetFiles } {
 }
 
 priv fn published(move changes: Changes, move result: Result<(), std.sys.IoError>) -> Vec<str> needs { SetFiles, std.tasks.Tasks } fails { std.sys.IoError } {
-    if result.is_err() { discard(move changes) } else { return not_arrived(publish(move changes)).map { cause => "${cause.path}: ${reason(cause.why)}" } }
+    if result.is_err() { discard(move changes) } else { return texts(not_arrived(publish(move changes))) }
     result?
     []
 }

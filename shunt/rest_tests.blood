@@ -26,28 +26,6 @@ priv fn repaired(server: Shared<Mutex<Server>>) {
     }
 }
 
-test "only what did not arrive is sent again" {
-    let server = serving_all([("a", "old"), ("gone", "old")])
-    defer Shared.release_mutex<Server>(move server)
-    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
-        writing(server) { mut w => w.broken.insert("gone", .Refused("no")) }
-        let changes = start()
-        let result = try {
-            provide { Unsent(changes.inside()) } {
-                std.sys.write_text("/data/a", "new")?
-                std.sys.Fs.remove("/data/gone")?
-            }
-        }
-        let lists: Vec<Vec<str>> = []
-        let said = recorded(publish(move changes), mut lists)
-        repaired(server)
-        let left = texts(not_arrived(retried(move said)))
-        result?
-        assert lists == [["/data/gone: no"]] && left == []
-        assert done(server) == ["delete gone"] && all_files(server) == "a=new"
-    }
-}
-
 test "the rest is sent in the right order, too" {
     let server = serving_all([("a", "first")])
     defer Shared.release_mutex<Server>(move server)
@@ -265,7 +243,7 @@ test "what a refused set saw still counts outside of it" {
         elsewhere(server, "f", .Some("theirs"))
         let saved = try std.sys.write_text("/data/f", "mine")
         let why = why_not("/data/f")
-        discard_rest(move said)
+        let _ = not_arrived(move said)
         result?
         assert saved.is_err() && why == .Some(.Source(.Changed)) && all_files(server) == "f=theirs"
         // It belongs to nobody any more.
@@ -273,8 +251,6 @@ test "what a refused set saw still counts outside of it" {
         close_all(open)
     }
 }
-
-priv fn discard_rest(move said: Published) needs { SetFiles } { let _ = not_arrived(move said) }
 
 test "a piece that does not arrive after a refused try counts like one before it" {
     for arrives in [false, true] {

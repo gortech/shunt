@@ -40,17 +40,18 @@ priv fn start_in(state: Shared<Mutex<State>>, parent: u64) -> u64 needs { std.sy
     }
 }
 
-/// Takes a set out of use, and passes on what the program saw in it. Only its changes are left.
-priv fn retired(mut s: State, set: u64) -> ChangeSet {
-    let .Some(own) = s.sets.remove(set) else { return s.rests.remove(set) ?? ChangeSet {} }
+priv fn taken_out(mut s: State, set: u64) -> ChangeSet { s.rests.remove(set) ?? s.sets.remove(set) ?? ChangeSet {} }
+
+/// Passes on what the program saw in a set that was taken out. Only its changes are left.
+priv fn retired(mut s: State, move own: ChangeSet) -> ChangeSet {
     pass_on(mut s, own)
     // Nobody goes on with what this set has met.
     for object in own.met.keys_view() { drop_old(mut s, object) }
-    ChangeSet { parent: own.parent, nodes: own.nodes.clone(), folders: own.folders.clone() }
+    let ChangeSet { parent, nodes, folders, .. } = move own
+    ChangeSet { parent, nodes, folders }
 }
 
-/// Files that are still open in this set, which is no longer in the state, give an error from now on. Returns all of
-/// its drafts.
+/// Returns all drafts of a set that is no longer in the state.
 priv fn detach(mut s: State, set: u64, changes: ChangeSet) -> Vec<u64> {
     let drafts: Vec<u64> = []
     for node in changes.nodes.values_view() { if node.draft is .Some(id) { drafts.push(id) } }
@@ -80,7 +81,8 @@ priv fn drop_drafts(mut s: State, drafts: Vec<u64>) -> Vec<str> {
 
 priv fn forget_set(state: Shared<Mutex<State>>, set: u64) needs { std.sys.Fs } {
     remove_local(Shared.with_mutex(state) { mut s =>
-        let changes = retired(mut s, set)
+        let own = taken_out(mut s, set)
+        let changes = retired(mut s, move own)
         let drafts = detach(mut s, set, changes)
         drop_drafts(mut s, drafts)
     })
@@ -91,18 +93,19 @@ priv fn forget_set(state: Shared<Mutex<State>>, set: u64) needs { std.sys.Fs } {
 priv fn close_changes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64) -> Departures needs { std.sys.Fs } {
     if !(Shared.with_mutex(state) { mut s => s.sets.contains(set) || s.rests.contains(set) }) {
         // They were started with another `Remote`.
-        return Departures { list: [], leaving: Set.new(), units: [], steps: [], failed: [cause_of(log, "publish", "", "", .SetIsOver)] }
+        return Departures { failed: [cause_of(log, "publish", "", "", .SetIsOver)], ..nothing_to_send() }
     }
     let unused: Vec<str> = []
     let refused: Vec<(Node, Cause.Why)> = []
     let out = Shared.with_mutex(state) { mut s =>
-        let parent = if s.sets.get_view(set) is .Some(own) { own.parent } else if s.rests.get_view(set) is .Some(own) { own.parent } else { 0 }
-        let changed = changed_nodes(s, set)
+        let own = taken_out(mut s, set)
+        let parent = own.parent
+        let changed = own.nodes.values().filter { node => is_changed(s, node) }
         for node in changed { if is_being_written(s, node.draft) { refused.push((node.clone(), .StillOpen)) } }
         if refused.is_empty() && parent != 0 { refused = conflicts_with(s, parent, changed) }
         let out = if refused.is_empty() && parent == 0 { ordered(folders, departures_of(folders, s, changed)) } else { nothing_to_send() }
         if refused.is_empty() { refused = refusals(out) }
-        let own = retired(mut s, set)
+        own = retired(mut s, move own)
         if !refused.is_empty() {
             refused = with_others(changed, refused)
             s.rests.insert(set, move own)
@@ -132,12 +135,6 @@ priv fn with_others(changed: Vec<Node>, refused: Vec<(Node, Cause.Why)>) -> Vec<
     let reasons: Map<str, Cause.Why> = Map.new()
     for (node, why) in refused { reasons.insert(object_key(node.file), why.clone()) }
     changed.map { node => (node.clone(), reasons.lookup(object_key(node.file)) ?? Cause.Why.Held("${refused[0].0.path} is in the way")) }
-}
-
-priv fn changed_nodes(s: State, set: u64) -> Vec<Node> {
-    if s.sets.get_view(set) is .Some(own) { return own.nodes.values().filter { node => is_changed(s, node) } }
-    if s.rests.get_view(set) is .Some(own) { return own.nodes.values().filter { node => is_changed(s, node) } }
-    []
 }
 
 priv fn nothing_to_send() -> Departures { Departures { list: [], leaving: Set.new(), units: [], steps: [], failed: [] } }

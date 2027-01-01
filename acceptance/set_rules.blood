@@ -20,7 +20,7 @@ pub fn broken_set_rules(source: str, address: str, in_one_step: bool, strict: bo
     for which in [shunt.Folder.Data.Newest, .Kept, .Recording("/data.lock")] {
         for rule in set_rules(in_one_step) {
             World.reset()
-            let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), writes: .Delete, strict, data: which.clone(), retries: shunt.Folder.Retries { tries: 2 } }
+            let folder = folder_for_rules(source, address, strict, which)
             let how = "${rule.work}, ${rule.trouble}, then ${rule.between}, ${data_name(which)}"
             // One request after the other, so that a trouble always meets the same one.
             provide { std.sys.MemFs, std.tasks.Tasks.Deterministic } {
@@ -89,8 +89,8 @@ priv fn set_rules(in_one_step: bool) -> Vec<SetRule> {
 
 priv fn work_in_set(work: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for step in work.split(", ") {
-        let (op, name) = if step.starts_with("delete ") { ("delete", step["delete ".len()..].clone()) } else { ("save", step[(std.text.find(step, " ") ?? 0) + 1..].clone()) }
-        if op == "delete" { std.sys.Fs.remove("/data/$name")? } else { std.sys.write_text("/data/$name", MINE)? }
+        let name = step[(std.text.find(step, " ") ?? 0) + 1..].clone()
+        if step.starts_with("delete ") { std.sys.Fs.remove("/data/$name")? } else { std.sys.write_text("/data/$name", MINE)? }
     }
 }
 

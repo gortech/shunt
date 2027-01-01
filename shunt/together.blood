@@ -250,5 +250,5 @@ priv fn most_patient(folders: CheckedFolders, shipment: Shipment) -> Folder {
 
 /// Like [[ask_again]], for questions that fail with a [[Writer.Failure]].
 priv fn ask_writer<T>(folder: Folder, question: () -> Result<T, Writer.Failure>) -> T needs { std.sys.Clock } fails { Writer.Failure } {
-    ask_while(folder, question, { failure => failure.why is .Source(why) | .MayHaveArrived(why) && passes(why) })?
+    ask_while(folder, question, { failure => is_passing(failure.why) })?
 }

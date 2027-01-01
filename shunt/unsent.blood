@@ -139,7 +139,7 @@ priv fn found_late(set: u64) -> Map<str, Miss> needs { SetFiles, std.tasks.Tasks
 /// after a failure, shunt looks for each file that may have arrived.
 priv fn find_in_step(list: Vec<Departure>, files: Vec<u64>, mut failed: Map<u64, Miss>) needs { SetFiles, std.tasks.Tasks } {
     // Without an answer to the step, there would be none to this either.
-    if (files.any { i => failed.lookup(i) is .Some(miss) && miss.cause.why is .Source(why) | .MayHaveArrived(why) && passes(why) }) { return }
+    if (files.any { i => failed.lookup(i) is .Some(miss) && is_passing(miss.cause.why) }) { return }
     let unclear = files.filter { i => failed.lookup(i) is .Some(miss) && miss.trace.arrived is .None && may_have_arrived(list[i].node) }
     let looks = std.tasks.for_n_bounded(unclear.len(), 32) { n => SetFiles.look_again(list[unclear[n]]) }
     for n in 0..unclear.len() {

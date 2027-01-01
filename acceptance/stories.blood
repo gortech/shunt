@@ -44,8 +44,7 @@ pub enum Act {
     DeleteFolder { path: str }
     Publish
     Discard
-    /// Publishes what the last set did not get to its place. Nothing happens if there is no such rest, or while another set
-    /// is open.
+    /// Publishes what the last set did not get to its place. Nothing happens if there is no such rest.
     Again
     /// Only another program does something: it saves this file, or deletes it.
     Meanwhile { name: str, content: Option<Content> }
