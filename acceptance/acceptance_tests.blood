@@ -553,3 +553,36 @@ test "a file is read whole although the connection breaks" {
         }
     }
 }
+
+@timeout(ms: 60_000)
+test "a large file is fetched in parts, also from a server that sends only whole files" {
+    provide { Here } {
+        let site = Shared.new_mutex<Site>(Site {})
+        defer Shared.release_mutex<Site>(move site)
+        let bytes = numbers(1_500_000)
+        Shared.with_mutex(site) { mut s => { let _ = s.files.insert("/f", bytes.clone()) } }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server: std.tasks.Task<(), std.tasks.NoError> = fork { serve(listener, site) }
+            defer {
+                stop(port)
+                let _ = std.tasks.Task.join(move server)
+            }
+            for (fault, downloads) in [(Fault.None, 4u64), (.IgnoreRange, 5)] {
+                Shared.with_mutex(site) { mut s => s.fault = fault }
+                let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", parts_at_once: 4 }]
+                // This client refuses a reply that is larger than what it is told to expect.
+                provide { shunt.Folders(folders), shunt.SavingEvery(300_000), http.ClientFetch(local()), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
+                    Shared.with_mutex(site) { mut s => s.downloads = 0 }
+                    assert std.sys.Fs.read("/data/f")? == bytes
+                }
+                let asked = Shared.with_mutex(site) { mut s => s.downloads }
+                // The others are stopped as soon as one part knows.
+                assert asked == downloads || (fault == .IgnoreRange && asked < downloads)
+                provide { shunt.Folders(folders), shunt.SavingEvery(300_000), http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } { assert std.sys.Fs.read("/data/f")? == bytes }
+            }
+        }
+    }
+}

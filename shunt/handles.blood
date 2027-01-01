@@ -353,7 +353,11 @@ priv fn in_a_hurry(folder: Folder) -> Folder { Folder { retries: Folder.Retries 
 /// Saves what has arrived of a whole file in the blocks of `all`, so that a later run can go on from there.
 priv fn fetch_checked(folder: Folder, all: Option<Unfinished>, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Source.Error, std.sys.IoError } {
     try {
-        let got = receive(folder, all, file, known, range)?
+        let got = match receive(folder, all, file, known, range) {
+            .Ok(got) => got,
+            .Err(.Source(why)) => fail why,
+            .Err(.Disk(e)) => fail e,
+        }
         if range is .None { ask_again(folder) { => try Source.verify(file, known, got.checksum, got.bytes) }? }
         got.bytes
     } catch {

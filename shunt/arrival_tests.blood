@@ -19,12 +19,18 @@ pub struct Stepping {
     text: str
     version: Option<str> = .Some("v1")
     steps: Vec<Step> = []
+    /// The same for single requests, by what they ask for.
+    steps_for: Map<str, Step> = Map.new()
+    /// It answers when so many requests have come.
+    together: u64 = 0
     /// Versions that it can still give.
     old: Map<str, str> = Map.new()
     /// It ignores ranges.
     whole_only: bool = false
     /// It hands over so many bytes at a time.
     size: u64 = 4
+    /// How long it takes for each.
+    pause_ms: i64 = 0
     asked: Vec<str> = []
     /// How many bytes have gone out.
     sent: u64 = 0
@@ -36,7 +42,7 @@ pub struct Stepping {
     verified: u64 = 0
 }
 
-pub layer Source.Stepwise(stepping: Shared<Mutex<Stepping>>): Source needs { Source } {
+pub layer Source.Stepwise(stepping: Shared<Mutex<Stepping>>): Source needs { Source, std.sys.Clock } {
     fn describe(_file: Source.Place) -> Source.Described fails { Source.Error } {
         Shared.with_mutex(stepping) { mut s =>
             s.described += 1
@@ -45,12 +51,14 @@ pub layer Source.Stepwise(stepping: Shared<Mutex<Stepping>>): Source needs { Sou
         }
     }
     fn fetch(_file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
-        let (step, text, version, size, ignores) = Shared.with_mutex(stepping) { mut s =>
-            s.asked.push(if range is .Some(part) { "${part.from}+${part.len}" } else { "all" })
-            let step = if s.steps.is_empty() { Step {} } else { s.steps.remove(0) ?? Step {} }
+        let (step, text, version, size, ignores, pause_ms) = Shared.with_mutex(stepping) { mut s =>
+            let what = if range is .Some(part) { "${part.from}+${part.len}" } else { "all" }
+            let step = s.steps_for.remove(what) ?? if s.steps.is_empty() { Step {} } else { s.steps.remove(0) ?? Step {} }
+            s.asked.push(what)
             let (text, version) = if s.old.lookup(known.version ?? "") is .Some(old) { (old, known.version.clone()) } else { (s.text.clone(), s.version.clone()) }
-            (step, text, version, s.size, s.whole_only)
+            (step, text, version, s.size, s.whole_only, s.pause_ms)
         }
+        while (Shared.with_mutex(stepping) { mut s => s.asked.len() < s.together }) { std.sys.Clock.sleep(std.time.millis(1)) }
         if range is .Some(_) && ignores {
             step.bytes = 0
             step.then = .Some(.WholeOnly)
@@ -66,6 +74,7 @@ pub layer Source.Stepwise(stepping: Shared<Mutex<Stepping>>): Source needs { Sou
             Shared.with_mutex(stepping) { mut s => s.sent += n }
             if !take(Source.Fetched { at: step.at ?? at, bytes, version: version.clone() }) { break }
             at += n
+            if pause_ms > 0 { std.sys.Clock.sleep(std.time.millis(pause_ms)) }
         }
         if step.replaced is .Some(new) {
             Shared.with_mutex(stepping) { mut s =>
@@ -477,5 +486,107 @@ test "two programs fetch the same file into the same folder, and neither gets wr
         Shared.with_mutex(stepping) { mut s => s.steps = [breaks_after(5 * i) for i in 1u64..8] }
         for got in std.tasks.for_n_bounded(16, 8, { _ => program_reads(stored_in("/kept"), stepping) }) { assert got == TEXT }
         assert blocks_in("/kept")? == ""
+    }
+}
+
+priv fn in_parts(keep: Folder.Keep = .Memory) -> Folder { Folder { parts_at_once: 4, keep: keep.clone(), ..data() } }
+
+/// What a program reads in parts, and what it asked for, in the order of the file.
+priv fn told_in_parts(folder: Folder, move plan: Stepping) -> (str, str) needs { std.sys.Clock, std.tasks.Tasks } {
+    let (got, asked) = told_after(folder, move plan)
+    let all = asked.split(" ").map { one => one.clone() }
+    all.sort_by { a, b => (std.num.parse_u64(a.split("+")[0]) ?? 0).cmp(std.num.parse_u64(b.split("+")[0]) ?? 0) }
+    (got, std.text.join(all, " "))
+}
+
+test "a large file is fetched in several parts at the same time" {
+    let text = pattern(64)
+    let steps_for: Map<str, Step> = Map.new()
+    steps_for.insert("16+16", breaks_after(5))
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        for keep in [Folder.Keep.Memory, .Folder("/kept")] {
+            // The server waits for the fourth request before it answers the first.
+            assert told_in_parts(in_parts(keep), Stepping { text: text.clone(), together: 4 }) == (text.clone(), "0+16 16+16 32+16 48+16")
+            // Only this part goes on after its break.
+            assert told_in_parts(in_parts(keep), Stepping { text: text.clone(), steps_for: steps_for.clone() }) == (text.clone(), "0+16 16+16 21+11 32+16 48+16")
+            for (size, asked) in [(24u64, "0+8 8+8 16+8"), (30, "0+8 8+8 16+14"), (12, "all"), (8, "all"), (67, "0+16 16+16 32+16 48+19")] {
+                assert told_in_parts(in_parts(keep), Stepping { text: text.repeat(2)[..size].clone() }) == (text.repeat(2)[..size].clone(), asked.clone())
+            }
+            // Here only one request can work.
+            assert told_in_parts(in_parts(keep), Stepping { text: text.clone(), version: .None }) == (text.clone(), "all")
+        }
+        let whole_only = Shared.new_mutex<Stepping>(Stepping { text: text.clone(), whole_only: true })
+        defer Shared.release_mutex<Stepping>(move whole_only)
+        provide { std.sys.MemFs } { assert program_reads(in_parts(), whole_only) == text.clone() }
+        assert asked_of(whole_only).ends_with("all") && Shared.with_mutex(whole_only) { mut s => s.sent } == 64
+    }
+}
+
+test "when one part gives up, the others stop, and its reason counts" {
+    let text = pattern(64)
+    let steps_for: Map<str, Step> = Map.new()
+    for other in ["0+16", "32+16", "48+16"] { steps_for.insert(other.clone(), Step { bytes: 0, then: .Some(asks_for(300)) }) }
+    steps_for.insert("16+16", Step { bytes: 3, then: .Some(.Refused("no")) })
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let from = std.sys.Clock.now()
+        assert told_in_parts(in_parts(), Stepping { text: text.clone(), steps_for: steps_for.clone(), together: 4 }) == ("${Source.Error.Refused("no")}", "0+16 16+16 32+16 48+16")
+        // Each of the others would have waited for 5 minutes.
+        assert std.sys.Clock.now() - from < 30_000_000_000
+
+        // They stop in the middle of a reply, too.
+        let stepping = Shared.new_mutex<Stepping>(Stepping { text: text.clone(), steps_for: Map.new(), size: 1, pause_ms: 50, steps: [Step { bytes: 1, then: .Some(.Refused("no")) }] })
+        defer Shared.release_mutex<Stepping>(move stepping)
+        provide { std.sys.MemFs } { assert program_reads(in_parts(), stepping) == "${Source.Error.Refused("no")}" }
+        assert Shared.with_mutex(stepping) { mut s => s.sent } < 30
+
+        let (got, asked) = told_in_parts(Folder { retries: Folder.Retries { first_wait_ms: 1 }, ..in_parts() }, Stepping { text: text.clone(), steps: [breaks_after(0) for _ in 0..99] })
+        assert got == "${Source.Error.Unreachable("cut")}" && asked.split(" ").len() <= 12
+    }
+}
+
+test "the parts of a file are from one version" {
+    let text = pattern(64)
+    let steps_for: Map<str, Step> = Map.new()
+    steps_for.insert("0+16", Step { replaced: .Some(text.repeat(2)[7..71].clone()), ..breaks_after(4) })
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let (got, _) = told_in_parts(in_parts(), Stepping { text: text.clone(), steps_for })
+        assert got == "${Source.Error.Changed}"
+    }
+}
+
+test "after a restart, only the blocks that are missing are fetched, in parts" {
+    let text = pattern(64)
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let cases: Vec<(Vec<u64>, str)> = [
+            ([0, 1, 3, 4, 6, 7], "16+8 40+8"), ([7], "0+8 8+16 24+16 40+16"), ([2], "0+16 24+8 32+16 48+16"), ([0, 1, 2, 3, 4, 5, 6], "56+8"),
+        ]
+        for (there, want) in cases {
+            let stepping = Shared.new_mutex<Stepping>(Stepping { text: text.clone() })
+            defer Shared.release_mutex<Stepping>(move stepping)
+            provide { std.sys.MemFs } {
+                put_blocks(text, "v1", there)?
+                assert program_reads(in_parts(.Folder("/kept")), stepping) == text && blocks_in("/kept")? == ""
+                let asked = asked_of(stepping).split(" ").map { one => one.clone() }
+                asked.sort_by { a, b => (std.num.parse_u64(a.split("+")[0]) ?? 0).cmp(std.num.parse_u64(b.split("+")[0]) ?? 0) }
+                assert std.text.join(asked, " ") == want
+            }
+        }
+    }
+}
+
+test "many files in many parts at the same time come to an end" {
+    let server = serving_all([("$i", pattern(50 + i)) for i in 0u64..40])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs, Folders([in_parts(.Folder("/kept"))]), SavingEvery(8), Source.Scripted(server), Remote } {
+        assert fetch_all(["/data/$i" for i in 0u64..40]) == []
+        assert fetches(server).len() == 160
+        for i in 0u64..40 { assert std.sys.Fs.read_text("/data/$i")? == pattern(50 + i) }
+    }
+}
+
+test "a number of parts that makes no sense stops the start" {
+    for (parts_at_once, fetch, is_good) in [(0u32, Folder.Fetch.Whole, false), (1, .Whole, true), (8, .Whole, true), (9, .Whole, false), (1, .Pieces, true), (2, .Pieces, false)] {
+        let got = try checked_folders([Folder { parts_at_once, fetch, ..data() }])
+        if is_good { assert got.is_ok() } else { assert got is .Err(error) && error.why.contains("parts_at_once") }
     }
 }

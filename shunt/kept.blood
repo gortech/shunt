@@ -50,9 +50,10 @@ priv fn piece_entry(opened: Opened, size: u64, index: u64) -> Entry {
 /// How much of an unfinished download goes into one local file. A run that stops loses less than this.
 const BLOCK: u64 = 16_777_216
 
-/// What is there of a file that is not complete yet, in blocks of the same size. Only files of more than one block have it.
+/// A file that is not complete yet, in blocks of the same size. Only files of more than one block have this.
 priv struct Unfinished {
-    dir: str
+    /// Where its blocks are saved. Without a local folder, they are not.
+    dir: Option<str>
     /// How the names of its blocks begin.
     name: str
     key: str
@@ -61,24 +62,24 @@ priv struct Unfinished {
 }
 
 priv fn unfinished(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, known: Source.Described) -> Option<Unfinished> {
-    let .Folder(dir) = folder.keep else { return .None }
     let block = Shared.with_mutex(state) { mut s => s.block }
     if known.version is .None || known.size <= block { return .None }
     let key = file_key(file, known)
-    .Some(Unfinished { dir: dir.clone(), name: "part-${version_name(file, key)}-", key, block, size: known.size })
+    .Some(Unfinished { dir: if folder.keep is .Folder(dir) { .Some(dir.clone()) } else { .None }, name: "part-${version_name(file, key)}-", key, block, size: known.size })
 }
 
 priv fn block_entry(all: Unfinished, i: u64) -> Entry { Entry { file_name: "${all.name}$i", key: "${all.key}part ${all.block} $i" } }
 
 /// A block that cannot be read counts as missing, because it can be fetched again.
 priv fn block_there(all: Unfinished, i: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(dir) = all.dir else { return .None }
     let len = std.num.min(all.block, all.size - i * all.block)
     let into = std.bytes.Bytes.new()
-    if copy_stored(all.dir, block_entry(all, i), len, 0, len, mut into) ?? false { .Some(std.bytes.Bytes.into_vec(move into)) } else { .None }
+    if copy_stored(dir, block_entry(all, i), len, 0, len, mut into) ?? false { .Some(std.bytes.Bytes.into_vec(move into)) } else { .None }
 }
 
 /// Removes all its blocks.
-priv fn drop_blocks(all: Option<Unfinished>) needs { std.sys.Fs } { if all is .Some(blocks) { drop_named(blocks.dir, blocks.name) } }
+priv fn drop_blocks(all: Option<Unfinished>) needs { std.sys.Fs } { if all is .Some(Unfinished { dir: .Some(dir), name, .. }) { drop_named(dir, name) } }
 
 /// What cannot be removed here stays for [[clean]].
 priv fn drop_named(dir: str, start: str) needs { std.sys.Fs } {
