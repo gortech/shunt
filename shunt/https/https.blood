@@ -51,7 +51,7 @@ priv fn https_describe(file: shunt.Source.Place, redirects: bool) -> shunt.Sourc
         // Some sites say 0 for every HEAD.
         .Ok(file) => file.size == 0,
         // Many sites redirect to an address that is signed for GET only, and refuses HEAD.
-        .Err(why) => is_refused || redirects && why is .Forbidden | .BadReply(_),
+        .Err(why) => is_refused || redirects && (why is .Forbidden | .BadReply(_) || why is .Refused(text) && text.contains(NO_KEY)),
     }
     if is_doubtful { described_by_byte(ask_for_byte(url, .None, redirects)?)? } else { found? }
 }

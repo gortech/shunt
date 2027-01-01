@@ -117,9 +117,9 @@ priv fn not_sent(log: Shared<Mutex<Log>>, op: str, path: str, folder: Folder, mo
 }
 
 /// Whether the file has these bytes, at this version. It downloads the file only if the service cannot tell.
-priv fn has_same(folder: Folder, file: Source.Place, known: Source.Described, bytes: Vec<u8>) -> bool needs { std.sys.Clock, Source, Writer } fails { Source.Error } {
+priv fn has_same(folder: Folder, file: Source.Place, known: Source.Described, bytes: Vec<u8>) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Source.Error } {
     if (ask_again(folder) { => try Writer.same(file, known, bytes) }?) is .Some(answer) { return answer }
-    fetch_checked(folder, file, known, .None, known.size)? == bytes
+    fetch_unsaved(folder, file, known, .None)? == bytes
 }
 
 /// Sends one change and returns what is there now. An answer that gets lost says nothing, so shunt then looks.

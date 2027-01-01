@@ -74,13 +74,16 @@ pub fn same_server(site: str, url: str) -> bool {
     http.same_origin(own, asked)
 }
 
+/// The end of the failure when a server that gets no key refuses a request.
+const NO_KEY: str = "and this server does not get the key or token"
+
 /// Asks a server that a key or token is not meant for. When it refuses, the missing key can be the reason,
 /// so that says nothing about the file and must not look like a missing or forbidden one.
 pub fn open_without_key(req: http.ClientRequest) -> http.OpenedResponse needs { http.Client } fails { http.ClientError } {
     let (status, headers, body) = http.OpenedResponse.into_parts(http.Client.open(req)?)
     if status is 401 | 403 | 404 {
         http.Client.close_body_quiet(move body)
-        fail .Request { method: req.method, url: req.url.clone(), kind: .BadRedirect { detail: "status $status, and this server does not get the key or token" } }
+        fail .Request { method: req.method, url: req.url.clone(), kind: .BadRedirect { detail: "status $status, $NO_KEY" } }
     }
     http.OpenedResponse.new(status, move headers, move body)
 }
@@ -285,6 +288,7 @@ priv fn failure(error: http.ClientError) -> shunt.Source.Error {
             // This text repeats the whole address.
             .InvalidUrl { detail } if detail.starts_with("bad url: ") => .BadAddress("this web address cannot be used. It may have a space or a wrong port"),
             .InvalidUrl(_) | .Insecure => .BadAddress(text),
+            .BadRedirect { detail } if detail.ends_with(NO_KEY) => .Refused(text),
             .Connect(_) | .Dns { .. } | .Tls { .. } | .Timeout(_) | .Transport(_) | .BodyRead(_) | .PrivateAddress { .. } | .Cancelled => .Unreachable(text),
             _ => .BadReply(text),
         },

@@ -129,7 +129,7 @@ priv fn has_same_content(folders: CheckedFolders, state: Shared<Mutex<State>>, f
     }
     for i in 0..upload.count() {
         let range = upload.range(i)
-        let there = fetch_checked(folder, upload.file, known, .Some(range), range.len) catch { failure => fail unsent(failure) }
+        let there = fetch_unsaved(folder, upload.file, known, .Some(range)) catch { failure => fail unsent(failure) }
         if there != bytes_at(folders, state, op, path, load, range)? { return false }
     }
     true

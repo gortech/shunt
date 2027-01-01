@@ -90,6 +90,8 @@ priv struct CheckedFolders {
     /// Whether a program can change files of this folder, through itself or through another folder of the same source on the
     /// same place. Only then shunt has to know what the program has seen here.
     changeable: Vec<bool>
+    /// How many bytes of an unfinished download go into one local file.
+    block: u64 = BLOCK
 }
 
 /// How [[Remote]] gets the folders from [[Folders]]. Programs do not need it.
@@ -139,6 +141,16 @@ pub layer Folders(list: Vec<Folder>): FolderList, Source, Writer fails { Folder.
     fn drop_parts(_upload: Writer.Upload) fails { Source.Error } { fail .NoSource }
 
     fn version_of_parts(_source: str, _sums: Vec<Vec<u8>>) -> Option<str> fails { Source.Error } { fail .NoSource }
+}
+
+/// For tests: saves unfinished downloads in blocks of so many bytes, so that a file of several blocks can be small. Put
+/// it after [[Folders]].
+pub layer SavingEvery(bytes: u64): FolderList needs { FolderList } {
+    fn folders() -> CheckedFolders {
+        let all = FolderList.folders()
+        all.block = bytes
+        all
+    }
 }
 
 /// Whether a folder of the source with this name is writable. A source that signs in asks for more then.

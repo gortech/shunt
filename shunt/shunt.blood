@@ -11,7 +11,7 @@ namespace shunt
 pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Clock, FolderList, Source, Writer } fails { Folder.Error } {
     let folders: CheckedFolders = usable_folders()?
     let log: Shared<Mutex<Log>> = new_log()
-    let state: Shared<Mutex<State>> = new_state()
+    let state: Shared<Mutex<State>> = state_for(folders)
     defer let_go(move state)
 
     fn fetch(path: str) -> Option<Cause> { fetch_path(folders, log, state, path) }

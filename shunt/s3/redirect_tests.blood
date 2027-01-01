@@ -61,7 +61,7 @@ test "what another server refuses without the keys is not about the file" {
                     redirecting(refusal(status, reason))
                     let there = try std.sys.Fs.exists("/data/f")
                     if sure { assert there == .Ok(false) } else {
-                        assert there.is_err() && shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.BadReply(text)), .. }) && text.contains("https://elsewhere.test/f?...")
+                        assert there.is_err() && shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.Refused(text)), .. }) && text.contains("https://elsewhere.test/f?...")
                     }
                     redirecting(first_byte())
                     assert std.sys.Fs.exists("/data/f")? == !sure

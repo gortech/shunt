@@ -87,7 +87,7 @@ test "what another server says without the token is not about the file" {
                         let told = "${shunt.Control.why("/data/f")}"
                         assert there.is_err() && told.contains("$status")
                         assert !told.contains("s3cret") && !told.contains("secret")
-                        if config.token is .Some(_) { assert told.contains("elsewhere.test") && told.contains("does not get the key or token") }
+                        if config.token is .Some(_) { assert told.contains("Refused") && told.contains("elsewhere.test") && told.contains("does not get the key or token") }
                     }
                     http.ClientStubCtrl.clear_requests()
                     let _ = try std.sys.Fs.exists("/data/f")

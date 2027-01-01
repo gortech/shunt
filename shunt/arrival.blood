@@ -1,25 +1,63 @@
 namespace shunt
 
-// Puts the bytes of a file together, and goes on where a request broke off. Sources come from anyone, so what they hand
-// over is compared with what was asked for.
+// Puts the bytes of a file together, and goes on where a request broke off, or where an earlier run stopped. Sources
+// come from anyone, so what they hand over is compared with what was asked for.
 
-/// The `want` bytes of `range`, or the whole file without one, all at the version in `known`.
-priv fn receive(folder: Folder, file: Source.Place, known: Source.Described, range: Option<Source.Range>, want: u64) -> Source.Fetched needs { std.sys.Clock, Source } fails { Source.Error } {
-    let start: u64 = if range is .Some(part) { part.from } else { 0 }
+/// The bytes of `range`, or the whole file without one, all at the version in `known`. With `all`, it goes on from the
+/// blocks that are there, and saves the others.
+priv fn receive(folder: Folder, all: Option<Unfinished>, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched needs { std.sys.Fs, std.sys.Clock, Source } fails { Source.Error, std.sys.IoError } {
+    let .Some(blocks) = all else { return get_part(folder, file, known, range, .None)? }
+    let there: Map<u64, Vec<u8>> = Map.new()
+    let gaps: Vec<Source.Range> = []
+    for i in 0..(blocks.size - 1) / blocks.block + 1 {
+        let (from, to) = (i * blocks.block, std.num.min((i + 1) * blocks.block, blocks.size))
+        if block_there(blocks, i) is .Some(bytes) {
+            there.insert(i, bytes)
+            continue
+        }
+        // Blocks that are missing one after another are one gap.
+        if i == 0 || there.contains(i - 1) { gaps.push(Source.Range { from, len: 0 }) }
+        gaps[gaps.len() - 1].len += to - from
+    }
+    if there.is_empty() { return get_part(folder, file, known, .None, all)? }
+    let got = Source.Fetched { at: 0, bytes: [], version: known.version.clone() }
+    for gap in gaps {
+        join_blocks(mut got.bytes, mut there, blocks.block)
+        let part = get_part(folder, file, known, .Some(gap), all) catch {
+            Source.Error.WholeOnly => return get_part(folder, file, known, .None, all)?,
+            std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+            e => fail e,
+        }
+        if part.checksum is .Some(_) { got.checksum = part.checksum.clone() }
+        got.bytes.append_move(part.bytes)
+    }
+    join_blocks(mut got.bytes, mut there, blocks.block)
+    got
+}
+
+/// Appends the blocks that come next.
+priv fn join_blocks(mut bytes: Vec<u8>, mut blocks: Map<u64, Vec<u8>>, block: u64) {
+    while blocks.remove(bytes.len() / block) is .Some(next) { bytes.append_move(next) }
+}
+
+/// The bytes of one stretch, or of the whole file without one. Each request asks for what the ones before did not bring.
+priv fn get_part(folder: Folder, file: Source.Place, known: Source.Described, range: Option<Source.Range>, all: Option<Unfinished>) -> Source.Fetched needs { std.sys.Fs, std.sys.Clock, Source } fails { Source.Error, std.sys.IoError } {
+    let Source.Range { from: start, len } = range ?? Source.Range { from: 0, len: known.size }
     let got = Source.Fetched { at: start, bytes: [], version: known.version.clone() }
     // Otherwise each try brings everything again. Without a version, nobody knows whether the rest belongs to it.
     let goes_on = known.version is .Some(_)
     let furthest: u64 = 0
+    let saved: u64 = 0
     ask_while(folder, { =>
         loop {
             if !goes_on { got.bytes.clear() }
             let at = start + got.bytes.len()
-            let rest = Source.Range { from: at, len: start + want - at }
-            let why = match try get_rest(file, known, if range is .None && at == 0 { .None } else { .Some(rest) }, rest, mut got) {
+            let rest = Source.Range { from: at, len: start + len - at }
+            let why = match get_rest(file, known, if range is .None && at == 0 { .None } else { .Some(rest) }, rest, all, mut got, mut saved) {
                 .Ok(_) => break .Ok(()),
                 .Err(why) => why,
             }
-            if why is .WholeOnly && range is .None && goes_on {
+            if why is .Source(.WholeOnly) && range is .None && goes_on {
                 goes_on = false
                 continue
             }
@@ -27,33 +65,55 @@ priv fn receive(folder: Folder, file: Source.Place, known: Source.Described, ran
             furthest = std.num.max(before, got.bytes.len())
             break Result<(), Stopped>.Err(Stopped { why, is_further: furthest > before })
         }
-    }, { stopped => .Some(stopped.why.clone()) }, { stopped => stopped.is_further }) catch { stopped => fail stopped.why }
+    }, { stopped => if stopped.why is .Source(why) { .Some(why.clone()) } else { .None } }, { stopped => stopped.is_further }) catch {
+        stopped => match stopped.why { .Source(why) => fail why.clone(), .Disk(e) => fail e.clone() }
+    }
     got
 }
 
 /// Why a download stopped, and whether it has brought more than the tries before.
 priv struct Stopped {
-    why: Source.Error
+    why: Stopped.Why
     is_further: bool
 }
 
-/// Sends one request for the bytes of `rest`, and appends what arrives to `got`.
-priv fn get_rest(file: Source.Place, known: Source.Described, range: Option<Source.Range>, rest: Source.Range, mut got: Source.Fetched) needs { Source } fails { Source.Error } {
+priv enum Stopped.Why {
+    Source(Source.Error)
+    /// The local folder failed.
+    Disk(std.sys.IoError)
+}
+
+/// Sends one request for the bytes of `rest`, and appends what arrives to `got`. Each block of `all` is saved as soon as it
+/// is complete, and `saved` is how many bytes of `got` are in such blocks.
+priv fn get_rest(file: Source.Place, known: Source.Described, range: Option<Source.Range>, rest: Source.Range, all: Option<Unfinished>, mut got: Source.Fetched, mut saved: u64) -> Result<(), Stopped.Why> needs { std.sys.Fs, Source } {
     let at = rest.from
     let end = rest.from + rest.len
-    let wrong: Option<Source.Error> = .None
+    let wrong: Option<Stopped.Why> = .None
     let ended = try Source.fetch(file, known, range, { piece =>
-        wrong = objection(piece, known, at, end)
-        if wrong is .Some(_) { return false }
+        if objection(piece, known, at, end) is .Some(why) {
+            wrong = .Some(.Source(why))
+            return false
+        }
         if piece.checksum is .Some(_) { got.checksum = piece.checksum.clone() }
         got.bytes.append_copy(piece.bytes)
         at += piece.bytes.len()
-        true
+        if all is .Some(blocks) { save_blocks(blocks, got, mut saved) catch { e => wrong = .Some(.Disk(e)) } }
+        wrong is .None
     })
-    if wrong is .Some(why) { fail why }
+    if wrong is .Some(why) { return .Err(why) }
     // A connection that breaks after the last byte has done its work.
-    if ended is .Err(why) && !(passes(why) && at == end && at > rest.from) { fail why }
-    if at != end { fail .BadReply("${at - rest.from} bytes instead of ${rest.len}") }
+    if ended is .Err(why) && !(passes(why) && at == end && at > rest.from) { return .Err(.Source(why)) }
+    if at != end { return .Err(.Source(.BadReply("${at - rest.from} bytes instead of ${rest.len}"))) }
+    .Ok(())
+}
+
+priv fn save_blocks(all: Unfinished, got: Source.Fetched, mut saved: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    loop {
+        let to = std.num.min(saved + all.block, all.size - got.at)
+        if to > got.bytes.len() || to == saved { return }
+        store_piece(all.dir, block_entry(all, (got.at + saved) / all.block), got.bytes[saved..to].to_vec())?
+        saved = to
+    }
 }
 
 /// What is wrong with a piece that should start at `at` and end at `end` or before it.

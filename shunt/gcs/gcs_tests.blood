@@ -264,7 +264,7 @@ test "a redirect is followed without the token when the source allows it" {
                 provide { shunt.Folders([]), Source("gcs", config) } {
                     match try shunt.Source.describe(place("gs://b", "f")) {
                         .Ok(known) => assert redirects && good && known.size == 5,
-                        .Err(why) => assert !(redirects && good) && why is .BadReply(text) | .Busy { why: text, .. } && text.contains("https://elsewhere.test/f") && !text.contains("s3cret"),
+                        .Err(why) => assert !(redirects && good) && why is .BadReply(text) | .Refused(text) | .Busy { why: text, .. } && text.contains("https://elsewhere.test/f") && !text.contains("s3cret"),
                     }
                 }
                 let sent = http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" }

@@ -12,7 +12,7 @@ priv fn copies(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoErro
 }
 
 priv fn read_once(folder: Folder, server: Shared<Mutex<Server>>) -> Result<str, str> needs { std.sys.Clock, std.sys.Fs } {
-    provide { Folders([folder.clone()]), Source.Scripted(server), Remote } {
+    provide { Folders([folder.clone()]), SavingEvery(1_000), Source.Scripted(server), Remote } {
         match try std.sys.Fs.read("/data/f") {
             .Ok(bytes) => .Ok(std.text.from_utf8(bytes) catch { _ => return .Err("not text") }),
             .Err(e) => .Err(if e.kind is .NotFound { "not found" } else { "${last()}" }),

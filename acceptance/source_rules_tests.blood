@@ -267,12 +267,12 @@ test "another server that a source is redirected to gets no key, and decides not
         for (op, good) in [("read", "old bytes"), ("exists", "true")] {
             for status in [200u16, 401, 403, 404] {
                 for (kind, got, leaked) in redirected(true, status, op) {
-                    let want = if status == 200 { good } else { "BadReply, with the address" }
+                    let want = if status == 200 { good } else { "Refused, with the address" }
                     assert "$kind $status: $got $leaked" == "$kind $status: $want []"
                 }
                 // Hugging Face has no such setting.
                 for (kind, got, leaked) in redirected(false, status, op) {
-                    let want = if status == 200 && kind == "hf" { good } else { "BadReply, with the address" }
+                    let want = if kind != "hf" { "BadReply, with the address" } else if status == 200 { good } else { "Refused, with the address" }
                     assert "$kind $status: $got $leaked" == "$kind $status: $want []"
                 }
                 provide { http.Client.Redirects(http.RedirectConfig {}) } {
