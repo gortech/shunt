@@ -32,7 +32,7 @@ priv struct Telling {
     story: Story
     memory: Memory
     /// Open files, with the number of sets around the step that opened them.
-    open: Map<u64, (i32, u64)> = Map.new()
+    open: Map<u64, (u32, u64)> = Map.new()
     problems: Vec<Problem>
     /// The steps of the program that ran before.
     before: u64 = 0
@@ -184,7 +184,7 @@ priv fn go_on(mut t: Telling, stage: Shared<Mutex<Stage>>) needs { std.tasks.Tas
 priv fn ended(mut t: Telling, mut sets: Vec<shunt.Changes>, mut insides: Vec<shunt.Inside>, mut rests: Vec<shunt.Changes>, publishes: bool) -> Told needs { std.tasks.Tasks, std.sys.Fs, shunt.SetFiles } {
     for (number, (raw, depth)) in t.open.entries() {
         if depth < insides.len() { continue }
-        let _ = try std.sys.Fs.close(std.os.from_raw(raw))
+        let _ = try { std.sys.Fs.close(as_fd(raw)?)? }
         let _ = t.open.remove(number)
         let _ = t.memory.handles.remove(number)
     }
@@ -212,6 +212,13 @@ priv fn published_by(move changes: shunt.Changes, mut rests: Vec<shunt.Changes>)
             rests.push_linear(move rest)
             .Failed { is_missing: false, causes: failed }
         },
+    }
+}
+
+priv fn as_fd(number: u32) -> std.os.Fd fails { std.sys.IoError } {
+    match std.os.Fd.virtual(number) {
+        .Some(fd) => fd,
+        .None => fail std.sys.io_of(std.os.EMFILE, ""),
     }
 }
 
@@ -249,19 +256,21 @@ priv fn done(mut t: Telling, stage: Shared<Mutex<Stage>>, act: Act, depth: u64) 
             },
             .List { path } => .Names(std.sys.Fs.list(path)?.map { entry => if entry.kind is .Dir { "${entry.name}/" } else { entry.name.clone() } }),
             .Open { path, number } => {
-                t.open.insert(number, (std.os.into_raw(std.sys.Fs.open(path, .Read)?), depth))
+                let fd = std.sys.Fs.open(path, .Read)?
+                t.open.insert(number, (fd.borrow().virtual_id() ?? 0, depth))
+                let _ = std.os.into_raw(move fd)
                 .Done
             },
             .Piece { number, at, len } => {
-                let fd = std.os.from_raw((t.open.lookup(number) ?? (0i32, 0u64)).0)
+                let fd = as_fd((t.open.lookup(number) ?? (0u32, 0u64)).0)?
                 defer { let _ = std.os.into_raw(move fd) }
                 let into = std.bytes.Bytes.new()
                 let _ = std.sys.Fs.read_at(fd, at, len, mut into)?
                 .Bytes(std.bytes.Bytes.into_vec(move into))
             },
             .Close { number } => {
-                let (raw, _) = t.open.remove(number) ?? (0i32, 0u64)
-                std.sys.Fs.close(std.os.from_raw(raw))?
+                let (raw, _) = t.open.remove(number) ?? (0u32, 0u64)
+                std.sys.Fs.close(as_fd(raw)?)?
                 .Done
             },
             .Save { path, content } => {

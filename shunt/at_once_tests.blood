@@ -158,7 +158,7 @@ test "cleaning removes what a crash has left of unsent files" {
 test "cleaning knows the name that unsent_dir makes" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         let own = unsent_dir(state, "/kept")?
         std.sys.Fs.write("$own/9", bytes("12345"))?
         std.sys.Fs.write("/kept/in_use.lock", [])?

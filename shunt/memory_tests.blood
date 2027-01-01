@@ -1,5 +1,13 @@
 namespace shunt
 
+/// For a state without a [[Remote]] around it.
+priv fn release_state(move state: Shared<Mutex<State>>) {
+    Shared.release_mutex_with(move state) { move s =>
+        let State { locks, .. } = move s
+        locks.drain_with { move fd => let _ = std.os.into_raw(move fd) }
+    }
+}
+
 /// The start of each version in memory, and by how many it is used.
 priv fn in_memory(state: Shared<Mutex<State>>) -> str {
     let out: Vec<str> = []
@@ -25,7 +33,7 @@ test "only the newest version of a file stays in memory, and those that are open
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
             let folders = checked_folders([Folder { fetch, ..data() }])?
             let first = open_file(folders, log, state, 0, "open", "/data/f", .Read)?
@@ -51,7 +59,7 @@ test "what a set of changes has seen stays in memory until the set is over" {
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
             let folders = checked_folders([Folder { fetch: .Pieces, ..open_to(.Replace) }])?
             let outer = start_in(state, 0)
@@ -82,7 +90,7 @@ test "the file that an unsent change is based on stays in memory until the last 
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
             let folders = CheckedFolders { checks: [Writer.Checks { replacing: true, deleting: true, smallest_part: .Some(2 * PIECE) }], ..checked_folders([Folder { fetch, ..open_to(.Delete) }])? }
             let outer = start_in(state, 0)
@@ -125,7 +133,7 @@ test "a folder that keeps its version goes on reading it, and a refresh drops it
             let log = new_log()
             defer Shared.release_mutex<Log>(move log)
             let state = new_state()
-            defer Shared.release_mutex<State>(move state)
+            defer release_state(move state)
             provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
                 let folders = checked_folders([kept.clone(), Folder { path: "/new", fetch, ..data() }])?
                 assert read_file(folders, log, state, 0, "read", "/data/f")? == std.bytes.of_str(long("00"))
@@ -153,7 +161,7 @@ test "what failed leaves nothing in memory" {
             let log = new_log()
             defer Shared.release_mutex<Log>(move log)
             let state = new_state()
-            defer Shared.release_mutex<State>(move state)
+            defer release_state(move state)
             provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
                 let folders = checked_folders([Folder { fetch, data: data_of.clone(), ..data() }])?
                 assert (try read_file(folders, log, state, 0, "read", "/data/f")).is_err()
@@ -178,7 +186,7 @@ test "fetched files stay in memory, and are used by nobody" {
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
             let folders = checked_folders([Folder { fetch, ..data() }])?
             fetch_file(folders, log, state, "fetch_all", "/data/f")?
@@ -193,7 +201,7 @@ test "a published file and what it was based on leave the memory once there is a
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
         let folders = CheckedFolders { checks: [Writer.Checks { replacing: true, deleting: true, smallest_part: .Some(2 * PIECE) }], ..checked_folders([open_to(.Delete)])? }
         let set = start_in(state, 0)
@@ -217,7 +225,7 @@ test "a file that is saved whole replaces the old version in memory" {
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
             let folders = checked_folders([Folder { data: data_of.clone(), ..open_to(.Replace) }])?
             let _ = read_file(folders, log, state, 0, "read", "/data/f")?
@@ -239,7 +247,7 @@ test "a file that could not be noted does not stay in memory" {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     provide { std.sys.MemFs, FullDisk, Folders([]), Source.Scripted(server), std.sys.Clock.Live } {
         let folders = checked_folders([Folder { data: .Recording("/data.lock"), ..data() }])?
         assert (try open_file(folders, log, state, 0, "open", "/data/f", .Read)).is_err()
@@ -253,7 +261,7 @@ test "a deleted file leaves the memory" {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
         let folders = checked_folders([open_to(.Delete)])?
         for name in ["a", "b"] { let _ = read_file(folders, log, state, 0, "read", "/data/$name")? }
@@ -277,7 +285,7 @@ test "an older answer that comes late does not make its version the newest one" 
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     provide { std.sys.MemFs, Folders([]), Source.Scripted(server), std.sys.Clock.Live } {
         let folders = checked_folders([data()])?
         let .File(first) = look(folders, log, state, "open", "/data/f")? else { fail std.NotFound {} }

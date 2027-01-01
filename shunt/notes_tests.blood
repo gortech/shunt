@@ -188,7 +188,7 @@ test "a thread that finishes its first read second does not return another versi
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         let folders = checked_folders([folder.clone()])?
         provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
             provide { Source.Behind(folders, log, state, server) } {

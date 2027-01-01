@@ -152,7 +152,7 @@ test "a remembered listing is as old as its own question, even if another task h
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     let folders = checked_folders([Folder { data: .Kept, listing: true, ..open_to(.Delete) }])?
     provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
         provide { Source.WhileListing(folders, state, server) } { assert list_path(folders, log, state, 0, "list", "/data/dir")?.len() == 1 }

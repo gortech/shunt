@@ -153,32 +153,32 @@ test "a file that is still open for writing stops everything" {
     let server = serving_all([("f", "old")])
     defer Shared.release_mutex<Server>(move server)
     provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
-        let left: Vec<i32> = []
+        let left: Vec<u32> = []
         let changes = start()
         let result = try {
             provide { Unsent(changes.inside()) } {
                 std.sys.Fs.write("/data/g", bytes("1"))?
-                left.push(std.os.into_raw(std.sys.Fs.open("/data/f", .Append)?))
-                let fd = std.os.from_raw(left[0])
+                left.push(into_number(std.sys.Fs.open("/data/f", .Append)?))
+                let fd = as_fd(left[0])?
                 defer { let _ = std.os.into_raw(move fd) }
                 std.sys.Fs.write_all(fd, bytes("half"))?
             }
         }
         assert published(move changes, move result)? == ["/data/g: held", "/data/f: still open"]
         assert done(server).is_empty()
-        std.sys.Fs.close(std.os.from_raw(left[0]))?
+        std.sys.Fs.close(as_fd(left[0])?)?
 
         let changes = start()
         let result = try {
             provide { Unsent(changes.inside()) } {
                 std.sys.Fs.write("/data/g", bytes("1"))?
-                left.push(std.os.into_raw(std.sys.Fs.open("/data/g", .Read)?))
-                left.push(std.os.into_raw(std.sys.Fs.open("/data/f", .ReadWrite)?))
+                left.push(into_number(std.sys.Fs.open("/data/g", .Read)?))
+                left.push(into_number(std.sys.Fs.open("/data/f", .ReadWrite)?))
             }
         }
         assert published(move changes, move result)?.is_empty()
         assert done(server) == ["put g"]
-        for raw in [left[1], left[2]] { std.sys.Fs.close(std.os.from_raw(raw))? }
+        for raw in [left[1], left[2]] { std.sys.Fs.close(as_fd(raw)?)? }
     }
 }
 
@@ -492,7 +492,7 @@ test "an older answer in a set does not count after it, and a lost local file is
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     let folders = checked_folders([Folder { keep: .Folder("/kept"), ..open_to(.Delete) }])?
     provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
         let set = start_in(state, 0)
@@ -593,7 +593,7 @@ test "tasks that work on the same names in a set do not lose each other's work" 
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         let folders = checked_folders([Folder { listing: true, ..open_to(.Delete) }])?
         let other = Shared.new_mutex<str>("")
         defer Shared.release_mutex<str>(move other)
@@ -697,8 +697,8 @@ test "changes that this Remote does not know are an error, not a success" {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let (state, other) = (new_state(), new_state())
-    defer Shared.release_mutex<State>(move state)
-    defer Shared.release_mutex<State>(move other)
+    defer release_state(move state)
+    defer release_state(move other)
     provide { std.sys.MemFs, std.sys.Clock.Live } {
         let set = start_in(state, 0)
         let _ = start_in(other, 0)

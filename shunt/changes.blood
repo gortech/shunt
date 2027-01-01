@@ -116,7 +116,7 @@ priv fn access_of(how: std.sys.OpenHow) -> Access {
     }
 }
 
-priv fn open_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, access: Access) -> i32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn open_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, access: Access) -> u32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let (i, file) = target(folders, log, op, path)?
     let folder: view Folder = folders.list[i]
     if set == 0 && !(access.only_new && is_temporary(leaf(file))) { fail refuse(log, op, path, folder.source, .NeedsChanges, std.os.EROFS) }
@@ -262,14 +262,14 @@ priv fn own_draft(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
     }
 }
 
-priv fn draft_of(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, code: i32) -> (Opened, u64) fails { std.sys.IoError } {
+priv fn draft_of(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32, code: i32) -> (Opened, u64) fails { std.sys.IoError } {
     let opened = opened_as(log, state, op, fd)?
     if !opened.may_write { fail refuse(log, op, opened.path, opened.file.source, .ReadOnly, code) }
     if opened.draft is .Some(id) { (opened, id) } else { fail set_is_over(log, op, opened.path) }
 }
 
 /// Writes on from where the last read or write ended, or at the end of the file.
-priv fn write_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn write_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: u32, bytes: [u8]) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let (opened, id) = draft_of(log, state, "write_all", fd, std.os.EBADF)?
     let at: Option<u64> = if opened.appends { .None } else { .Some(move_position(state, fd, bytes.len, std.u64.MAX)) }
     write_opened(folders, log, state, "write_all", opened, id, at, bytes)?
@@ -285,7 +285,7 @@ priv fn write_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Sh
     }
 }
 
-priv fn write_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, at: u64, bytes: [u8]) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn write_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: u32, at: u64, bytes: [u8]) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let (opened, id) = draft_of(log, state, "write_at", fd, std.os.EBADF)?
     // Blood's disk refuses this, too.
     if opened.appends { fail refuse(log, "write_at", opened.path, opened.file.source, .NotSupported, std.os.EINVAL) }
@@ -294,7 +294,7 @@ priv fn write_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared
     bytes.len
 }
 
-priv fn cut_fd(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32, size: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn cut_fd(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: u32, size: u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let (opened, id) = draft_of(log, state, "truncate", fd, std.os.EINVAL)?
     cut_draft(log, state, "truncate", opened.path, id, size)?
 }

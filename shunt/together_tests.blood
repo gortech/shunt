@@ -504,7 +504,7 @@ test "what arrived counts, even if shunt cannot write it down" {
 
 test "tasks that change the same names in another order do not wait for each other for ever" {
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
         let _ = std.tasks.for_n_bounded(8, 8) { task =>
             for _ in 0..500 {

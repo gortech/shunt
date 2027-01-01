@@ -765,14 +765,14 @@ priv fn slot(s: State, set: u64, file: Source.Place) -> Slot {
 /// Gives names to drafts, or none to say that a file is gone, and opens a file. All of it is done at once, or
 /// nothing: `.None` when another task has changed one of the names in `expected` since, so that the caller has
 /// to start again. Without `opened`, the descriptor in the answer means nothing.
-priv fn put_names(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, set: u64, nodes: Vec<Node>, expected: Vec<(Source.Place, Slot)>, opened: Option<Opened>) -> Option<i32> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn put_names(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, set: u64, nodes: Vec<Node>, expected: Vec<(Source.Place, Slot)>, opened: Option<Opened>) -> Option<u32> needs { std.sys.Fs } fails { std.sys.IoError } {
     let unused: Vec<str> = []
     let is_over = false
     let fd = Shared.with_mutex(state) { mut s =>
         is_over = !is_open(s, set)
         if is_over || (expected.any { found => slot(s, set, found.0) != found.1 }) {
             for node in nodes { if node.draft is .Some(id) { unused.append_move(drop_unused(mut s, id)) } }
-            return Option<i32>.None
+            return Option<u32>.None
         }
         for node in nodes { unused.append_move(put_name(mut s, set, node)) }
         .Some(if opened is .Some(file) { add_open(mut s, file.clone()) } else { 0 })

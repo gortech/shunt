@@ -1,8 +1,10 @@
 namespace shunt
 
-/// Descriptors count up from here, far above the numbers the system gives out, so code that
-/// bypasses the file service fails instead of reaching some other open file.
-const FIRST_FD: i32 = 1_073_741_824
+/// Open files count up from here, far above the numbers that other file services in memory give out, so that a
+/// descriptor of theirs is refused instead of reaching some file that is open here.
+const FIRST_FD: u32 = 1_073_741_824
+/// The highest number that [[std.os.Fd.virtual]] takes.
+const LAST_FD: u32 = 0x7fff_fc00
 
 const PIECE: u64 = 65_536
 
@@ -33,8 +35,8 @@ priv struct Opened {
 }
 
 priv struct State {
-    files: Map<i32, Opened> = Map.new()
-    next_fd: i32 = FIRST_FD
+    files: Map<u32, Opened> = Map.new()
+    next_fd: u32 = FIRST_FD
     opens: u64 = 0
     /// What is in memory of each file, by [[object_key]], and then of each of its versions, by the version's key.
     kept: Map<str, Map<str, Version>> = Map.new()
@@ -52,7 +54,7 @@ priv struct State {
     loaded_lockfiles: Set<str> = Set.new()
     /// The local folders that are marked as in use, each with a lockfile, and the locks on them.
     used: Set<str> = Set.new()
-    locks: Vec<i32> = []
+    locks: Vec<std.os.Fd> = []
     sets: Map<u64, ChangeSet> = Map.new()
     /// Sets that were published, with what did not arrive. Whatever looks for a set by path looks only in `sets`, so
     /// nothing new gets into these.
@@ -332,11 +334,11 @@ priv fn replaced(folder: Folder, file: Source.Place, known: Source.Described, fa
     }
 }
 
-priv fn register(state: Shared<Mutex<State>>, move opened: Opened) -> i32 {
+priv fn register(state: Shared<Mutex<State>>, move opened: Opened) -> u32 {
     Shared.with_mutex(state) { mut s => add_open(mut s, move opened) }
 }
 
-priv fn add_open(mut s: State, move opened: Opened) -> i32 {
+priv fn add_open(mut s: State, move opened: Opened) -> u32 {
     let fd = s.next_fd
     while s.files.contains(fd) { fd = after(fd) }
     s.next_fd = after(fd)
@@ -344,15 +346,29 @@ priv fn add_open(mut s: State, move opened: Opened) -> i32 {
     fd
 }
 
-priv fn after(fd: i32) -> i32 {
-    if fd == std.i32.MAX { FIRST_FD } else { fd + 1 }
+priv fn after(fd: u32) -> u32 {
+    if fd == LAST_FD { FIRST_FD } else { fd + 1 }
 }
 
-priv fn raw(fd: std.os.Fd) -> i32 {
-    fd.borrow().raw_fd()
+/// A virtual descriptor matches none of the system, so code that bypasses the file service fails.
+priv fn as_fd(number: u32) -> std.os.Fd fails { std.sys.IoError } {
+    match std.os.Fd.virtual(number) {
+        .Some(fd) => fd,
+        .None => fail std.sys.io_of(std.os.EMFILE, ""),
+    }
 }
 
-priv fn opened_as(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32) -> Opened fails { std.sys.IoError } {
+/// No file that is open here has the number 0.
+priv fn raw(fd: std.os.Fd) -> u32 { fd.borrow().virtual_id() ?? 0 }
+
+/// Gives up the descriptor, but leaves the file open.
+priv fn into_number(move fd: std.os.Fd) -> u32 {
+    let number = raw(fd)
+    let _ = std.os.into_raw(move fd)
+    number
+}
+
+priv fn opened_as(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32) -> Opened fails { std.sys.IoError } {
     let .Some(opened) = Shared.with_mutex(state) { mut s => s.files.lookup(fd) } else {
         fail refuse(log, op, "", "", .NotOpen, std.os.EBADF)
     }
@@ -360,7 +376,7 @@ priv fn opened_as(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str,
     opened
 }
 
-priv fn close_file(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn close_file(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
     let .Some(opened) = Shared.with_mutex(state) { mut s => s.files.remove(fd) } else {
         fail refuse(log, "close", "", "", .NotOpen, std.os.EBADF)
     }
@@ -370,7 +386,7 @@ priv fn close_file(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, fd: i32
 
 /// Reads from an open file. A program that reads in order, with small gaps, gets extra bytes fetched, but never more
 /// than it has read in order so far, so jumping around costs nothing and stopping early wastes little.
-priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let opened = opened_as(log, state, op, fd)?
     let extra: u64 = 0
     Shared.with_mutex(state) { mut s =>
@@ -399,7 +415,7 @@ priv fn read_fd(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
 /// Reads on from where the last such read ended. The position moves before the read, so two
 /// threads that share a descriptor get different bytes. It moves back when the read fails, unless
 /// another thread has read on since: moving back then would give that thread's bytes twice.
-priv fn read_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32, max_bytes: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32, max_bytes: u64, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let n = std.num.min(max_bytes, std.sys.READ_SPARE)
     // An unknown descriptor fails in [[read_fd]].
     let size = Shared.with_mutex(state) { mut s => size_of(s, fd) }
@@ -416,12 +432,12 @@ priv fn read_next(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Share
     }
 }
 
-priv fn size_of(s: State, fd: i32) -> u64 {
+priv fn size_of(s: State, fd: u32) -> u64 {
     let .Some(opened) = s.files.get_view(fd) else { return 0 }
     if opened.draft is .Some(id) { draft_size(s, id) } else { opened.known.size }
 }
 
-priv fn move_position(state: Shared<Mutex<State>>, fd: i32, n: u64, size: u64) -> u64 {
+priv fn move_position(state: Shared<Mutex<State>>, fd: u32, n: u64, size: u64) -> u64 {
     let at: u64 = 0
     Shared.with_mutex(state) { mut s =>
         let _ = s.files.modify(fd) { mut file =>

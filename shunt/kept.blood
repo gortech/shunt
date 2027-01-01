@@ -224,18 +224,18 @@ priv fn use_local(folder: Folder, state: Shared<Mutex<State>>) needs { std.sys.F
     if lockfile is .Some(path) {
         mark(dir, path) catch {
             e => if !may_not_write(e) {
-                if lock is .Some(raw) { std.sys.Fs.close_quiet(std.os.from_raw(raw)) }
+                if move lock is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
                 fail e
             }
         }
     }
     Shared.with_mutex(state) { mut s =>
-        if lock is .Some(raw) { s.locks.push(raw) }
+        if move lock is .Some(fd) { s.locks.push(move fd) }
         let _ = s.used.insert(used.clone())
     }
 }
 
-priv fn share(dir: str) -> Option<i32> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn share(dir: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = try {
         make_private_dir(dir)?
         std.sys.Fs.open(in_use_path(dir), .ReadWriteCreateNoFollow)?
@@ -245,7 +245,7 @@ priv fn share(dir: str) -> Option<i32> needs { std.sys.Fs } fails { std.sys.IoEr
             std.sys.Fs.open(in_use_path(dir), .Read) catch { _ => return .None }
         }
     }
-    .Some(std.os.into_raw(hold(move fd, .Shared)?))
+    .Some(hold(move fd, .Shared)?)
 }
 
 /// Locks an open file, and closes it when that fails.
@@ -263,10 +263,12 @@ priv fn may_not_write(e: std.sys.IoError) -> bool {
     e.kind is .Denied | .NotPermitted || (e.kind is .Other { code } && code == std.os.EROFS)
 }
 
-priv fn let_go(state: Shared<Mutex<State>>) needs { std.sys.Fs } {
-    let locks = Shared.with_mutex(state) { mut s => std.mem.take(mut s.locks) }
+priv fn let_go(move state: Shared<Mutex<State>>) needs { std.sys.Fs } {
     for own in (Shared.with_mutex(state) { mut s => s.unsent_dirs.values() }) { let _ = try std.sys.Fs.remove_tree(own) }
-    for lock in locks { std.sys.Fs.close_quiet(std.os.from_raw(lock)) }
+    Shared.release_mutex_with(move state) { move s =>
+        let State { locks, .. } = move s
+        locks.drain_with { move fd => std.sys.Fs.close_quiet(move fd) }
+    }
 }
 
 /// The mark holds the lockfile's path.

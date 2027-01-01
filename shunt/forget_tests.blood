@@ -286,7 +286,7 @@ test "an answer that was asked for before a lost change is not noted after it" {
     defer Shared.release_mutex<Server>(move server)
     for folder in writable_notes() {
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         provide { std.sys.MemFs } {
             let since = number_now(state)
             forget(folder, state, at_far("d/f"))
@@ -339,7 +339,7 @@ test "an answer that was asked for before a change is not noted after it" {
         let log = new_log()
         defer Shared.release_mutex<Log>(move log)
         let state = new_state()
-        defer Shared.release_mutex<State>(move state)
+        defer release_state(move state)
         provide { std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
             let folders = checked_folders([folder.clone()])?
             let since = number_now(state)
@@ -407,9 +407,9 @@ test "a stored note that another task changes while it is read does not come bac
         if folder.data is .Kept && folder.keep is .Memory { continue }
         for now in [Option<Note>.None, .Some(hashed(3, "v2", "two"))] {
             let old = new_state()
-            defer Shared.release_mutex<State>(move old)
+            defer release_state(move old)
             let state = new_state()
-            defer Shared.release_mutex<State>(move state)
+            defer release_state(move state)
             let waiting = Shared.new_mutex<bool>(true)
             defer Shared.release_mutex<bool>(move waiting)
             provide { std.sys.MemFs } {
@@ -438,7 +438,7 @@ test "what a set opens for writing is noted, even after a change of the same fil
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     provide { std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
         let folders = CheckedFolders { checks: [Writer.Checks { replacing: true, deleting: true, smallest_part: .Some(2 * PIECE) }], ..checked_folders([Folder { data: .Kept, ..large_files() }])? }
         remove_path(folders, log, state, 0, "remove", "/data/f")?

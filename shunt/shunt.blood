@@ -12,7 +12,7 @@ pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Cloc
     let folders: CheckedFolders = usable_folders()?
     let log: Shared<Mutex<Log>> = new_log()
     let state: Shared<Mutex<State>> = new_state()
-    defer let_go(state)
+    defer let_go(move state)
 
     fn fetch(path: str) -> Option<Cause> { fetch_path(folders, log, state, path) }
     fn refresh(path: str) -> Option<Cause> { refresh_path(folders, log, state, path) }
@@ -38,7 +38,7 @@ pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Cloc
     fn settle(set: u64, list: Vec<Departure>, failed: Map<u64, Miss>) -> Vec<Cause> { settle_set(log, state, set, list, failed) }
 
     fn read_in(set: u64, op: str, path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, set, op, path, mut into)? }
-    fn open_in(set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 fails { std.sys.IoError } { open_file(folders, log, state, set, op, path, how)? }
+    fn open_in(set: u64, op: str, path: str, how: std.sys.OpenHow) -> u32 fails { std.sys.IoError } { open_file(folders, log, state, set, op, path, how)? }
     fn stat_in(set: u64, op: str, path: str) -> std.sys.Stat fails { std.sys.IoError } { stat_path(folders, log, state, set, op, path)? }
     fn exists_in(set: u64, op: str, path: str) -> bool fails { std.sys.IoError } { path_exists(folders, log, state, set, op, path)? }
     fn read_link_in(set: u64, path: str) -> str fails { std.sys.IoError } { not_a_link(folders, log, state, set, path)? }
@@ -59,9 +59,9 @@ pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Cloc
     fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, 0, "read_into_os", text(log, "read_into_os", path)?, mut into)? }
     fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } { std.ReadMap.from_bytes(std.bytes.Bytes.from_vec(read_file(folders, log, state, 0, "mmap_ro_os", text(log, "mmap_ro_os", path)?)?)) }
 
-    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw(open_file(folders, log, state, 0, "open", path, how)?) }
-    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw(open_file(folders, log, state, 0, "open_mode_os", text(log, "open_mode_os", path)?, how)?) }
-    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { close_file(log, state, std.os.into_raw(move fd))? }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { as_fd(open_file(folders, log, state, 0, "open", path, how)?)? }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } { as_fd(open_file(folders, log, state, 0, "open_mode_os", text(log, "open_mode_os", path)?, how)?)? }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { close_file(log, state, into_number(move fd))? }
     fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { read_fd(folders, log, state, "read_at", raw(fd), at, len, mut into)? }
     fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { read_next(folders, log, state, "read_some", raw(fd), std.sys.READ_SPARE, mut into)? }
     fn read_some_max(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } { read_next(folders, log, state, "read_some_max", raw(fd), max_bytes, mut into)? }
@@ -203,13 +203,13 @@ priv fn read_found(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
     let _ = read_range(folders, log, state, op, opened, 0, opened.known.size, 0, mut into)?
 }
 
-priv fn open_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn open_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> u32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let fd = knowing_missing(folders, state, set, path) { => try open_as(folders, log, state, set, op, path, how) }?
     forget_opens(log, path)
     fd
 }
 
-priv fn open_as(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn open_as(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str, how: std.sys.OpenHow) -> u32 needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let access = access_of(how)
     if (access.writes || access.creates) && find(folders, path) is .File { .. } { return open_draft(folders, log, state, set, op, path, access)? }
     let found = match view(folders, log, state, set, op, path)? {
@@ -229,7 +229,7 @@ priv fn open_as(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<
     register(state, move opened)
 }
 
-priv fn read_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn read_opened(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
     let into = std.bytes.Bytes.new()
     let _ = read_fd(folders, log, state, op, fd, 0, std.u64.MAX, mut into)?
     std.bytes.Bytes.into_vec(move into)
@@ -244,7 +244,7 @@ priv fn stat_draft(state: Shared<Mutex<State>>, id: u64) -> Option<std.sys.Stat>
     Shared.with_mutex(state) { mut s => s.drafts.get_view(id).map { move draft => std.sys.Stat { kind: .File, len: draft.size, modified: draft.modified, inode: draft.inode, nlink: 1 } } }
 }
 
-priv fn stat_opened(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: i32) -> std.sys.Stat fails { std.sys.IoError } {
+priv fn stat_opened(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, fd: u32) -> std.sys.Stat fails { std.sys.IoError } {
     let opened = opened_as(log, state, op, fd)?
     if opened.draft is .Some(id) { stat_draft(state, id) ?? fail set_is_over(log, op, opened.path) } else { stat_of(opened.file, opened.known) }
 }

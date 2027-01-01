@@ -15,7 +15,7 @@ pub enum Published {
 /// name it. A descriptor knows its set.
 pub shareable service SetFiles {
     fn read_in(set: u64, op: str, path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError };
-    fn open_in(set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 fails { std.sys.IoError };
+    fn open_in(set: u64, op: str, path: str, how: std.sys.OpenHow) -> u32 fails { std.sys.IoError };
     fn stat_in(set: u64, op: str, path: str) -> std.sys.Stat fails { std.sys.IoError };
     fn exists_in(set: u64, op: str, path: str) -> bool fails { std.sys.IoError };
     fn read_link_in(set: u64, path: str) -> str fails { std.sys.IoError };
@@ -216,8 +216,8 @@ pub layer Unsent(inside: Inside): std.sys.Fs, Control needs { std.sys.Fs, Contro
     fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } { SetFiles.read_in(inside.set, "read_into_os", SetFiles.text_of("read_into_os", path)?, mut into)? }
     fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } { std.ReadMap.from_bytes(std.bytes.Bytes.from_vec(bytes_in(inside.set, "mmap_ro_os", SetFiles.text_of("mmap_ro_os", path)?)?)) }
 
-    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw(SetFiles.open_in(inside.set, "open", path, how)?) }
-    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } { std.os.from_raw(SetFiles.open_in(inside.set, "open_mode_os", SetFiles.text_of("open_mode_os", path)?, how)?) }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { as_fd(SetFiles.open_in(inside.set, "open", path, how)?)? }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } { as_fd(SetFiles.open_in(inside.set, "open_mode_os", SetFiles.text_of("open_mode_os", path)?, how)?)? }
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } { std.sys.Fs.close(move fd)? }
     fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Fs.read_at(fd, at, len, mut into)? }
     fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Fs.read_some(fd, mut into)? }

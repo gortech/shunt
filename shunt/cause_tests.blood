@@ -64,7 +64,7 @@ test "the path in a file error finds its cause, however it is written" {
             assert Control.why(e.path) is .Some(cause) && cause.path == e.path
         }
         assert Control.why("/data/g") is .None
-        let closed = std.os.from_raw(3)
+        let closed = as_fd(3)?
         assert kind_of(try std.sys.Fs.read_at(closed, 0, 1, mut into)) is .Some(_)
         assert last() == .Some(Cause { op: "read_at", path: "", source: .None, why: .NotOpen })
         assert Control.why("") is .None

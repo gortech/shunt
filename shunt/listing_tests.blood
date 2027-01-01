@@ -491,7 +491,7 @@ test "of two recordings that list a folder first, the one that saves it decides"
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
-    defer Shared.release_mutex<State>(move state)
+    defer release_state(move state)
     let folders = checked_folders([recorded_listing()])?
     provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
         assert list_folder(folders, log, state, "list", "/data")?.len() == 2
