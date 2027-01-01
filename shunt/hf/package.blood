@@ -1,6 +1,6 @@
 Package {
     name: "shunt.hf"
-    version: "0.2.0"
+    version: "0.3.0"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
     deps: [
         Dep { name: "shunt", caps: [.Clock, .Fs, .Scheduler] }
