@@ -319,7 +319,7 @@ priv fn remembers(folder: Folder) -> bool { !(folder.data is .Newest | .Locked(_
 
 /// Some services do not say when they saved the file.
 priv fn with_date(folder: Folder, file: Source.Place, known: Source.Described) -> Source.Described needs { std.sys.Clock, Source } {
-    if known.modified is .None && (try there_now(folder, file)) is .Ok(.Some(now)) && same_bytes(now, known) { now.clone() } else { known.clone() }
+    if known.modified is .None && (try there_now(in_a_hurry(folder), file)) is .Ok(.Some(now)) && same_bytes(now, known) { now.clone() } else { known.clone() }
 }
 
 /// Keeps the bytes that were sent, as if they had been read.
@@ -349,7 +349,7 @@ priv fn change_listings(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<M
         }
         let is_empty = match note_of(folder, log, state, op, path, inside(place))? {
             .Some(.Listing(entries)) => entries.is_empty(),
-            _ => (try (ask_again(folder) { => try Source.list(place, .Some(1)) })) is .Err(.Missing),
+            _ => (try (ask_again(in_a_hurry(folder)) { => try Source.list(place, .Some(1)) })) is .Err(.Missing),
         }
         if !is_empty { return }
         change_at(folder, log, state, op, path, inside(place), .Drop)?

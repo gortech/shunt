@@ -180,16 +180,32 @@ test "once an answer was lost, only the source can say that a change did not arr
     }
 }
 
-test "folders of one place share the most patient setting" {
-    let server = serving_all([])
-    defer Shared.release_mutex<Server>(move server)
-    let folders = three_folders(server)
-    folders[1].retries.tries = 1
-    writing(server) { mut w => w.requests_to_refuse = 2 }
-    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
-        let changes = start()
-        let result = provide { Unsent(changes.inside()) } { try { for path in ["/repo/a", "/repo2/b"] { std.sys.write_text(path, "x")? } } }
-        assert published(move changes, move result)? == [] && all_files(server) == "a=x b=x"
+test "folders of one place share the most tries and the strictest limit for waiting" {
+    // `/repo` has one try, and `/repo2` three.
+    let cases: Vec<(Folder.ServerWait, Folder.ServerWait, u64, bool, i64)> = [
+        (.UpTo(300), .UpTo(300), 50, true, 100_000), (.UpTo(300), .Ignored, 50, true, 1_500), (.Ignored, .UpTo(300), 50, true, 1_500),
+        (.UpTo(300), .UpTo(10), 50, false, 0), (.UpTo(10), .UpTo(300), 50, false, 0),
+    ]
+    for (one, other, asked, arrives, slept) in cases {
+        let server = serving_all([])
+        defer Shared.release_mutex<Server>(move server)
+        let all = Shared.new_mutex<i64>(0)
+        defer Shared.release_mutex<i64>(move all)
+        let folders = three_folders(server)
+        folders[1].retries = Folder.Retries { tries: 1, server_wait: one }
+        folders[2].retries.server_wait = other
+        writing(server) { mut w =>
+            w.requests_to_refuse = 2
+            w.wait_s = .Some(asked)
+        }
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Fixed, Slept(all), Folders(folders), Source.Scripted(server), Writer.Scripted(server), Remote } {
+            let changes = start()
+            let result = provide { Unsent(changes.inside()) } { try { for path in ["/repo/a", "/repo2/b"] { std.sys.write_text(path, "x")? } } }
+            let failed = published(move changes, move result)?
+            assert failed.is_empty() == arrives && all_files(server) == (if arrives { "a=x b=x" } else { "" })
+            if !arrives { assert "$failed".contains("wait_s: Option.Some { value: 50 }") }
+        }
+        assert Shared.with_mutex(all) { mut ms => ms } == slept
     }
 }
 

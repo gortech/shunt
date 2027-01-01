@@ -181,7 +181,7 @@ priv fn end_upload(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shar
     after_change(folder, log, state, all.op, all.path, all.upload.file, .Some(now), .Sum { size: all.upload.size, sha256: sum_of(folders, state, folder, all.op, all.path, all.load, all.upload.size) })?
 }
 
-priv fn drop_upload(folder: Folder, upload: Writer.Upload) needs { std.sys.Clock, Writer } { let _ = try (ask_again(folder) { => try Writer.drop_parts(upload) }) }
+priv fn drop_upload(folder: Folder, upload: Writer.Upload) needs { std.sys.Clock, Writer } { let _ = try (ask_again(in_a_hurry(folder)) { => try Writer.drop_parts(upload) }) }
 
 /// Finishes an upload. If that fails, it tries to remove the parts.
 priv fn finished(folder: Folder, upload: Writer.Upload, names: Vec<str>) -> Source.Described needs { std.sys.Clock, Writer } fails { Cause.Why } {

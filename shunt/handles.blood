@@ -289,16 +289,19 @@ priv fn lockfile_failed(log: Shared<Mutex<Log>>, op: str, path: str, folder: Fol
 
 /// Asks a source, and asks again when it is busy or cannot be reached.
 priv fn ask_again<T>(folder: Folder, question: () -> Result<T, Source.Error>) -> T needs { std.sys.Clock } fails { Source.Error } {
-    ask_while(folder, question, { failure => passes(failure) })?
+    ask_while(folder, question, { failure => .Some(failure.clone()) })?
 }
 
 priv fn passes(failure: Source.Error) -> bool { failure is .Busy { .. } | .Unreachable(_) }
 
-priv fn is_passing(why: Cause.Why) -> bool { why is .Source(failure) | .MayHaveArrived(failure) && passes(failure) }
+priv fn is_passing(why: Cause.Why) -> bool { failure_in(why) is .Some(failure) && passes(failure) }
 
-priv fn ask_while<T, E>(folder: Folder, question: () -> Result<T, E>, may_pass: E -> bool) -> Result<T, E> needs { std.sys.Clock } {
+priv fn failure_in(why: Cause.Why) -> Option<Source.Error> { if why is .Source(failure) | .MayHaveArrived(failure) { .Some(failure.clone()) } else { .None } }
+
+/// `reason` gives what the source has said, if the failure is from there.
+priv fn ask_while<T, E>(folder: Folder, question: () -> Result<T, E>, reason: E -> Option<Source.Error>) -> Result<T, E> needs { std.sys.Clock } {
     // shortcut: a listing starts again at its first part, go on from the last one when large folders never get through
-    let wait = folder.retries.first_wait_ms.to_i64()
+    let own_wait = folder.retries.first_wait_ms.to_u64()
     let tries_left = folder.retries.tries
     loop {
         let failure = match question() {
@@ -306,13 +309,31 @@ priv fn ask_while<T, E>(folder: Folder, question: () -> Result<T, E>, may_pass: 
             .Err(why) => why,
         }
         tries_left -= 1
-        if tries_left == 0 || !may_pass(failure) || std.tasks.scope_cancelled() { return .Err(failure) }
-        std.sys.Clock.sleep(std.time.millis(wait))
-        // A cancelled task is not woken.
+        if tries_left == 0 { return .Err(failure) }
+        let .Some(why) = reason(failure) else { return .Err(failure) }
+        let .Some(wait) = next_wait(folder.retries, own_wait, why) else { return .Err(failure) }
+        // A cancelled task is not woken, so it has to look by itself.
+        while wait > 0 && !std.tasks.scope_cancelled() {
+            let step = std.num.min(wait, 1_000)
+            std.sys.Clock.sleep(std.time.millis(step.to_i64()))
+            wait -= step
+        }
         if std.tasks.scope_cancelled() { return .Err(failure) }
-        wait *= 2
+        own_wait *= 2
     }
 }
+
+/// How many milliseconds to wait before the next try, and `.None` if there should be none.
+priv fn next_wait(retries: Folder.Retries, own_wait: u64, failure: Source.Error) -> Option<u64> {
+    if !passes(failure) { return .None }
+    if failure is .Busy { wait_s: .Some(asked), .. } && retries.server_wait is .UpTo(most) {
+        return if asked > most.to_u64() { .None } else { .Some(std.num.max(own_wait, asked * 1_000)) }
+    }
+    .Some(own_wait)
+}
+
+/// The folder for a question whose answer is not worth minutes.
+priv fn in_a_hurry(folder: Folder) -> Folder { Folder { retries: Folder.Retries { server_wait: .Ignored, ..folder.retries }, ..folder.clone() } }
 
 /// Sources come from anyone, so their answers are compared with what was asked for.
 priv fn fetch_checked(folder: Folder, file: Source.Place, known: Source.Described, range: Option<Source.Range>, want: u64) -> Vec<u8> needs { std.sys.Clock, Source } fails { Source.Error } {

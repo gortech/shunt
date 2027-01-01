@@ -9,6 +9,8 @@ priv enum Meanwhile {
 pub struct Trouble {
     times: u64 = 0
     why: Source.Error = .Busy { why: "busy" }
+    /// For every failure after the first one.
+    then: Option<Source.Error> = .None
     failed: u64 = 0
     asked: u64 = 0
     meanwhile: Meanwhile = .Nothing
@@ -44,25 +46,42 @@ priv fn hold_up(trouble: Shared<Mutex<Trouble>>, server: Shared<Mutex<Server>>) 
             return
         }
         t.failed += 1
-        fail t.why.clone()
+        fail if t.failed > 1 { t.then.clone() ?? t.why.clone() } else { t.why.clone() }
     }
 }
 
-priv layer Waits(waits: Shared<Mutex<Vec<i64>>>): std.sys.Clock needs { std.sys.Clock } {
-    fn sleep(d: std.time.Duration) { Shared.with_mutex(waits) { mut w => w.push(d.ns / 1_000_000) } }
+/// How long shunt has waited after each question. A cancelled task must notice it soon, so no single sleep is long.
+priv layer Waits(waits: Shared<Mutex<Vec<i64>>>, trouble: Shared<Mutex<Trouble>>): std.sys.Clock needs { std.sys.Clock } {
+    fn sleep(d: std.time.Duration) {
+        let asked = Shared.with_mutex(trouble) { mut t => t.asked }
+        assert d.ns <= 1_000_000_000
+        Shared.with_mutex(waits) { mut w =>
+            while w.len() < asked { w.push(0) }
+            w[asked - 1] += d.ns / 1_000_000
+        }
+    }
     ..
 }
+
+/// Adds up how long shunt has slept, in milliseconds.
+priv layer Slept(all: Shared<Mutex<i64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn sleep(d: std.time.Duration) { Shared.with_mutex(all) { mut ms => ms += d.ns / 1_000_000 } }
+    ..
+}
+
+priv fn asks_for(seconds: u64) -> Source.Error { .Busy { why: "busy", wait_s: .Some(seconds) } }
 
 priv fn asked_and_waited(folder: Folder, move plan: Trouble) -> (u64, Vec<i64>) needs { std.sys.Fs, std.sys.Clock } fails { Folder.Error } {
     let server = serving("f", "abcdef")
     defer Shared.release_mutex<Server>(move server)
+    let why = if plan.times > 1 { plan.then.clone() ?? plan.why.clone() } else { plan.why.clone() }
     let trouble = Shared.new_mutex<Trouble>(move plan)
     defer Shared.release_mutex<Trouble>(move trouble)
     let waits = Shared.new_mutex<Vec<i64>>([])
     defer Shared.release_mutex<Vec<i64>>(move waits)
-    provide { Waits(waits), Folders([folder.clone()]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
+    provide { Waits(waits, trouble), Folders([folder.clone()]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
         let failed = (try std.sys.Fs.exists("/data/f")).is_err()
-        assert Control.last_causes(9).len() == (if failed { 1 } else { 0 })
+        assert Control.last_causes(9).map({ cause => cause.why.clone() }) == (if failed { [Cause.Why.Source(why)] } else { [] })
     }
     (Shared.with_mutex(trouble) { mut t => t.asked }, Shared.with_mutex(waits) { mut w => w.clone() })
 }
@@ -130,6 +149,36 @@ test "shunt waits twice as long each time, and gives up after the last try" {
     }
 }
 
+test "shunt waits as long as a busy server asks, if the folder allows it" {
+    let tries = Folder.Retries { tries: 1 }
+    let short = Folder.Retries { server_wait: .UpTo(2) }
+    let off = Folder.Retries { server_wait: .Ignored }
+    let slow = Folder.Retries { first_wait_ms: 5_000 }
+    let cases: Vec<(Folder.Retries, Trouble, u64, Vec<i64>)> = [
+        (Folder.Retries {}, Trouble { times: 1, why: asks_for(50) }, 2, [50_000]),
+        (Folder.Retries {}, Trouble { times: 9, why: asks_for(50) }, 3, [50_000, 50_000]),
+        (Folder.Retries {}, Trouble { times: 2, why: asks_for(50), then: .Some(.Busy { why: "busy" }) }, 3, [50_000, 1_000]),
+        (Folder.Retries {}, Trouble { times: 1, why: asks_for(300) }, 2, [300_000]),
+        // More than the folder allows.
+        (Folder.Retries {}, Trouble { times: 1, why: asks_for(301) }, 1, []),
+        (Folder.Retries {}, Trouble { times: 1, why: asks_for(std.u64.MAX) }, 1, []),
+        (Folder.Retries {}, Trouble { times: 2, why: asks_for(1), then: .Some(asks_for(301)) }, 2, [1_000]),
+        (short, Trouble { times: 9, why: asks_for(2) }, 3, [2_000, 2_000]),
+        (short, Trouble { times: 9, why: asks_for(3) }, 1, []),
+        // Turned off, and no tries left.
+        (off, Trouble { times: 9, why: asks_for(60) }, 3, [500, 1_000]),
+        (tries, Trouble { times: 9, why: asks_for(10) }, 1, []),
+        // The server never makes a wait shorter.
+        (Folder.Retries {}, Trouble { times: 9, why: asks_for(0) }, 3, [500, 1_000]),
+        (slow, Trouble { times: 9, why: asks_for(7) }, 3, [7_000, 10_000]),
+    ]
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        for (retries, plan, asked, waits) in cases {
+            assert asked_and_waited(Folder { retries, ..data() }, plan.clone())? == (asked, waits.clone())
+        }
+    }
+}
+
 test "any other failure is not asked about again" {
     provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         for why in [Source.Error.Forbidden, .Changed, .NoSource, .BadAddress("x"), .BadReply("x"), .Refused("x"), .CannotList("x")] {
@@ -144,6 +193,42 @@ test "a number of tries that makes no sense stops the start" {
             let got = try asked_and_waited(Folder { retries: Folder.Retries { tries }, ..data() }, Trouble {})
             if good { assert got.is_ok() } else { assert got is .Err(error) && error.path == "/data" && error.why.contains("retries.tries") }
         }
+    }
+}
+
+test "a limit for the server's wait that makes no sense stops the start" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        for (most, good) in [(0u32, false), (1, true), (3_600, true), (3_601, false)] {
+            let got = try asked_and_waited(Folder { retries: Folder.Retries { server_wait: .UpTo(most) }, ..data() }, Trouble {})
+            if good { assert got.is_ok() } else { assert got is .Err(error) && error.path == "/data" && error.why.contains("retries.server_wait") }
+        }
+    }
+}
+
+/// The server has too much to do once it has made a change.
+priv layer Writer.ThenBusy(server: Shared<Mutex<Server>>): Writer needs { Writer } {
+    fn change(change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+        let now = Writer.change(change) catch { Writer.NotSent { why } => fail why, why => fail why }
+        break_with(server, .Some(asks_for(300)))
+        now
+    }
+    ..
+}
+
+test "what shunt only asks to remember a change better does not wait for a busy server" {
+    for what in ["date", "empty folder"] {
+        let server = serving_all([("a/f", "old")])
+        defer Shared.release_mutex<Server>(move server)
+        let all = Shared.new_mutex<i64>(0)
+        defer Shared.release_mutex<i64>(move all)
+        provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+            provide { Slept(all), Folders([Folder { data: .Kept, listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), Writer.ThenBusy(server), Remote } {
+                let _ = std.sys.Fs.stat("/data/a/f")?
+                if what == "date" { std.sys.write_text("/data/a/f", "new")? } else { std.sys.Fs.remove("/data/a/f")? }
+            }
+        }
+        assert at_source(server, "a/f") == (if what == "date" { Option<str>.Some("new") } else { .None })
+        assert "$what ${Shared.with_mutex(all) { mut ms => ms }}" == "$what 1500"
     }
 }
 
@@ -199,6 +284,62 @@ priv layer Source.Slow(done: Shared<Mutex<Vec<str>>>, when: str): Source, std.sy
 priv fn take_part(done: Shared<Mutex<Vec<str>>>, what: str, when: str) needs { std.sys.Clock } {
     Shared.with_mutex(done) { mut d => d.push(what.clone()) }
     if what == when { while !std.tasks.scope_cancelled() { std.sys.Clock.sleep(std.time.millis(1)) } }
+}
+
+priv layer Writer.Overloaded(done: Shared<Mutex<Vec<str>>>): Writer needs { Writer } {
+    fn change(_change: Writer.Change) -> Option<Source.Described> fails { Source.Error } {
+        Shared.with_mutex(done) { mut d => d.push("sent") }
+        fail asks_for(300)
+    }
+    ..
+}
+
+priv layer CancelledAtWait(done: Shared<Mutex<Vec<str>>>): std.sys.Clock needs { std.sys.Clock } {
+    fn sleep(_d: std.time.Duration) { take_part(done, "waited", "waited") }
+    ..
+}
+
+test "after a cancelled save, shunt neither sends it again nor waits once more" {
+    for can_look in [true, false] {
+        let server = serving_all([("f", "old")])
+        defer Shared.release_mutex<Server>(move server)
+        let done = Shared.new_mutex<Vec<str>>([])
+        defer Shared.release_mutex<Vec<str>>(move done)
+        provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server) } {
+            scope {
+                let saving: std.tasks.Task<bool, std.tasks.NoError> = fork {
+                    provide { CancelledAtWait(done), Writer.Overloaded(done), Remote } {
+                        let was_there = (try std.sys.Fs.stat("/data/f")).is_ok()
+                        if !can_look { break_with(server, .Some(asks_for(300))) }
+                        was_there && (try std.sys.write_text("/data/f", "new")).is_err()
+                    } catch { Folder.Error { .. } => false }
+                }
+                while (Shared.with_mutex(done) { mut d => d.len() }) < 2 { std.sys.Clock.sleep(std.time.millis(1)) }
+                std.tasks.CancelToken.cancel(std.tasks.scope_token())
+                assert std.tasks.Task.join_ok(move saving)
+            }
+        }
+        assert Shared.with_mutex(done) { mut d => d.clone() } == ["sent", "waited"]
+    }
+}
+
+test "a task that is cancelled while it waits for minutes ends soon" {
+    let server = serving("f", "abcdef")
+    defer Shared.release_mutex<Server>(move server)
+    let trouble = Shared.new_mutex<Trouble>(Trouble { times: 9, why: asks_for(300) })
+    defer Shared.release_mutex<Trouble>(move trouble)
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs, Folders([data()]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
+        let from = std.sys.Clock.now()
+        scope {
+            let reading: std.tasks.Task<bool, std.tasks.NoError> = fork { (try std.sys.Fs.exists("/data/f")).is_err() }
+            while (Shared.with_mutex(trouble) { mut t => t.asked }) == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+            std.tasks.CancelToken.cancel(std.tasks.scope_token())
+            assert std.tasks.Task.join_ok(move reading)
+        }
+        // It takes up to a second, and a busy computer can add to that.
+        assert std.sys.Clock.now() - from < 10_000_000_000
+    }
+    assert (Shared.with_mutex(trouble) { mut t => t.asked }) == 1
 }
 
 test "a cancelled task neither waits nor asks again" {

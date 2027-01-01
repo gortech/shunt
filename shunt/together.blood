@@ -77,7 +77,7 @@ priv fn packed(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, mo
         shipment.parts.push(move part)
     }
     if asked.is_empty() || !shipment.failed.is_empty() { return shipment }
-    let folder = most_patient(folders, shipment)
+    let folder = common_folder(folders, shipment)
     match try (ask_writer(folder) { => try Writer.large(shipment.list[0].file.source, samples) }) {
         .Ok(answers) if answers.len() != asked.len() => fail_all(mut shipment, .Source(.BadReply("the source did not say for each file whether it is large"))),
         .Ok(answers) => { for n in 0..asked.len() { if answers[n] { shipment.large.push((asked[n], samples[n].size)) } } },
@@ -182,7 +182,7 @@ priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut ship
     }
     if !shipment.failed.is_empty() { return held_back(folders, state, shipment) }
     let base: Option<str> = .None
-    let result = try (ask_writer(most_patient(folders, shipment)) { =>
+    let result = try (ask_writer(common_folder(folders, shipment)) { =>
         let answer = try Writer.change_together(shipment.list[0].file.source, shipment.parts, base)
         if answer is .Err(failure) && failure.base is .Some(state_there) { base = .Some(state_there.clone()) }
         answer
@@ -242,13 +242,22 @@ priv fn held_back(folders: CheckedFolders, state: Shared<Mutex<State>>, shipment
     [.Some(shipment.failed.lookup(i) ?? .Held("${shipment.list[first].path} did not arrive")) for i in 0..shipment.list.len()]
 }
 
-priv fn most_patient(folders: CheckedFolders, shipment: Shipment) -> Folder {
+/// One step can have files of several folders. It gets as many tries as the most patient one, but waits no longer for
+/// a busy server than each of them allows.
+priv fn common_folder(folders: CheckedFolders, shipment: Shipment) -> Folder {
     let best = shipment.list[0].folder
     for parcel in shipment.list { if folders.list[parcel.folder].retries.tries > folders.list[best].retries.tries { best = parcel.folder } }
-    folders.list[best].clone()
+    let folder = folders.list[best].clone()
+    for parcel in shipment.list {
+        folder.retries.server_wait = match (folder.retries.server_wait, folders.list[parcel.folder].retries.server_wait) {
+            (.UpTo(one), .UpTo(other)) => .UpTo(std.num.min(one, other)),
+            _ => .Ignored,
+        }
+    }
+    folder
 }
 
 /// Like [[ask_again]], for questions that fail with a [[Writer.Failure]].
 priv fn ask_writer<T>(folder: Folder, question: () -> Result<T, Writer.Failure>) -> T needs { std.sys.Clock } fails { Writer.Failure } {
-    ask_while(folder, question, { failure => is_passing(failure.why) })?
+    ask_while(folder, question, { failure => failure_in(failure.why) })?
 }

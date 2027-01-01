@@ -9,6 +9,8 @@ pub struct Writing {
     /// With such an answer, the connection is gone for good.
     is_cut_then: bool = false
     requests_to_refuse: u64 = 0
+    /// How long it asks to wait then.
+    wait_s: Option<u64> = .None
     broken: Map<str, Source.Error> = Map.new()
     ends_after: Option<u64> = .None
     before_next_change: Option<(str, Option<str>)> = .None
@@ -216,7 +218,7 @@ priv fn make_change(mut s: Server, change: Writer.Change) -> Option<Source.Descr
     if std.mem.take(mut s.writer.before_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
     if s.writer.requests_to_refuse > 0 {
         s.writer.requests_to_refuse -= 1
-        fail .Busy { why: "not now" }
+        fail .Busy { why: "not now", wait_s: s.writer.wait_s }
     }
     if s.writer.broken.lookup(name) is .Some(failure) { fail failure }
     if s.writer.ends_after is .Some(left) {
@@ -248,7 +250,7 @@ priv fn make_changes(mut s: Server, parts: Vec<Writer.Part>, base: Option<str>) 
     if std.mem.take(mut s.writer.before_next_change) is .Some((other, text)) { set_text(mut s, other, text) }
     if s.writer.requests_to_refuse > 0 {
         s.writer.requests_to_refuse -= 1
-        fail Writer.Failure { why: .Source(.Busy { why: "not now" }) }
+        fail Writer.Failure { why: .Source(.Busy { why: "not now", wait_s: s.writer.wait_s }) }
     }
     let state = "${s.writer.moves}"
     let todo: Vec<(str, Option<Vec<u8>>)> = []
@@ -344,12 +346,14 @@ test "a service that deletes without checking is refused only by a strict folder
 test "a start without a clear answer about the checks fails with the reason" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    for failure in [Source.Error.Busy { why: "too much to do" }, .Forbidden, .Unreachable("no route")] {
+    // Only some could go better the next time, so these are asked again. The last one wants more time than the folder allows.
+    let cases: Vec<(Source.Error, u64)> = [(.Busy { why: "too much to do" }, 3), (.Forbidden, 1), (.Unreachable("no route"), 3), (asks_for(300), 3), (asks_for(301), 1)]
+    for (failure, times) in cases {
         checking(server, .Err(failure.clone()))
+        Shared.with_mutex(server) { mut s => s.writer.asked.clear() }
         assert start_of(server, [Folder { writes: .Add, ..data() }]).contains("$failure")
+        assert Shared.with_mutex(server) { mut s => s.writer.asked.len() } == times
     }
-    // Only the first and the last could go better the next time, so they are asked again.
-    assert Shared.with_mutex(server) { mut s => s.writer.asked.len() } == 7
 }
 
 test "each folder is checked for its own level and tells it" {

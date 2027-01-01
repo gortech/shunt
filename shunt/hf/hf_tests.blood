@@ -349,13 +349,13 @@ test "only an answer about the file makes it missing or changed" {
     }
 }
 
-test "a question is repeated a few times, without a long wait" {
+test "a question is repeated a few times, after the time that Hugging Face asks for" {
     provide { std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
         provide { shunt.Folders([data()]), Source("hf", Config {}), shunt.Remote } {
             answer(reply(429, [("Retry-After", "50"), ("X-Error-Message", "too many")], ""))
             assert (try std.sys.Fs.exists("/data/f")).is_err()
             assert http.ClientStubCtrl.request_count() == 3
-            assert std.sys.Clock.now() < 5_000_000_000
+            assert std.sys.Clock.now() == 100_000_000_000
         }
     }
 }
