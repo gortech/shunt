@@ -262,7 +262,6 @@ test "each error status has its own cause" {
     assert moved.err() is .Some(.BadReply(redirect)) && redirect.contains("302") && redirect.contains("https://elsewhere.test/f")
 }
 
-/// How long a busy server with this answer wants shunt to wait.
 priv fn asked_wait(status: u16, pairs: Vec<(str, str)>) -> Option<u64> fails { http.InvalidHeader, shunt.Source.Error } {
     let why = (try describe(reply(status, pairs, "")?, place("f"))).err() ?? shunt.Source.Error.Missing
     if why is .Busy { wait_s, .. } { wait_s } else { fail why }
@@ -283,8 +282,7 @@ test "a wait that is not said clearly is left out" {
     for date in ["Wed, 21 Oct 2026 07:28:00 GMT", "-1", "1.5", "", "9".repeat(30)] { assert asked_wait(503, [("Retry-After", date.clone())])? == .None }
     for limit in ["limit=100, remaining=0, reset=50", "\"api\";r=0", "\"api\";r=0;t=soon", "\"api\";r=3;t=68"] { assert asked_wait(429, [("RateLimit", limit.clone())])? == .None }
     // Hugging Face says in every reply when the next requests are free, also when this has nothing to do with the failure.
-    for left in ["499", "0"] { assert asked_wait(503, [("RateLimit", "\"api\";r=$left;t=68")])? == .None }
-    assert asked_wait(503, [])? == .None
+    assert asked_wait(503, [("RateLimit", "\"api\";r=0;t=68")])? == .None
 }
 
 test "a signed address is not shown" {

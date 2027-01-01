@@ -200,7 +200,7 @@ priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut ship
         .Err(failure) => {
             if base is .Some(_) {
                 // Whatever a later try said, the earlier one can still have arrived.
-                fail_all(mut shipment, .MayHaveArrived(if failure.why is .Source(why) | .MayHaveArrived(why) { why.clone() } else { Source.Error.Changed }))
+                fail_all(mut shipment, .MayHaveArrived(failure_in(failure.why) ?? Source.Error.Changed))
             } else if failure.at is .Some(i) && i < shipment.list.len() { shipment.failed.insert(i, failure.why.clone()) } else { fail_all(mut shipment, failure.why) }
             return held_back(folders, state, shipment)
         },

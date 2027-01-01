@@ -63,7 +63,6 @@ priv layer Waits(waits: Shared<Mutex<Vec<i64>>>, trouble: Shared<Mutex<Trouble>>
     ..
 }
 
-/// Adds up how long shunt has slept, in milliseconds.
 priv layer Slept(all: Shared<Mutex<i64>>): std.sys.Clock needs { std.sys.Clock } {
     fn sleep(d: std.time.Duration) { Shared.with_mutex(all) { mut ms => ms += d.ns / 1_000_000 } }
     ..
