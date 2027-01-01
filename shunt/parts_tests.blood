@@ -246,6 +246,31 @@ test "without any answer to the end of an upload, nobody knows whether the file 
     }
 }
 
+test "a large file that a busy service does not take is given up without a long wait" {
+    for (why, arrives) in [(Source.Error.Forbidden, false), (asks_for(301), false), (asks_for(301), true)] {
+        let server = with_large("f", numbered(10 * TWO))
+        defer Shared.release_mutex<Server>(move server)
+        let all = Shared.new_mutex<i64>(0)
+        defer Shared.release_mutex<i64>(move all)
+        writing(server) { mut w =>
+            // The end of the upload, three tries to remove its parts, and the last question whether the file is there.
+            w.mishaps.insert(12, .Refused(why.clone()))
+            for n in 13..=15 { w.mishaps.insert(n, .Refused(asks_for(300))) }
+            if !arrives { w.mishaps.insert(16, .Refused(asks_for(301))) }
+        }
+        provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, Slept(all), Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+            let failed = unsent_after([.Write { path: "/data/f", at: 5, len: 1, byte: 250 }])?
+            // The service has kept the parts, so the last question can also end the upload.
+            if arrives { assert failed.is_empty() && bytes_at_source(server, "f")[5] == 250 && parts_left(server) == 0 } else {
+                let want = if why is .Forbidden { "Forbidden" } else { "Why.MayHaveArrived { 0: Error.Busy { why: busy, wait_s: Option.Some { value: 301 } } }" }
+                assert failed.len() == 1 && failed[0].contains(want) && parts_left(server) == 1
+            }
+        }
+        // Also other tasks that wait for their turn sleep a little.
+        assert (Shared.with_mutex(all) { mut ms => ms }) < 10_000
+    }
+}
+
 test "parts that are sent at the same time do not each download the whole file" {
     let server = with_large("f", numbered(20 * TWO))
     defer Shared.release_mutex<Server>(move server)

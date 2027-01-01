@@ -209,17 +209,21 @@ test "a file can take the place of a folder only if the commit empties it" {
 test "an answer to a commit says whether it can have been made" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), Source("hf", with_token("s3cret")) } {
         let cases: Vec<(http.StubReply, shunt.Cause.Why, bool)> = [
-            (said(412, "", "parent"), .Source(.Busy("status 412, another change of this branch came first")), false),
-            (said(409, "", "parent"), .Source(.Busy("status 409, another change of this branch came first")), false),
-            (said(429, "", "slow s3cret"), .Source(.Busy("status 429, slow ...")), false),
+            (said(412, "", "parent"), .Source(.Busy { why: "status 412, another change of this branch came first" }), false),
+            (said(409, "", "parent"), .Source(.Busy { why: "status 409, another change of this branch came first" }), false),
+            (said(429, "", "slow s3cret"), .Source(.Busy { why: "status 429, slow ..." }), false),
+            (reply(412, [("Retry-After", "60")], ""), .Source(.Busy { why: "status 412, another change of this branch came first", wait_s: .Some(60) }), false),
+            (reply(429, [("RateLimit", "\"api\";r=0;t=55")], ""), .Source(.Busy { why: "status 429, no reason given", wait_s: .Some(55) }), false),
+            (reply(503, [("Retry-After", "60")], ""), .MayHaveArrived(.Busy { why: "status 503, no reason given", wait_s: .Some(60) }), true),
+            (reply(524, [("Retry-After", "60")], ""), .MayHaveArrived(.Busy { why: "status 524", wait_s: .Some(60) }), true),
             (said(401, "", "who"), .Source(.Refused("status 401, who")), false),
             (said(403, "", "no"), .Source(.Forbidden), false),
             (said(400, "BadThing", "why s3cret"), .Source(.Refused("status 400, BadThing: why ...")), false),
             (reply(307, [("Location", "/x?a=b")], ""), .Source(.BadReply("status 307, a redirect to /x?...")), false),
-            (said(500, "", "broken"), .MayHaveArrived(.Busy("status 500, broken")), true),
-            (said(504, "", ""), .MayHaveArrived(.Busy("status 504, no reason given")), true),
-            (said(408, "", ""), .MayHaveArrived(.Busy("status 408, no reason given")), true),
-            (said(524, "", ""), .MayHaveArrived(.Busy("status 524")), true),
+            (said(500, "", "broken"), .MayHaveArrived(.Busy { why: "status 500, broken" }), true),
+            (said(504, "", ""), .MayHaveArrived(.Busy { why: "status 504, no reason given" }), true),
+            (said(408, "", ""), .MayHaveArrived(.Busy { why: "status 408, no reason given" }), true),
+            (said(524, "", ""), .MayHaveArrived(.Busy { why: "status 524" }), true),
             (.Err { kind: .Transport { detail: "cut" } }, .MayHaveArrived(.Unreachable("CUT")), true),
             (reply(200, [], "<html>"), .MayHaveArrived(.Unreachable("the answer to the commit cannot be read")), true),
             (reply(200, [], "{\"commitOid\":\"x\"}"), .MayHaveArrived(.Unreachable("the answer to the commit cannot be read")), true),
@@ -242,7 +246,7 @@ test "an answer to a commit says whether it can have been made" {
         on("${API}revision/main?expand%5B%5D=sha", reply(200, [], "{\"sha\":\"$OLD\"}"))
         on("${API}paths-info/$OLD", reply(200, [], "[]"))
         on("${API}paths-info/$NEW", said(429, "", "slow"))
-        assert change([part("a", hello(), .None)], .None) == .Err(shunt.Writer.Failure { why: .MayHaveArrived(.Busy("status 429, slow")), base: .Some(OLD) })
+        assert change([part("a", hello(), .None)], .None) == .Err(shunt.Writer.Failure { why: .MayHaveArrived(.Busy { why: "status 429, slow" }), base: .Some(OLD) })
     }
 }
 

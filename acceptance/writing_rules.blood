@@ -15,6 +15,8 @@ pub enum Trouble {
     /// The key is wrong from now on.
     Refused
     Busy(u16)
+    /// It refuses with the status 429, and wants the program to wait for so many seconds.
+    BusyFor(u64)
     /// The change is made, and then the connection breaks.
     LostAnswer
     /// The same, and there is no connection from then on.
@@ -89,6 +91,7 @@ priv fn after_changes(asks_first: bool, strict: bool) -> Vec<(str, Trouble, str,
         // service does not check before deleting, shunt looks first. So nothing was sent.
         out.push((op.clone(), .NoConnection, if op != "delete" || asks_first || !strict { "Unreachable" } else { "nobody knows" }, left.clone()))
         for status in [409u16, 429, 500, 503] { out.push((op.clone(), .Busy(status), if asks_first && status >= 500 { "nobody knows" } else { "Busy $status" }, left.clone())) }
+        for seconds in [7u64, 301] { out.push((op.clone(), .BusyFor(seconds), "Busy 429 for $seconds", left.clone())) }
     }
     out
 }

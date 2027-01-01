@@ -384,10 +384,10 @@ priv fn commit(token: str, places: Vec<Place>, parts: Vec<shunt.Writer.Part>, to
     let reply = shunt.https.send_change(move request, 60_000 + todo.len() * 1_000) catch {
         why => fail if why is .Unreachable(_) | .BadReply(_) { unsure(parent, why) } else { for_all(why) }
     }
-    if reply.status is 409 | 412 { fail for_all(.Busy("status ${reply.status}, another change of this branch came first")) }
+    if reply.status is 409 | 412 { fail for_all(shunt.https.busy(reply, "status ${reply.status}, another change of this branch came first")) }
     let is_unsure = reply.status >= 500 || reply.status == 408
     refusal_of_change(reply, token) catch { why => fail if is_unsure { unsure(parent, why) } else { for_all(why) } }
-    if is_unsure { fail unsure(parent, .Busy("status ${reply.status}")) }
+    if is_unsure { fail unsure(parent, shunt.https.busy(reply, "status ${reply.status}")) }
     if reply.status != 200 { shunt.https.check(reply, 200) catch { why => fail for_all(why) } }
     let made = decoded_reply<Made>(reply, "") catch { _ => Made { commit: "" } }
     if !is_whole(made.commit) { fail unsure(parent, .Unreachable("the answer to the commit cannot be read")) }

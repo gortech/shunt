@@ -7,15 +7,15 @@ priv fn told() -> Vec<str> needs { Control } {
 test "a program learns why a file failed, and what failed last" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    Shared.with_mutex(server) { mut s => s.refuses.insert("a.db", .Busy("status 503")) }
+    Shared.with_mutex(server) { mut s => s.refuses.insert("a.db", .Busy { why: "status 503", wait_s: .Some(400) }) }
     provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         assert told().is_empty()
         assert std.sys.Fs.read_text("/data/f")? == "abc"
         assert Control.why("/data/f") is .None
         assert kind_of(try std.sys.Fs.read("/data/a.db")) is .Some(_)
         assert !std.sys.Fs.exists("/data/a.db-journal")?
-        assert told() == ["exists /data/a.db-journal Why.Source { 0: Error.Missing }", "read /data/a.db Why.Source { 0: Error.Busy { 0: status 503 } }"]
-        assert Control.why("/data/a.db") is .Some(Cause { why: .Source(.Busy(_)), .. })
+        assert told() == ["exists /data/a.db-journal Why.Source { 0: Error.Missing }", "read /data/a.db Why.Source { 0: Error.Busy { why: status 503, wait_s: Option.Some { value: 400 } } }"]
+        assert Control.why("/data/a.db") is .Some(Cause { why: .Source(.Busy { .. }), .. })
         assert Control.last_causes(1).len() == 1
         assert Control.last_causes(0).is_empty()
         Shared.with_mutex(server) { mut s => s.refuses.insert("a.db", .Forbidden) }

@@ -117,7 +117,8 @@ priv fn drawn_mishaps(mut d: Drawing, act: Act) -> Vec<Mishap> {
     let out: Vec<Mishap> = []
     // A set that fails for a moment only is what makes the rest interesting.
     let publishes = act is .Publish | .Again
-    if one_in(mut d, 3) != !publishes { return out }
+    // Most pieces are already there, so few of them send a request that could fail.
+    if one_in(mut d, 3) != !(publishes || act is .Piece { .. }) { return out }
     let paths = paths_of(act)
     for _ in 0..1 + number_below(mut d, 2) {
         let path = if paths.is_empty() { drawn_path(mut d) } else { paths[number_below(mut d, paths.len())].clone() }
@@ -125,7 +126,8 @@ priv fn drawn_mishaps(mut d: Drawing, act: Act) -> Vec<Mishap> {
             0 => .NeverArrives
             1 => .LosesAnswer
             2 => .CutsAnswer
-            3 => .Busy
+            // The longest wait that shunt accepts, and one that is too long.
+            3 => match number_below(mut d, 3) { 0 => .BusyFor(300), 1 => .BusyFor(301), _ => .Busy }
             4 => .Late
             _ => .Other { name: name_at_server(mut d, path), content: if one_in(mut d, 3) { .None } else { .Some(drawn_content(mut d)) } }
         }
@@ -182,6 +184,7 @@ pub fn not_tried(kind: str, counts: Map<str, u64>) -> Vec<str> {
     }
     for op in ops { for fate in [Fate.AfterOther, .NeverArrived, .AnswerLost, .AnswerCut, .WasBusy] { expected.push("$fate: $op") } }
     if kind != "site" { for op in ["save", "copy", "rename", "delete", "publish", "again"] { expected.push("${Fate.WasLate}: $op") } }
+    for seconds in [300u64, 301] { expected.push("busy for $seconds seconds") }
     ops.push("piece")
     for op in ops { for how in ["worked", "failed"] { expected.push("$op $how") } }
     expected.filter { what => (counts.lookup(what) ?? 0) == 0 }

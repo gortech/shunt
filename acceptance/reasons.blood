@@ -26,7 +26,7 @@ priv fn explains(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act: Act, p
     if paths.is_empty() && !path.is_empty() { paths.push(path.clone()) }
     let level: Option<shunt.Folder.Level> = if path.is_empty() { .None } else { .Some(m.folders[placed(m.folders, path).0].writes) }
     // With the rest of a set, a file keeps its reason as long as nobody can say more.
-    if m.earlier.causes.any({ cause => cause.path == path && cause.why == why }) && ((why is .MayHaveArrived(_) && is_disturbed(m, h, scene)) || (why is .Source(.Unreachable(_) | .Busy(_) | .BadReply(_)) && (has_met(scene, without_answer()) || has_met(scene, [.WasBusy])))) { return true }
+    if m.earlier.causes.any({ cause => cause.path == path && cause.why == why }) && ((why is .MayHaveArrived(_) && is_disturbed(m, h, scene)) || (why is .Source(.Unreachable(_) | .Busy { .. } | .BadReply(_)) && (has_met(scene, without_answer()) || has_met(scene, [.WasBusy])))) { return true }
     match why {
         .Source(failure) => explains_failure(m, h, scene, act, paths, failure),
         // The change was sent, and nobody has said what became of it.
@@ -67,7 +67,7 @@ priv fn explains_failure(m: Memory, h: Map<str, Vec<Version>>, scene: Scene, act
         // shunt tries again. A busy server uses up the same tries, and at Hugging Face a commit by anybody else.
         .Unreachable(_) => has_met(scene, without_answer()) && (act is .Piece { .. } || has_used_all_tries(m, scene, paths)),
         // At Hugging Face, a commit by anybody else comes first.
-        .Busy(_) => has_met(scene, [.WasBusy]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),
+        .Busy { wait_s, .. } => scene.asked.any({ one => one.fates.contains(.WasBusy) && one.wait_s == wait_s }) || (m.kind == "hub" && wait_s is .None && scene.asked.any { one => one.fates.contains(.AfterOther) }),
         .BadReply(_) => m.odd is .CopiesWholeFiles | .FinishesAnyway || has_met(scene, [.AnswerCut]) || (m.kind == "hub" && scene.asked.any { one => one.fates.contains(.AfterOther) }),
         .CannotList(_) => paths.any { path => is_in_the_way(m, h, path) },
         .Forbidden | .Refused(_) | .BadAddress(_) | .NoSource => false,

@@ -94,8 +94,8 @@ match shunt.publish(move changes) {
   Running the work again does not upload them twice.
 - The small files of a commit must fit into memory together. Hugging Face advises at most 50 to 100 files in one commit.
   With hundreds of large ones, the commit can take too long. Split them into several sets.
-- For a large set, use `retries: shunt.Folder.Retries { tries: 10 }`. Hugging Face refuses requests for some minutes when
-  there were too many.
+- After too many requests, Hugging Face refuses more for some minutes, and says for how long. shunt
+  [waits until then](websites.md), so reading many files or publishing a large set can take longer.
 - `MayHaveArrived` means here that the commit got no answer, and that shunt could not find out whether it was made.
   After a set, [publish the rest again](writing.md#sending-the-rest): it sends only what is not there.
 - shunt cannot upload large files to repositories that take them only over Xet, Hugging Face's newer storage. The reason

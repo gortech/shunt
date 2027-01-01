@@ -137,7 +137,7 @@ test "a change that was refused says why" {
     for (status, want) in [(412u16, shunt.Source.Error.Changed), (403, .Forbidden), (404, .Missing), (201, .BadReply("status 201, not 200"))] {
         assert changed(reply(status, [], "")?) == .Err(want.clone())
     }
-    for status in [409u16, 429, 503] { assert changed(reply(status, [], "")?) is .Err(.Busy(_)) }
+    for status in [409u16, 429, 503] { assert changed(reply(status, [], "")?) is .Err(.Busy { .. }) }
 }
 
 test "a change has no total time limit, and more time for a larger body" {
@@ -254,12 +254,35 @@ test "each error status has its own cause" {
         assert fetched.err() == .Some(cause.clone())
     }
     for status in [408u16, 425, 429, 500, 502, 503, 504] {
-        assert (try describe(reply(status, [], "")?, place("f"))).err() == .Some(.Busy("status $status"))
+        assert (try describe(reply(status, [], "")?, place("f"))).err() == .Some(.Busy { why: "status $status" })
     }
     let broken = try fetch(reply(501, [], "")?, .None, .None)
     assert broken.err() is .Some(.BadReply(server)) && server.contains("501")
     let moved = try describe(reply(302, [("Location", "https://elsewhere.test/f")], "")?, place("f"))
     assert moved.err() is .Some(.BadReply(redirect)) && redirect.contains("302") && redirect.contains("https://elsewhere.test/f")
+}
+
+priv fn asked_wait(status: u16, pairs: Vec<(str, str)>) -> Option<u64> fails { http.InvalidHeader, shunt.Source.Error } {
+    let why = (try describe(reply(status, pairs, "")?, place("f"))).err() ?? shunt.Source.Error.Missing
+    if why is .Busy { wait_s, .. } { wait_s } else { fail why }
+}
+
+test "a busy server can say how long to wait" {
+    let many: Vec<(u16, Vec<(str, str)>, u64)> = [
+        (429, [("Retry-After", "50")], 50), (503, [("Retry-After", "50")], 50), (503, [("Retry-After", "0")], 0),
+        (429, [("RateLimit", "\"api\";r=0;t=55")], 55), (429, [("RateLimit", "\"api\" ; r = 0 ; t = 55")], 55),
+        (429, [("RateLimit", "\"api\";r=0;t=5, \"resolvers\";r=0;t=50, \"pages\";r=9;t=200")], 50),
+        (429, [("Retry-After", "10"), ("RateLimit", "\"api\";r=0;t=55")], 55), (429, [("Retry-After", "60"), ("RateLimit", "\"api\";r=0;t=55")], 60),
+    ]
+    for (status, pairs, want) in many { assert asked_wait(status, pairs)? == .Some(want) }
+    assert changed(reply(409, [("Retry-After", "50")], "")?) is .Err(.Busy { wait_s: .Some(50), .. })
+}
+
+test "a wait that is not said clearly is left out" {
+    for date in ["Wed, 21 Oct 2026 07:28:00 GMT", "-1", "1.5", "", "9".repeat(30)] { assert asked_wait(503, [("Retry-After", date.clone())])? == .None }
+    for limit in ["limit=100, remaining=0, reset=50", "\"api\";r=0", "\"api\";r=0;t=soon", "\"api\";r=3;t=68"] { assert asked_wait(429, [("RateLimit", limit.clone())])? == .None }
+    // Hugging Face says in every reply when the next requests are free, also when this has nothing to do with the failure.
+    assert asked_wait(503, [("RateLimit", "\"api\";r=0;t=68")])? == .None
 }
 
 test "a signed address is not shown" {

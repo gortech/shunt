@@ -9,7 +9,7 @@
 | `data` | `.Newest`: the source is asked at every open | `.Kept`, `.Recording("data.lock")` or `.Locked("data.lock")`: see [working offline](offline.md) |
 | `forbidden_is_missing` | `false` | `true`: "forbidden" means "not found", as on S3 buckets that cannot be listed |
 | `listing` | `false` | `true`: the folder and the folders inside it can be listed: see [finding files](#finding-files) |
-| `retries` | up to 3 tries, with waits of 0.5 and 1 second | such as `shunt.Folder.Retries { tries: 5, first_wait_ms: 1000 }`: see [retries](websites.md) |
+| `retries` | up to 3 tries, with waits of 0.5 and 1 second, or as long as a busy server asks, up to 300 seconds | such as `shunt.Folder.Retries { tries: 5, server_wait: .UpTo(10) }`: see [retries](websites.md) |
 | `writes` | `.Nothing` | `.Add`, `.Replace` or `.Delete`: see [writing](writing.md) |
 | `strict` | `true` | `false`: see [deleting on services like MinIO](writing.md#deleting-on-services-like-minio) |
 

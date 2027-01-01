@@ -88,7 +88,7 @@ test "a new date is taken over without a download" {
 
 test "when refreshing fails, the program learns why and keeps what it had" {
     for folder in remembering() {
-        for why in [Source.Error.Forbidden, .Busy("much to do"), .Unreachable("gone"), .Refused("a wrong key"), .BadReply("odd")] {
+        for why in [Source.Error.Forbidden, .Busy { why: "much to do" }, .Unreachable("gone"), .Refused("a wrong key"), .BadReply("odd")] {
             for later in [false, true] {
                 // Pieces are not downloaded while refreshing.
                 if later && folder.fetch is .Pieces { continue }

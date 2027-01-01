@@ -244,7 +244,8 @@ priv fn on_the_way(place: World.Place, s: World.State, req: http.ClientRequest) 
     match s.now {
         .NoConnection => return .Answer(cut_off()),
         .BreaksOff => return .Answer(.BodyErr { status: 200, kind: .BodyRead { detail: "cut" } }),
-        .Busy(status) => return .Answer(said(status, [], "")),
+        .Busy(status) => return .Answer(overloaded(kind, status, .None)),
+        .BusyFor(seconds) => return .Answer(overloaded(kind, 429, .Some(seconds))),
         .Refused => return .Send(with_wrong_key(kind, req)),
         .NotAllowed => if !asks_below_f { return .Answer(not_allowed(kind)) },
         .GoneAndHidden => if !asks_below_f && !(kind == "s3" && is_listing(kind, req)) { return .Answer(not_allowed(kind)) },
@@ -261,7 +262,8 @@ priv fn on_the_way(place: World.Place, s: World.State, req: http.ClientRequest) 
         .SavedAndCut if is_content(kind, req) => .Answer(cut_off()),
         .Refused if is_change => .Send(with_wrong_key(kind, req)),
         .MayNotWrite if is_change => .Answer(not_allowed(kind)),
-        .Busy(status) if is_change && is_for_others(kind, req.url) => .Answer(said(status, [], "")),
+        .Busy(status) if is_change && is_for_others(kind, req.url) => .Answer(overloaded(kind, status, .None)),
+        .BusyFor(seconds) if is_change && is_for_others(kind, req.url) => .Answer(overloaded(kind, 429, .Some(seconds))),
         _ => .Send(req.clone()),
     }
 }

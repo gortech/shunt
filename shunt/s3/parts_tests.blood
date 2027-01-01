@@ -93,7 +93,7 @@ test "what stops a part is told apart" {
             (refusal(400, "InvalidRange"), .Refused("InvalidRange")),
             // A service can say that all is well, and report the error afterwards.
             (refusal(200, "PreconditionFailed"), .Changed),
-            (refusal(200, "InternalError"), .Busy("status 503, InternalError")),
+            (refusal(200, "InternalError"), .Busy { why: "status 503, InternalError" }),
             (refusal(200, "SomethingNew"), .Refused("SomethingNew")),
             (reply(200, [], "<CopyPartResult></CopyPartResult>"), .BadReply("the service gave the part no ETag")),
         ] {

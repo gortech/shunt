@@ -143,11 +143,11 @@ test "what stops a change is told apart, and never shows the token" {
             for (next, want) in [
                 (said(412, "At least one of the pre-conditions you specified did not hold.")[0].clone(), shunt.Source.Error.Changed),
                 (said(404, GONE)[0].clone(), .Changed),
-                (said(409, "conflict")[0].clone(), .Busy("status 409, another change of this file is under way")),
+                (said(409, "conflict")[0].clone(), .Busy { why: "status 409, another change of this file is under way" }),
                 (said(403, NOT_ALLOWED)[0].clone(), .Forbidden),
                 (said(403, held)[0].clone(), .Refused("status 403, ${std.text.replace(held, "t0p-s3cret", "...")}")),
                 (said(404, NO_BUCKET)[0].clone(), .Refused("status 404, $NO_BUCKET")),
-                (said(503, "later")[0].clone(), .Busy("status 503, later")),
+                (said(503, "later")[0].clone(), .Busy { why: "status 503, later" }),
             ] {
                 answer(next.clone())
                 assert make(change.clone()) == .Err(want.clone())

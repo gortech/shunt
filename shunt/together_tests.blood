@@ -73,7 +73,7 @@ test "when one file of a step cannot be sent, none is, and the others name it" {
             }
             let failed = published(move changes, move result)?
             let b = if what is "refused" | "large and refused" { "not this one" } else { "changed" }
-            let want: Vec<str> = if what == "unreachable" { names.map { name => "/data/$name: Why.Source { 0: Error.Busy { 0: not now } }" } } else { ["/data/a: held", "/data/b: $b", "/data/c: held"] }
+            let want: Vec<str> = if what == "unreachable" { names.map { name => "/data/$name: Why.Source { 0: Error.Busy { why: not now, wait_s: Option.None } }" } } else { ["/data/a: held", "/data/b: $b", "/data/c: held"] }
             assert "$what: $failed" == "$what: $want"
             assert steps_done(server).is_empty() && at_source(server, "a") == .Some("old a")
         }
@@ -158,7 +158,7 @@ priv layer Writer.Meanwhile(server: Shared<Mutex<Server>>, what: str): Writer ne
         }
         if what == "busy, then deleted" && base is .Some(_) && at_source(server, "new") is .Some(_) {
             elsewhere(server, "new", .None)
-            fail Writer.Failure { why: .Source(.Busy("too many requests")) }
+            fail Writer.Failure { why: .Source(.Busy { why: "too many requests" }) }
         }
         Writer.change_together(source, parts, base)?
     }
@@ -174,29 +174,45 @@ test "once an answer was lost, only the source can say that a change did not arr
         provide { Writer.Refusing(server) } {
             provide { Remote } {
                 assert (try std.sys.write_text("/data/a", "mine")).is_err()
-                assert why_not("/data/a") == .Some(.MayHaveArrived(.Busy("too many requests")))
+                assert why_not("/data/a") == .Some(.MayHaveArrived(.Busy { why: "too many requests" }))
             }
         }
     }
 }
 
-test "folders of one place share the most patient setting" {
-    let server = serving_all([])
-    defer Shared.release_mutex<Server>(move server)
-    let folders = three_folders(server)
-    folders[1].retries.tries = 1
-    writing(server) { mut w => w.requests_to_refuse = 2 }
-    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders(folders), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
-        let changes = start()
-        let result = provide { Unsent(changes.inside()) } { try { for path in ["/repo/a", "/repo2/b"] { std.sys.write_text(path, "x")? } } }
-        assert published(move changes, move result)? == [] && all_files(server) == "a=x b=x"
+test "folders of one place share the most tries and the strictest limit for waiting" {
+    // `/repo` has one try, and `/repo2` three.
+    let cases: Vec<(Folder.ServerWait, Folder.ServerWait, u64, bool, i64)> = [
+        (.UpTo(300), .UpTo(300), 50, true, 100_000), (.UpTo(300), .Ignored, 50, true, 1_500), (.Ignored, .UpTo(300), 50, true, 1_500),
+        (.UpTo(300), .UpTo(10), 50, false, 0), (.UpTo(10), .UpTo(300), 50, false, 0),
+    ]
+    for (one, other, asked, arrives, slept) in cases {
+        let server = serving_all([])
+        defer Shared.release_mutex<Server>(move server)
+        let all = Shared.new_mutex<i64>(0)
+        defer Shared.release_mutex<i64>(move all)
+        let folders = three_folders(server)
+        folders[1].retries = Folder.Retries { tries: 1, server_wait: one }
+        folders[2].retries.server_wait = other
+        writing(server) { mut w =>
+            w.requests_to_refuse = 2
+            w.wait_s = .Some(asked)
+        }
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Fixed, Slept(all), Folders(folders), Source.Scripted(server), Writer.Scripted(server), Remote } {
+            let changes = start()
+            let result = provide { Unsent(changes.inside()) } { try { for path in ["/repo/a", "/repo2/b"] { std.sys.write_text(path, "x")? } } }
+            let failed = published(move changes, move result)?
+            assert failed.is_empty() == arrives && all_files(server) == (if arrives { "a=x b=x" } else { "" })
+            if !arrives { assert "$failed".contains("wait_s: Option.Some { value: 50 }") }
+        }
+        assert Shared.with_mutex(all) { mut ms => ms } == slept
     }
 }
 
 /// Refuses every call but the first one.
 priv layer Writer.Refusing(server: Shared<Mutex<Server>>): Writer needs { Writer } {
     fn change_together(source: str, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } {
-        if base is .Some(_) { fail Writer.Failure { why: .Source(.Busy("too many requests")) } }
+        if base is .Some(_) { fail Writer.Failure { why: .Source(.Busy { why: "too many requests" }) } }
         Writer.change_together(source, parts, base)?
     }
     ..

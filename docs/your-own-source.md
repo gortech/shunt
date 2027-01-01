@@ -20,6 +20,8 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
   notice that one is missing.
 - [When something fails](errors.md#when-something-fails) tells which failure to answer. `Busy` and `Refused` say nothing about the
   file, and never answer `Missing` for them.
+- If a busy source says how long to wait, answer with `.Busy { why: "too many requests", wait_s: .Some(30) }`, and shunt waits
+  for so many seconds. Otherwise, `.Busy { why: "too many requests" }` is enough.
 - If the source works over HTTP, use the functions in [shunt/https/requests.blood](../shunt/https/requests.blood). They send
   the requests and check that a reply holds exactly the bytes that were asked for. All packages here use them.
 - If the source itself uses `std.sys.Fs`, install it in a `provide` outside the one with `shunt.Remote`, and
