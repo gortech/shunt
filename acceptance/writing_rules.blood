@@ -19,11 +19,17 @@ pub enum Trouble {
     LostAnswer
     /// The same, and there is no connection from then on.
     LostForGood
+    /// The connection breaks at every change, and the server gets the changes only when this trouble is over.
+    Late
     NoConnection
 }
 
 pub const THEIRS: str = "from another program"
 pub const MINE: str = "from this program"
+
+priv fn folder_for_rules(source: str, address: str, strict: bool, data: shunt.Folder.Data) -> shunt.Folder {
+    shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), writes: .Delete, strict, data: data.clone(), retries: shunt.Folder.Retries { tries: 2 } }
+}
 
 /// The rules for changes that this source breaks, one per line. No line means that all is well.
 ///
@@ -37,7 +43,7 @@ pub fn broken_writing_rules(source: str, address: str, asks_first: bool, strict:
             if trouble is .SavedAndCut && !(which is .Newest) { continue }
             let name = if op == "add" { "n" } else { "f" }
             World.reset()
-            let folder = shunt.Folder { path: "/data", source: source.clone(), address: address.clone(), writes: .Delete, strict, data: which.clone(), retries: shunt.Folder.Retries { tries: 2 } }
+            let folder = folder_for_rules(source, address, strict, which)
             let how = "$op, $trouble, ${data_name(which)}"
             provide { std.sys.MemFs } {
                 provide { shunt.FolderList = shunt.Folders([folder]), shunt.Remote } {

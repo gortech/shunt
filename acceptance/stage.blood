@@ -28,6 +28,8 @@ pub enum Trick {
     /// The server does what it was asked, and nobody hears of it.
     LosesAnswer
     CutsAnswer
+    /// A change reaches the server only after the step, and nobody hears of it. All other requests are answered.
+    Late
     Busy
     /// Just before, another program saves this file, or deletes it.
     Other { name: str, content: Option<Content> }
@@ -49,7 +51,19 @@ pub enum Fate {
     NeverArrived
     AnswerLost
     AnswerCut
+    WasLate
     WasBusy
+}
+
+/// What leaves shunt without an answer.
+priv fn without_answer() -> Vec<Fate> { [.NeverArrived, .AnswerLost, .AnswerCut, .WasLate] }
+
+/// A request that has reached the server after its step.
+pub struct Arrival {
+    /// The moments when shunt has sent it, and when it came.
+    pub sent: u64
+    pub came: u64
+    pub about: Vec<str>
 }
 
 /// A request of shunt.
@@ -79,6 +93,10 @@ pub struct Stage {
     /// For the requests from number `first` in `asked` on.
     pub mishaps: Vec<Mishap> = []
     pub first: u64 = 0
+    /// Requests that are still on their way, with the moment when each was sent.
+    priv late: Vec<(u64, http.ClientRequest)> = []
+    /// Those that have come since the last step.
+    pub arrivals: Vec<Arrival> = []
     /// What the server calls the newest version of each file, to see what a request has changed.
     priv marks: Map<str, u64> = Map.new()
 }
@@ -87,6 +105,17 @@ pub struct Stage {
 pub fn begin_step(mut s: Stage, move mishaps: Vec<Mishap>) {
     s.mishaps = move mishaps
     s.first = s.asked.len()
+}
+
+/// After a step, the server gets what is still on its way, in the order in which it was sent.
+pub fn end_step(mut s: Stage) {
+    s.arrivals = []
+    for (sent, req) in std.mem.take(mut s.late) {
+        s.moment += 1
+        let _ = answer_of_server(mut s, req)
+        witness(mut s, .Shunt)
+        s.arrivals.push(Arrival { sent, came: s.moment, about: names_in(s.kind, req) })
+    }
 }
 
 /// Another program saves this file, or deletes it.
@@ -149,6 +178,10 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
     if now.any({ mishap => mishap.trick is .NeverArrives }) {
         fates.push(.NeverArrived)
         reply = .Some(cut_off())
+    } else if can_be_late(s.kind, req) && now.any({ mishap => mishap.trick is .Late }) {
+        s.late.push((s.moment, req.clone()))
+        fates.push(.WasLate)
+        reply = .Some(cut_off())
     } else if now.any({ mishap => mishap.trick is .Busy }) {
         fates.push(.WasBusy)
         reply = .Some(said(503, [], ""))
@@ -168,6 +201,11 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
     s.asked.push(Asked { moment: s.moment, what: in_brief(req), is_change, about: names_in(s.kind, req), fates })
     told
 }
+
+/// At Hugging Face, only a commit changes what others see.
+priv fn is_for_others(kind: str, what: str) -> bool { kind != "hub" || what.contains("/commit/") }
+
+priv fn can_be_late(kind: str, req: http.ClientRequest) -> bool { is_change(kind, req) && is_for_others(kind, req.url) }
 
 priv fn answer_of_server(mut s: Stage, req: http.ClientRequest) -> http.StubReply {
     match s.kind {

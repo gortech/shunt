@@ -44,7 +44,7 @@ priv fn after_steps(fetch: Folder.Fetch, steps: str, together: bool = false) -> 
             }
             said = if result.is_ok() { "arrived" } else { reason(why_not("/data/f") ?? .Exists) }
             if step == "publish" {
-                let failed = not_arrived(try publish(Changes { set: sets.pop() ?? 0 }))
+                let failed = not_arrived(publish(Changes { set: sets.pop() ?? 0 }))
                 if !failed.is_empty() { said = reason(failed[0].why) }
             }
             if step == "publish" || (step is "save" | "delete" && set == 0) { assert (Shared.with_mutex(server) { mut s => s.writer.moves > before }) == (said == "arrived") }

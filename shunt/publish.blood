@@ -18,13 +18,14 @@ priv struct Unit {
     after: Vec<u64>
 }
 
-/// The changes of a set that was published, deletions last, and the order in which they are sent.
+/// The changes of a set that is published, deletions last, and the order in which they are sent.
 priv struct Departures {
     list: Vec<Departure>
     leaving: Set<str>
     units: Vec<Unit>
     /// For each step, the units that are sent at the same time.
     steps: Vec<Vec<u64>>
+    /// Why nothing can be sent.
     failed: Vec<Cause>
 }
 
@@ -39,12 +40,19 @@ priv fn start_in(state: Shared<Mutex<State>>, parent: u64) -> u64 needs { std.sy
     }
 }
 
-/// Whatever still uses this set, which is no longer in the state, gets an error from now on. Returns all of
-/// its drafts.
-priv fn detach(mut s: State, set: u64, changes: ChangeSet) -> Vec<u64> {
-    pass_on(mut s, changes)
+priv fn taken_out(mut s: State, set: u64) -> ChangeSet { s.rests.remove(set) ?? s.sets.remove(set) ?? ChangeSet {} }
+
+/// Passes on what the program saw in a set that was taken out. Only its changes are left.
+priv fn retired(mut s: State, move own: ChangeSet) -> ChangeSet {
+    pass_on(mut s, own)
     // Nobody goes on with what this set has met.
-    for object in changes.met.keys_view() { drop_old(mut s, object) }
+    for object in own.met.keys_view() { drop_old(mut s, object) }
+    let ChangeSet { parent, nodes, folders, .. } = move own
+    ChangeSet { parent, nodes, folders }
+}
+
+/// Returns all drafts of a set that is no longer in the state.
+priv fn detach(mut s: State, set: u64, changes: ChangeSet) -> Vec<u64> {
     let drafts: Vec<u64> = []
     for node in changes.nodes.values_view() { if node.draft is .Some(id) { drafts.push(id) } }
     let unnamed: Vec<u64> = []
@@ -73,61 +81,106 @@ priv fn drop_drafts(mut s: State, drafts: Vec<u64>) -> Vec<str> {
 
 priv fn forget_set(state: Shared<Mutex<State>>, set: u64) needs { std.sys.Fs } {
     remove_local(Shared.with_mutex(state) { mut s =>
-        let changes = s.sets.remove(set) ?? ChangeSet {}
+        let own = taken_out(mut s, set)
+        let changes = retired(mut s, move own)
         let drafts = detach(mut s, set, changes)
         drop_drafts(mut s, drafts)
     })
 }
 
 /// Ends the use of a set. Without a set around it, its changes are returned to be sent, and otherwise they
-/// belong to that set from now on.
+/// belong to that set from now on. If neither is possible, all of it stays as the rest, with its open files.
 priv fn close_changes(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64) -> Departures needs { std.sys.Fs } {
-    if !(Shared.with_mutex(state) { mut s => s.sets.contains(set) }) {
+    if !(Shared.with_mutex(state) { mut s => s.sets.contains(set) || s.rests.contains(set) }) {
         // They were started with another `Remote`.
-        return Departures { list: [], leaving: Set.new(), units: [], steps: [], failed: [cause_of(log, "publish", "", "", .SetIsOver)] }
+        return Departures { failed: [cause_of(log, "publish", "", "", .SetIsOver)], ..nothing_to_send() }
     }
     let unused: Vec<str> = []
-    let (list, blocked) = Shared.with_mutex(state) { mut s =>
-        let own = s.sets.remove(set) ?? ChangeSet {}
+    let refused: Vec<(Node, Cause.Why)> = []
+    let out = Shared.with_mutex(state) { mut s =>
+        let own = taken_out(mut s, set)
+        let parent = own.parent
         let changed = own.nodes.values().filter { node => is_changed(s, node) }
-        let blocked: Vec<(Node, Cause.Why)> = []
-        for node in changed { if is_being_written(s, node.draft) { blocked.push((node.clone(), .StillOpen)) } }
-        if blocked.is_empty() && own.parent != 0 { blocked = conflicts_with(s, own.parent, changed) }
-        let drafts = detach(mut s, set, own)
-        let list: Vec<Departure> = []
-        if blocked.is_empty() {
-            let still_used: Set<u64> = Set.new()
-            for node in changed { if node.draft is .Some(id) { let _ = still_used.insert(id) } }
-            drafts = drafts.filter { id => !still_used.contains(id) }
-            // A file that was only opened is still where it was.
-            let made = own.folders.values().filter { mark => mark.1 || !(own.nodes.get_view(object_key(mark.0)) is .Some(node) && node.draft is .Some(_) && !is_changed(s, node)) }
-            if own.parent == 0 {
-                list = departures_of(folders, s, changed)
-                let _ = s.sets.modify(0) { mut outside => for (place, is_there) in made { if !is_there { mark_folder(mut outside, place, false, true) } } }
-            } else { unused.append_move(hand_over(mut s, own.parent, changed, made)) }
+        for node in changed { if is_being_written(s, node.draft) { refused.push((node.clone(), .StillOpen)) } }
+        if refused.is_empty() && parent != 0 { refused = conflicts_with(s, parent, changed) }
+        let out = if refused.is_empty() && parent == 0 { ordered(folders, departures_of(folders, s, changed)) } else { nothing_to_send() }
+        if refused.is_empty() { refused = refusals(out) }
+        own = retired(mut s, move own)
+        if !refused.is_empty() {
+            refused = with_others(changed, refused)
+            s.rests.insert(set, move own)
+            return nothing_to_send()
         }
+        let still_used: Set<u64> = Set.new()
+        for node in changed { if node.draft is .Some(id) { let _ = still_used.insert(id) } }
+        let drafts = detach(mut s, set, own).filter { id => !still_used.contains(id) }
+        // A file that was only opened is still where it was.
+        let made = own.folders.values().filter { mark => mark.1 || !(own.nodes.get_view(object_key(mark.0)) is .Some(node) && node.draft is .Some(_) && !is_changed(s, node)) }
+        if parent == 0 {
+            let _ = s.sets.modify(0) { mut outside => for (place, is_there) in made { if !is_there { mark_folder(mut outside, place, false, true) } } }
+            let rest = ChangeSet {}
+            for node in changed { rest.nodes.insert(object_key(node.file), node.clone()) }
+            s.rests.insert(set, move rest)
+        } else { unused.append_move(hand_over(mut s, parent, changed, made)) }
         unused.append_move(drop_drafts(mut s, drafts))
-        (list, blocked)
+        out
     }
     remove_local(unused)
-    let failed = blocked.map { found => cause_of(log, "publish", found.0.path, found.0.file.source, found.1.clone()) }
-    let twice = deleted_and_written(list)
-    if !twice.is_empty() {
-        failed = list.map { change => cause_of(log, "publish", change.node.path, change.node.file.source, if twice.contains(object_path(change.node.file)) { .OtherSource } else { .Held("the set deletes a file through one source and writes it through another one") }) }
-        end_departures(state, list)
-        list = []
-    }
+    out.failed = refused.map { found => cause_of(log, "publish", found.0.path, found.0.file.source, found.1.clone()) }
+    out
+}
+
+/// A reason for each of the changes. Those that nothing is wrong with name the first one that is in the way.
+priv fn with_others(changed: Vec<Node>, refused: Vec<(Node, Cause.Why)>) -> Vec<(Node, Cause.Why)> {
+    let reasons: Map<str, Cause.Why> = Map.new()
+    for (node, why) in refused { reasons.insert(object_key(node.file), why.clone()) }
+    changed.map { node => (node.clone(), reasons.lookup(object_key(node.file)) ?? Cause.Why.Held("${refused[0].0.path} is in the way")) }
+}
+
+priv fn nothing_to_send() -> Departures { Departures { list: [], leaving: Set.new(), units: [], steps: [], failed: [] } }
+
+priv fn ordered(folders: CheckedFolders, move list: Vec<Departure>) -> Departures {
     list.sort_by_key { change => change.node.draft is .None }
     let units = units_of(folders, list)
     let steps = steps_of(units)
-    if steps.is_empty() && !units.is_empty() {
-        failed = list.map { change => cause_of(log, "publish", change.node.path, change.node.file.source, .Held("the contents of files changed places, and there is no order in which none of them could get lost")) }
-        end_departures(state, list)
-        list = []
-    }
     let leaving: Set<str> = Set.new()
     for change in list { if change.node.draft is .None { let _ = leaving.insert(object_key(change.node.file)) } }
-    Departures { list, leaving, units, steps, failed }
+    Departures { list, leaving, units, steps, failed: [] }
+}
+
+/// Why these changes can never be sent, for each of them.
+priv fn refusals(all: Departures) -> Vec<(Node, Cause.Why)> {
+    let twice = deleted_and_written(all.list)
+    if !twice.is_empty() { return all.list.map { change => (change.node.clone(), if twice.contains(object_path(change.node.file)) { Cause.Why.OtherSource } else { Cause.Why.Held("the set deletes a file through one source and writes it through another one") }) } }
+    if !all.steps.is_empty() || all.units.is_empty() { return [] }
+    all.list.map { change => (change.node.clone(), Cause.Why.Held("the contents of files changed places, and there is no order in which none of them could get lost")) }
+}
+
+/// Takes the changes that have arrived out of a set, together with their drafts, and returns why the others have not.
+priv fn settle_set(log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, list: Vec<Departure>, failed: Map<u64, Miss>) -> Vec<Cause> needs { std.sys.Fs } {
+    let done: Set<str> = Set.new()
+    let drafts: Vec<u64> = []
+    let left: Vec<Cause> = []
+    let nodes: Vec<Node> = []
+    for i in 0..list.len() {
+        let node: view Node = list[i].node
+        if failed.lookup(i) is .Some(miss) {
+            let after = after_miss(node, miss)
+            left.push(if after.why is .Some(why) && why != miss.cause.why { cause_of(log, "publish", node.path, node.file.source, why.clone()) } else { miss.cause.clone() })
+            nodes.push(after)
+        } else {
+            let _ = done.insert(object_key(node.file))
+            if node.draft is .Some(id) { drafts.push(id) }
+        }
+    }
+    remove_local(Shared.with_mutex(state) { mut s =>
+        let _ = s.rests.modify(set) { mut rest =>
+            rest.nodes.retain { key, _ => !done.contains(key) }
+            for node in nodes { rest.nodes.insert(object_key(node.file), node.clone()) }
+        }
+        drop_drafts(mut s, drafts)
+    })
+    left
 }
 
 /// The addresses that a set deletes through one source and writes through another one. Both can lead to the same file,
@@ -163,7 +216,7 @@ priv fn conflicts_with(s: State, parent: u64, changed: Vec<Node>) -> Vec<(Node, 
         let seen = answer_in(around, parent, node.file).and_then { move answer => if answer.is_old { .None } else { .Some(answer.seen.clone()) } }
         let (now, is_open): (Option<Seen>, bool) = if around.nodes.get_view(object_key(node.file)) is .Some(theirs) { (.Some(state_of(s, theirs)), is_being_written(s, theirs.draft)) } else { (seen, false) }
         let is_same = if now is .Some(theirs) { same_seen(theirs, node.was) } else { true }
-        if is_open || !is_same { out.push((node.clone(), .Source(.Changed))) }
+        if !is_same { out.push((node.clone(), .Source(.Changed))) } else if is_open { out.push((node.clone(), .StillOpen)) }
     }
     out
 }
@@ -246,27 +299,37 @@ priv fn steps_of(units: Vec<Unit>) -> Vec<Vec<u64>> {
 
 priv fn pack_departures(folders: CheckedFolders, state: Shared<Mutex<State>>, list: Vec<Departure>) -> Shipment needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     packed(folders, state, "publish", list.map { change =>
-        let node: view Node = change.node
         let origin = change.like.clone().map { move found => found.file }
-        Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: load_of(node), origin, was: .Some(node.was.clone()) }
+        Parcel { origin, was: .Some(change.node.was.clone()), ..parcel_of(change.node) }
     })
 }
 
-priv fn deliver_departures(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, move shipment: Shipment) -> Vec<Option<Cause>> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn deliver_departures(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, move shipment: Shipment) -> Vec<Option<Miss>> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     let turns = shipment.list.map { parcel => object_key(parcel.file) }
     take_turns(state, turns)
     defer end_turns(state, turns)
     let answers = delivered(folders, state, mut shipment)
-    [if answers[i] is .Some(why) { .Some(cause_of(log, "publish", shipment.list[i].path, shipment.list[i].file.source, why.clone())) } else { Option<Cause>.None } for i in 0..answers.len()]
+    let out: Vec<Option<Miss>> = []
+    for i in 0..answers.len() {
+        let .Some(why) = answers[i].clone() else {
+            out.push(.None)
+            continue
+        }
+        // Once the source has made the change, only the notes can fail.
+        let arrived: Option<Option<Source.Described>> = if shipment.now.is_empty() { .None } else { .Some(shipment.now[i].clone()) }
+        if arrived is .Some(_) { why = not_noted(why) }
+        out.push(.Some(Miss { cause: cause_of(log, "publish", shipment.list[i].path, shipment.list[i].file.source, why), trace: Trace { arrived } }))
+    }
+    out
 }
 
-priv fn send_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Cause> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn send_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Miss> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     try {
         send(folders, log, state, "publish", outgoing(change), leaving)?
-        Option<Cause>.None
-    } catch { _ => .Some(passed_on(all, log)) }
+        Option<Miss>.None
+    } catch { _ => .Some(missed(all, log)) }
 }
 
 priv fn load_of(node: Node) -> Load { if node.draft is .Some(id) { .Draft(id) } else { .Gone } }
@@ -277,26 +340,20 @@ priv fn outgoing(change: Departure) -> Outgoing {
 }
 
 /// Does the first step for a large file, and says whether there are parts to send.
-priv fn start_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause } {
+priv fn start_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, change: Departure, leaving: Set<str>) -> Option<Sending> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Miss } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let turn = object_key(change.node.file)
     take_turn(state, turn)
     defer end_turn(state, turn)
-    send_or_start(folders, log, state, "publish", outgoing(change), leaving) catch { _ => fail passed_on(all, log) }
+    send_or_start(folders, log, state, "publish", outgoing(change), leaving) catch { _ => fail missed(all, log) }
 }
 
-priv fn end_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, sending: Sending, sent: Vec<Result<str, Cause.Why>>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause } {
+priv fn end_departure(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, sending: Sending, sent: Vec<Result<str, Cause.Why>>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Miss } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     let turn = object_key(sending.upload.file)
     take_turn(state, turn)
     defer end_turn(state, turn)
-    end_upload(folders, log, state, sending, sent) catch { _ => fail passed_on(all, log) }
-}
-
-priv fn end_departures(state: Shared<Mutex<State>>, list: Vec<Departure>) needs { std.sys.Fs } {
-    let drafts: Vec<u64> = []
-    for change in list { if change.node.draft is .Some(id) { drafts.push(id) } }
-    remove_local(Shared.with_mutex(state) { mut s => drop_drafts(mut s, drafts) })
+    end_upload(folders, log, state, sending, sent) catch { _ => fail missed(all, log) }
 }

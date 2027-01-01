@@ -32,6 +32,7 @@ pub struct World.State {
     next: Option<Situation> = .None
     trouble: Trouble = .None
     has_happened: bool = false
+    late: Vec<http.ClientRequest> = []
     /// Another program has changed the files since they were last put back.
     is_changed: bool = true
 }
@@ -61,6 +62,8 @@ pub layer Around(place: World.Place): World needs { Upstream } {
         true
     }
     fn cause(now: Trouble) {
+        let late = Shared.with_mutex(state) { mut s => std.mem.take(mut s.late) }
+        for req in late { let _ = Upstream.answer(req) }
         Shared.with_mutex(state) { mut s => s.has_happened = now is .Saved | .Deleted | .None }
         if now is .SavedAndCut { change_files(place, state, [("f", .Some(THEIRS))]) }
         match now {
@@ -77,14 +80,16 @@ pub layer Around(place: World.Place): World needs { Upstream } {
     fn there(name: str) -> Option<str> { text_there(place, name) }
     fn before(req: http.ClientRequest) -> World.Next {
         Shared.with_mutex(state) { mut s =>
-            let next = on_the_way(place, s, req)
+            let is_late = s.trouble is .Late && can_be_late(place.kind, req)
+            if is_late { s.late.push(req.clone()) }
+            let next: World.Next = if is_late { .Answer(cut_off()) } else { on_the_way(place, s, req) }
             if next is .Answer(_) || (s.trouble is .Refused && is_change(place.kind, req)) { s.has_happened = true }
             next
         }
     }
     fn after(req: http.ClientRequest, reply: http.StubReply) -> http.StubReply {
         let (now, next, is_lost) = Shared.with_mutex(state) { mut s =>
-            let is_lost = s.trouble is .LostAnswer | .LostForGood && is_change(place.kind, req) && !(place.kind == "hub" && !req.url.contains("/commit/")) && reply is .Ok { status, .. } && status < 300
+            let is_lost = s.trouble is .LostAnswer | .LostForGood && can_be_late(place.kind, req) && reply is .Ok { status, .. } && status < 300
             if is_lost {
                 s.trouble = if s.trouble is .LostForGood { .NoConnection } else { .None }
                 s.has_happened = true
@@ -140,6 +145,7 @@ priv fn put_back(place: World.Place, state: Shared<Mutex<World.State>>) needs { 
         s.now = .Fine
         s.next = .None
         s.trouble = .None
+        s.late = []
         s.is_changed
     }
     if !is_changed { return }
@@ -255,7 +261,7 @@ priv fn on_the_way(place: World.Place, s: World.State, req: http.ClientRequest) 
         .SavedAndCut if is_content(kind, req) => .Answer(cut_off()),
         .Refused if is_change => .Send(with_wrong_key(kind, req)),
         .MayNotWrite if is_change => .Answer(not_allowed(kind)),
-        .Busy(status) if is_change && (kind != "hub" || req.url.contains("/commit/")) => .Answer(said(status, [], "")),
+        .Busy(status) if is_change && is_for_others(kind, req.url) => .Answer(said(status, [], "")),
         _ => .Send(req.clone()),
     }
 }

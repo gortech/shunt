@@ -33,13 +33,14 @@ fn main() -> u8 fails { std.sys.IoError } {
                 std.sys.Stdio.eprintln("Nothing was sent: ${shunt.Control.last_causes(1)}")
                 return 1
             }
-            shunt.publish(move changes) catch {
-                shunt.Changes.Error { failed } => {
+            match shunt.publish(move changes) {
+                .Everything => std.sys.Stdio.write_out("The files are in ${args[0]}\n")?,
+                .Rest { failed, rest } => {
+                    shunt.discard(move rest)
                     for cause in failed { std.sys.Stdio.eprintln("${cause.path}: ${cause.why}") }
                     return 1
-                }
+                },
             }
-            std.sys.Stdio.write_out("The files are in ${args[0]}\n")?
             0
         } catch {
             shunt.Folder.Error { why, .. } => { std.sys.Stdio.eprintln("Cannot start: $why"); 1 }

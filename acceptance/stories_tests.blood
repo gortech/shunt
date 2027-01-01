@@ -143,7 +143,7 @@ test "a printed story is the same story again" {
     story.steps.append_move(steps([
             .Look { path: "/one/a" }, .Measure { path: "/one/a" }, .List { path: "/one" }, .Open { path: "/one/a", number: 1 }, .Piece { number: 1, at: 2, len: 3 }, .Close { number: 1 }
             .Save { path: "/one/a", content: small(4) }, .Copy { from: "/one/a", to: "/one/b" }, .Rename { from: "/one/a", to: "/one/b" }, .Delete { path: "/one/a" }, .Start
-            .Patch { path: "/one/a", at: 1, content: small(5) }, .DeleteFolder { path: "/one/dir" }, .Publish, .Discard, .Meanwhile { name: "a", content: .None }, .Meanwhile { name: "a", content: .Some(small(6)) }
+            .Patch { path: "/one/a", at: 1, content: small(5) }, .DeleteFolder { path: "/one/dir" }, .Publish, .Discard, .Again, .Meanwhile { name: "a", content: .None }, .Meanwhile { name: "a", content: .Some(small(6)) }
     ]))
     assert story == Story {
         kind: "hub", habit: .AllLarge
@@ -169,6 +169,7 @@ test "a printed story is the same story again" {
             Step { act: .DeleteFolder { path: "/one/dir" } }
             Step { act: .Publish }
             Step { act: .Discard }
+            Step { act: .Again }
             Step { act: .Meanwhile { name: "a", content: .None } }
             Step { act: .Meanwhile { name: "a", content: .Some(Content { number: 6, size: 6 }) } }
         ]
@@ -198,6 +199,7 @@ test "a printed story is the same story again" {
         "        Step { act: .DeleteFolder { path: \"/one/dir\" } }"
         "        Step { act: .Publish }"
         "        Step { act: .Discard }"
+        "        Step { act: .Again }"
         "        Step { act: .Meanwhile { name: \"a\", content: .None } }"
         "        Step { act: .Meanwhile { name: \"a\", content: .Some(Content { number: 6, size: 6 }) } }"
         "    ]"
@@ -284,6 +286,49 @@ test "no single broken request breaks typical work at site" {
         use_fast_engine()
         provide { std.sys.SystemStdio, NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
             all_typical_work("site")
+        }
+    }
+}
+
+test "without a rest, there is nothing to publish again" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            let away = Mishap { at: 0, for_good: true, trick: .NeverArrives }
+            let story = Story { kind: "s3", folders: twice_at_s3("s3://b/d", "s3"), files: [("d/a", small(1))], steps: steps([.Again, .Start, .Save { path: "/one/a", content: small(2) }, .Again, .Publish, .Again]) }
+            assert told_to_the_end(story).past.len() == 3
+            // Inside of a new set, it is not the turn of the rest.
+            story.steps[4].mishaps = [away.clone()]
+            story.steps.append_move(steps([.Start, .Again, .Discard, .Again]))
+            story.steps[5].mishaps = [away]
+            let ending = told_to_the_end(story)
+            if !ending.breaches.is_empty() { std.test.fail_msg(message_for(story, ending, "")) }
+            assert ending.past.map { past => past.step } == [1, 2, 4, 5, 6, 8, 9] && counted(ending, "again worked") == 1
+        }
+    }
+}
+
+test "a long story with a second try is made short" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
+            // This service replaces a file without looking at the condition.
+            let short = Story {
+                kind: "s3", habit: .ReplacesAnyVersion, folders: twice_at_s3("s3://b/d", "s3"), files: [("d/a", small(1))]
+                steps: [
+                    Step { act: .Start }, Step { act: .Save { path: "/one/a", content: Content { number: 3, size: 7 } } }
+                    Step { act: .Publish, mishaps: [Mishap { at: 0, for_good: true, trick: .NeverArrives }] }
+                    Step { act: .Again, mishaps: [Mishap { at: 1, trick: .Other { name: "d/a", content: .Some(small(2)) } }] }
+                ]
+            }
+            let long = short.clone()
+            long.steps = steps([.List { path: "/one" }, .Save { path: "/two/b", content: small(8) }])
+            for step in short.steps {
+                long.steps.push(step.clone())
+                long.steps.push(Step { act: .Look { path: "/two/dir/x" } })
+            }
+            let small = shrunk(long, [])
+            assert small.steps == short.steps && small.files == short.files
         }
     }
 }

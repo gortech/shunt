@@ -1,0 +1,329 @@
+namespace shunt
+
+priv fn short(failed: Vec<Cause>) -> Vec<str> {
+    failed.map { cause =>
+        let why = match cause.why {
+            .MayHaveArrived(_) => "unsure",
+            .Keep(text) => if text.starts_with("the change has arrived") { "not noted" } else { "keep" },
+            .Source(.Busy(_)) => "busy",
+            .Source(.Unreachable(_)) => "unreachable",
+            other => reason(other),
+        }
+        "${cause.path}: $why"
+    }
+}
+
+/// Publishes a set, and its rest after what comes in between. Returns both lists, and what the third try gives.
+priv fn tries(move changes: Changes, move result: Result<(), std.sys.IoError>, between: () -> (), before_third: () -> ()) -> str needs { SetFiles, std.tasks.Tasks } fails { std.sys.IoError } {
+    let lists: Vec<Vec<str>> = []
+    let said = publish(move changes)
+    for n in 0u64..2 {
+        said = match move said {
+            .Everything => .Everything,
+            .Rest { failed, rest } => {
+                lists.push(short(failed))
+                if n == 0 { between() } else { before_third() }
+                publish(move rest)
+            },
+        }
+    }
+    lists.push(short(not_arrived(move said)))
+    result?
+    std.text.join(lists.map { list => if list.is_empty() { "all" } else { std.text.join(list, ", ") } }, "; ")
+}
+
+/// What a set can do to one file, `f` or a new one.
+priv fn small_changes() -> Vec<(str, Option<str>)> { [("new", .Some("mine")), ("f", .Some("a longer one")), ("f", .Some("NEW")), ("f", .None)] }
+
+priv fn change_one(name: str, text: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if text is .Some(new) { std.sys.write_text("/data/$name", new)? } else { std.sys.Fs.remove("/data/$name")? }
+}
+
+test "a change that arrives after shunt has given up is found, and not sent again" {
+    for (name, text) in small_changes() {
+        for (failure, first) in [(Source.Error.Unreachable("gone"), "unsure"), (.Busy("status 504"), "busy")] {
+            for what in ["arrives", "never arrives", "arrives, and is replaced", "is replaced by as many bytes"] {
+                let server = serving_all([("f", "old")])
+                defer Shared.release_mutex<Server>(move server)
+                provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                    writing(server) { mut w => w.broken.insert(name.clone(), failure.clone()) }
+                    let theirs = "another program's"
+                    if what.starts_with("is") { theirs = std.text.from_utf8(Vec.filled<u8>((text ?? "old").len(), 120))? }
+                    let changes = start()
+                    let result = provide { Unsent(changes.inside()) } { try change_one(name, text) }
+                    let said = tries(move changes, move result, { =>
+                        repaired(server)
+                        if what.starts_with("arrives") { elsewhere(server, name, text) }
+                        if what.contains("replaced") { elsewhere(server, name, .Some(theirs.clone())) }
+                    }, { => () })?
+                    // Nobody can tell any more what has become of a change that may have arrived.
+                    let then = if !what.contains("replaced") { "all" } else if first == "unsure" { "/data/$name: unsure; /data/$name: unsure" } else { "/data/$name: changed; /data/$name: changed" }
+                    assert "$name, $text, $what: $said" == "$name, $text, $what: /data/$name: $first; $then"
+                    assert done(server).len() == (if what == "never arrives" { 1 } else { 0 })
+                    assert at_source(server, name) == (if what.contains("replaced") { .Some(theirs) } else { text.clone() })
+                }
+            }
+        }
+    }
+}
+
+test "a key that has lost its rights does not make a file look deleted" {
+    for strict in [true, false] {
+        for is_deleted in [false, true] {
+            let server = serving_all([("f", "old")])
+            defer Shared.release_mutex<Server>(move server)
+            checking(server, .Ok(Writer.Checks { replacing: true, deleting: strict }))
+            provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, strict, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
+                let changes = start()
+                let result = provide { Unsent(changes.inside()) } { try std.sys.Fs.remove("/data/f") }
+                let said = tries(move changes, move result, { =>
+                    if is_deleted { elsewhere(server, "f", .None) }
+                    writing(server) { mut w => w.broken.insert("f", .Forbidden) }
+                    break_with(server, .Some(.Forbidden))
+                }, { =>
+                    repaired(server)
+                    break_with(server, .None)
+                })?
+                assert "$strict, $is_deleted: $said" == "$strict, $is_deleted: /data/f: unsure; /data/f: unsure; all"
+                assert at_source(server, "f") == .None
+            }
+        }
+    }
+}
+
+test "a delete without an answer does not count as done when the key has lost its rights" {
+    for in_set in [false, true] {
+        let server = serving_all([("f", "old")])
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            assert text_at("/data/f") == "old"
+            writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
+            let said: Vec<str> = []
+            if in_set {
+                let changes = start()
+                let result = provide { Unsent(changes.inside()) } { try std.sys.Fs.remove("/data/f") }
+                break_with(server, .Some(.Forbidden))
+                said = short(not_arrived(publish(move changes)))
+                result?
+            } else {
+                break_with(server, .Some(.Forbidden))
+                if (try std.sys.Fs.remove("/data/f")).is_err() { said = short(Control.last_causes(1)) }
+            }
+            assert said == ["/data/f: unsure"] && at_source(server, "f") == .Some("old")
+        }
+    }
+}
+
+test "a second try can delete a file where a missing one looks forbidden" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } { try std.sys.Fs.remove("/data/f") }
+        assert tries(move changes, move result, { =>
+            repaired(server)
+            elsewhere(server, "f", .None)
+            break_with(server, .Some(.Forbidden))
+        }, { => () })? == "/data/f: unsure; all"
+    }
+}
+
+test "a look without an answer changes nothing, and neither does a try that is refused" {
+    for (failure, first) in [(Source.Error.Unreachable("gone"), "unsure"), (.Busy("status 504"), "busy")] {
+        let server = serving_all([("f", "old"), ("gone", "old")])
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            writing(server) { mut w => w.broken.insert("f", failure.clone()) }
+            let changes = start()
+            let result = provide { Unsent(changes.inside()) } { try { std.sys.write_text("/data/f", "new")?; std.sys.Fs.remove("/data/gone")? } }
+            let said = tries(move changes, move result, { =>
+                repaired(server)
+                break_with(server, .Some(.Unreachable("no route")))
+            }, { => break_with(server, .None) })?
+            assert said == "/data/f: $first, /data/gone: held; /data/f: $first, /data/gone: held; all"
+            assert done(server) == ["put f", "delete gone"]
+        }
+    }
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => w.broken.insert("f", .Unreachable("gone")) }
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } { try std.sys.write_text("/data/f", "new") }
+        let said = tries(move changes, move result, { => writing(server) { mut w => w.broken.insert("f", .Refused("not now")) } }, { => elsewhere(server, "f", .Some("new")) })?
+        assert said == "/data/f: unsure; /data/f: unsure; all"
+    }
+}
+
+test "shunt looks only for what was sent" {
+    let server = serving_all([("a", "old"), ("gone", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => w.broken.insert("a", .Unreachable("gone")) }
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } { try { std.sys.write_text("/data/a", "new")?; std.sys.Fs.remove("/data/gone")? } }
+        let said = tries(move changes, move result, { =>
+            repaired(server)
+            Shared.with_mutex(server) { mut s => s.asked = 0 }
+        }, { => () })?
+        assert "$said, ${requests(server)}" == "/data/a: unsure, /data/gone: held; all, 1"
+    }
+}
+
+test "of several changes, only those that are not there stay" {
+    let server = serving_all([("b", "old"), ("gone", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => for (name, failure) in [("a", Source.Error.Unreachable("gone")), ("b", .Refused("no"))] { w.broken.insert(name.clone(), failure.clone()) } }
+        let changes = start()
+        let result = provide { Unsent(changes.inside()) } { try { for name in ["a", "b"] { std.sys.write_text("/data/$name", "new")? }; std.sys.Fs.remove("/data/gone")? } }
+        let said = tries(move changes, move result, { => elsewhere(server, "a", .Some("new")) }, { => repaired(server) })?
+        assert said == "/data/a: unsure, /data/b: no, /data/gone: held; /data/b: no, /data/gone: held; all"
+        assert done(server) == ["put b", "delete gone"]
+    }
+}
+
+/// While it is off, every step gets no answer, and nobody knows whether it arrived.
+priv layer Writer.Offline(is_off: Shared<Mutex<bool>>): Writer needs { Writer } {
+    fn change_together(source: str, parts: Vec<Writer.Part>, base: Option<str>) -> Vec<Option<Source.Described>> fails { Writer.Failure } {
+        if (Shared.with_mutex(is_off) { mut off => off }) { fail Writer.Failure { why: .MayHaveArrived(.Unreachable("no answer")), base: .Some("none") } }
+        Writer.change_together(source, parts, base)?
+    }
+    ..
+}
+
+test "a step that arrives late is found, also if somebody has changed one of its files since" {
+    for (what, want) in [("arrives", "all"), ("never arrives", "all"), ("arrives, and b is replaced", "/data/b: unsure; /data/b: unsure"), ("b is replaced", "/data/a: unsure, /data/b: unsure, /data/gone: unsure; /data/a: unsure, /data/b: unsure, /data/gone: unsure")] {
+        let server = serving_all([("b", "old"), ("gone", "old")])
+        defer Shared.release_mutex<Server>(move server)
+        in_one_step(server, 100)
+        let is_off = Shared.new_mutex<bool>(true)
+        defer Shared.release_mutex<bool>(move is_off)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), Writer.Offline(is_off), std.sys.Clock.Fixed, Remote } {
+            let changes = start()
+            let result = provide { Unsent(changes.inside()) } { try { for name in ["a", "b"] { std.sys.write_text("/data/$name", "new")? }; std.sys.Fs.remove("/data/gone")? } }
+            let said = tries(move changes, move result, { =>
+                Shared.with_mutex(is_off) { mut off => off = false }
+                if what.starts_with("arrives") {
+                    for name in ["a", "b"] { elsewhere(server, name, .Some("new")) }
+                    elsewhere(server, "gone", .None)
+                }
+                if what.contains("replaced") { elsewhere(server, "b", .Some("theirs")) }
+            }, { => () })?
+            assert "$what: $said" == "$what: /data/a: unsure, /data/b: unsure, /data/gone: unsure; $want"
+            assert steps_done(server) == (if what == "never arrives" { ["put a, put b, delete gone"] } else { [] })
+            if what.contains("replaced") { assert at_source(server, "b") == .Some("theirs") }
+        }
+    }
+}
+
+/// What the service does with an upload whose parts it has.
+priv fn arrive_in_parts(server: Shared<Mutex<Server>>, name: str, bytes: Vec<u8>) {
+    Shared.with_mutex(server) { mut s =>
+        let sums: Vec<Vec<u8>> = []
+        let from: u64 = 0
+        while from < bytes.len() {
+            let to = std.num.min(from + TWO, bytes.len())
+            sums.push(std.crypto.md5(bytes[from..to]).to_vec())
+            from = to
+        }
+        set_file(mut s, name, .Some(bytes.clone()))
+        s.versions.insert(name.clone(), parts_version(sums))
+    }
+}
+
+test "a large file whose parts were all sent is found when it arrives late" {
+    let old = numbered(10 * TWO)
+    let (changed, longer) = (old.clone(), old.clone())
+    changed[5] = 250
+    longer.resize_u8(10 * TWO + 7, 1)
+    let cases: Vec<(str, Edit, Vec<u8>, u64)> = [
+        ("new", .New { path: "/data/new", bytes: old.clone() }, old.clone(), 12),
+        ("f", .Write { path: "/data/f", at: 5, len: 1, byte: 250 }, changed, 12),
+        ("f", .Write { path: "/data/f", at: 10 * TWO, len: 7, byte: 1 }, longer, 13),
+    ]
+    for (name, edit, want, finish) in cases {
+        for what in ["arrives", "never arrives", "arrives, and is replaced"] {
+            let server = with_large("f", old)
+            defer Shared.release_mutex<Server>(move server)
+            writing(server) { mut w => for n in 0u64..3 { w.mishaps.insert(finish + n, .Refused(.Unreachable("no route"))) } }
+            provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+                let changes = start()
+                let result = provide { Unsent(changes.inside()) } { try make([edit.clone()]) }
+                let asked = Shared.new_mutex<u64>(0)
+                defer Shared.release_mutex<u64>(move asked)
+                let said = tries(move changes, move result, { =>
+                    let starts = count_of(steps(server), "start")
+                    Shared.with_mutex(asked) { mut n => n = starts }
+                    if what.starts_with("arrives") { arrive_in_parts(server, name, want) }
+                    if what.contains("replaced") { elsewhere(server, name, .Some("theirs")) }
+                }, { => () })?
+                let uploads = count_of(steps(server), "start") - (Shared.with_mutex(asked) { mut n => n })
+                let is_lost = what.contains("replaced")
+                assert "$name, $what: $said" == "$name, $what: /data/$name: unsure; ${if is_lost { "/data/$name: unsure; /data/$name: unsure" } else { "all" }}"
+                assert uploads == (if what == "never arrives" { 1 } else { 0 })
+                if is_lost { assert at_source(server, name) == .Some("theirs") } else { assert bytes_at_source(server, name) == want }
+            }
+        }
+    }
+}
+
+/// What the program finds in a run that only uses what was recorded.
+priv fn recorded_text(server: Shared<Mutex<Server>>, name: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    provide { Folders([Folder { data: .Locked("/lock"), ..data() }]), Source.Scripted(server), Remote } { text_at("/data/$name") } catch { Folder.Error { why, .. } => why }
+}
+
+test "a change that arrived and could not be noted is never sent again" {
+    for in_step in [false, true] {
+        for (name, text) in small_changes() {
+            for meanwhile in ["nothing", "deleted", "replaced"] {
+                let server = serving_all([("f", "old")])
+                defer Shared.release_mutex<Server>(move server)
+                if in_step { in_one_step(server, 100) }
+                let is_stuck = Shared.new_mutex<bool>(false)
+                defer Shared.release_mutex<bool>(move is_stuck)
+                provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, std.sys.Clock.Fixed } {
+                    provide { Stuck(is_stuck) } {
+                        provide { Folders([Folder { data: .Recording("/lock"), ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+                            assert text_at("/data/f") == "old"
+                            let changes = start()
+                            let result = provide { Unsent(changes.inside()) } { try change_one(name, text) }
+                            Shared.with_mutex(is_stuck) { mut s => s = true }
+                            let said = tries(move changes, move result, { =>
+                                if meanwhile == "deleted" { elsewhere(server, name, .None) }
+                                if meanwhile == "replaced" { elsewhere(server, name, .Some("theirs")) }
+                            }, { => Shared.with_mutex(is_stuck) { mut s => s = false } })?
+                            let is_same = meanwhile == "nothing" || (meanwhile == "deleted" && text is .None)
+                            assert "$in_step, $name, $text, $meanwhile: $said" == "$in_step, $name, $text, $meanwhile: /data/$name: not noted; ${if is_same { "/data/$name: not noted; all" } else { "all" }}"
+                            assert done(server).len() + (Shared.with_mutex(server) { mut s => s.writer.together.len() }) == 1
+                            assert at_source(server, name) == (match meanwhile { "nothing" => text.clone(), "deleted" => .None, _ => .Some("theirs") })
+                        }
+                    }
+                    if meanwhile == "nothing" && text is .Some(new) { assert recorded_text(server, name) == new }
+                }
+            }
+        }
+    }
+}
+
+test "a large file that arrived and could not be noted is never sent again" {
+    let server = with_large("f", numbered(10 * TWO))
+    defer Shared.release_mutex<Server>(move server)
+    let is_stuck = Shared.new_mutex<bool>(false)
+    defer Shared.release_mutex<bool>(move is_stuck)
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        provide { Stuck(is_stuck) } {
+            provide { Folders([Folder { data: .Recording("/lock"), ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+                let changes = start()
+                let result = provide { Unsent(changes.inside()) } { try make([.Write { path: "/data/f", at: 5, len: 1, byte: 250 }]) }
+                Shared.with_mutex(is_stuck) { mut s => s = true }
+                let said = tries(move changes, move result, { => () }, { => Shared.with_mutex(is_stuck) { mut s => s = false } })?
+                assert said == "/data/f: not noted; /data/f: not noted; all"
+                assert count_of(steps(server), "start") == 1 && bytes_at_source(server, "f")[5] == 250
+                assert std.sys.Fs.read("/data/f")?[5] == 250
+            }
+        }
+    }
+}

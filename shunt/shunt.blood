@@ -25,15 +25,17 @@ pub layer Remote: std.sys.Fs, Control, SetFiles needs { std.sys.Fs, std.sys.Cloc
     fn start_inside(set: u64) -> u64 { start_in(state, set) }
     fn discard_set(set: u64) { forget_set(state, set) }
     fn close_set(set: u64) -> Departures { close_changes(folders, log, state, set) }
-    fn send_change(change: Departure, leaving: Set<str>) -> Option<Cause> { send_departure(folders, log, state, change, leaving) }
-    fn start_large(change: Departure, leaving: Set<str>) -> Option<Sending> fails { Cause } { start_departure(folders, log, state, change, leaving)? }
+    fn unclear(set: u64) -> Vec<Departure> { unclear_changes(folders, state, set) }
+    fn look_again(change: Departure) -> Look { look_for(folders, log, state, change.node) }
+    fn send_change(change: Departure, leaving: Set<str>) -> Option<Miss> { send_departure(folders, log, state, change, leaving) }
+    fn start_large(change: Departure, leaving: Set<str>) -> Option<Sending> fails { Miss } { start_departure(folders, log, state, change, leaving)? }
     fn send_large_part(sending: Sending, i: u64) -> Result<str, Cause.Why> { try bring_part(folders, state, sending, i) }
-    fn end_large(sending: Sending, sent: Vec<Result<str, Cause.Why>>) fails { Cause } { end_departure(folders, log, state, sending, sent)? }
+    fn end_large(sending: Sending, sent: Vec<Result<str, Cause.Why>>) fails { Miss } { end_departure(folders, log, state, sending, sent)? }
     fn pack(list: Vec<Departure>) -> Shipment { pack_departures(folders, state, list) }
     fn store_file(shipment: Shipment, i: u64) -> Result<Writer.Content, Cause.Why> { try store_large(folders, state, shipment, i) }
-    fn deliver(shipment: Shipment) -> Vec<Option<Cause>> { deliver_departures(folders, log, state, shipment.clone()) }
+    fn deliver(shipment: Shipment) -> Vec<Option<Miss>> { deliver_departures(folders, log, state, shipment.clone()) }
     fn hold(change: Departure, why: str) -> Cause { cause_of(log, "publish", change.node.path, change.node.file.source, .Held(why.clone())) }
-    fn end_changes(all: Departures) { end_departures(state, all.list) }
+    fn settle(set: u64, list: Vec<Departure>, failed: Map<u64, Miss>) -> Vec<Cause> { settle_set(log, state, set, list, failed) }
 
     fn read_in(set: u64, op: str, path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { read_file_into(folders, log, state, set, op, path, mut into)? }
     fn open_in(set: u64, op: str, path: str, how: std.sys.OpenHow) -> i32 fails { std.sys.IoError } { open_file(folders, log, state, set, op, path, how)? }

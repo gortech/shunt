@@ -73,7 +73,14 @@ try {
         std.sys.Fs.rename("/data/draft.md", "/data/README.md")?
     }
 } catch { e => { shunt.discard(move changes); fail e } }
-shunt.publish(move changes)?
+match shunt.publish(move changes) {
+    .Everything => std.sys.Stdio.eprintln("Everything is there"),
+    .Rest { failed, rest } => {
+        // Or publish the rest again.
+        shunt.discard(move rest)
+        std.sys.Stdio.eprintln("Not there: $failed")
+    },
+}
 ```
 
 - Without a set, each saved file is a commit of its own. The history then gets long, a Space starts again after each one,
@@ -89,8 +96,8 @@ shunt.publish(move changes)?
   With hundreds of large ones, the commit can take too long. Split them into several sets.
 - For a large set, use `retries: shunt.Folder.Retries { tries: 10 }`. Hugging Face refuses requests for some minutes when
   there were too many.
-- `MayHaveArrived` means here that the commit got no answer, and that shunt could not find out whether it was made. Run
-  the work again: it sends only what is not there.
+- `MayHaveArrived` means here that the commit got no answer, and that shunt could not find out whether it was made.
+  After a set, [publish the rest again](writing.md#sending-the-rest): it sends only what is not there.
 - shunt cannot upload large files to repositories that take them only over Xet, Hugging Face's newer storage. The reason
   is then `Refused`, and nothing is changed.
 - Hugging Face can change `.gitattributes` in the same commit, to note which files are large.

@@ -242,7 +242,7 @@ test "a set of changes arrives in a real bucket, with a database in it" {
                 (two_connections("/data/items.db"), try { for i in 0..100 { std.sys.write_text("/data/many/$i.txt", "file $i")? } })
             }
             let before = try http.Client.head(written_url("set/many/1.txt"))
-            let failed = not_arrived(try shunt.publish(move changes))
+            let failed = not_arrived(shunt.publish(move changes))
             saved?
             assert said == "busy, then 2003 rows" && failed.is_empty()
             assert before?.status == 404
@@ -251,7 +251,7 @@ test "a set of changes arrives in a real bucket, with a database in it" {
 
             let second = shunt.start()
             let moved = provide { shunt.Unsent(second.inside()) } { try std.sys.Fs.rename("/data/many", "/data/other") }
-            let left = not_arrived(try shunt.publish(move second))
+            let left = not_arrived(shunt.publish(move second))
             moved?
             assert left.is_empty()
             let entries = std.sys.Fs.list("/data")?.map { entry => entry.name.clone() }
@@ -299,7 +299,7 @@ test "a large file changes in parts in a real bucket" {
                 let changes = shunt.start()
                 let result = provide { shunt.Unsent(changes.inside()) } { try overwrite("/data/f", at, len, size) }
                 assert result.is_ok()
-                assert not_arrived(try shunt.publish(move changes)) == []
+                assert not_arrived(shunt.publish(move changes)) == []
             }
             if old.len() < size { old.resize_u8(size, 0) }
             old.truncate(size)
@@ -317,7 +317,7 @@ test "a large file changes in parts in a real bucket" {
             let changes = shunt.start()
             let result = provide { shunt.Unsent(changes.inside()) } { try std.sys.Fs.copy_file("/data/renamed é+", "/data/copy") }
             assert result.is_ok()
-            assert not_arrived(try shunt.publish(move changes)) == []
+            assert not_arrived(shunt.publish(move changes)) == []
             assert bytes_in_bucket("large/copy")? == old && std.sys.Fs.read("/data/renamed é+")? == old
             assert (http.Client.head(written_url("large/copy"))?.headers.get("content-type") ?? "") == "image/png"
             // Nothing is left of the tests.
@@ -378,7 +378,7 @@ test "a large database gets a new row, and only a part of it goes over the netwo
         provide { Counting(total), shunt.Folders([shunt.Folder { address: "s3://written/database", strict: false, ..large_folder() }]), shunt.s3.Source("s3", writer()), shunt.Remote } {
             let changes = shunt.start()
             let result = provide { shunt.Unsent(changes.inside()) } { try add_row("/data/items.db") }
-            assert not_arrived(try shunt.publish(move changes)) == [] && result.is_ok()
+            assert not_arrived(shunt.publish(move changes)) == [] && result.is_ok()
             let moved = Shared.with_mutex(total) { mut n => n }
             assert moved > PART && moved < size / 3
             assert row_count("/data/items.db") == "10001 10000 \n"
@@ -402,7 +402,7 @@ test "of many programs that change one large file at once, one wins" {
                 let result = provide { shunt.Unsent(changes.inside()) } { try overwrite("/data/large", 10 + i, 1, 2 * PART + 9) }
                 Shared.with_mutex(ready) { mut n => n += 1 }
                 while Shared.with_mutex(ready, { mut n => n }) < 16 { std.sys.Clock.sleep(std.time.millis(1)) }
-                not_arrived(try shunt.publish(move changes)).is_empty() && result.is_ok()
+                not_arrived(shunt.publish(move changes)).is_empty() && result.is_ok()
             } catch { _ => false }
         }
         assert won.filter { it => it }.len() == 1
@@ -420,7 +420,7 @@ test "a key that may not look at parts sends large files whole" {
         provide { shunt.Folders([shunt.Folder { address: "s3://written/plain", strict: false, ..large_folder() }]), shunt.s3.Source("s3", as_user("PLAIN")), shunt.Remote } {
             let changes = shunt.start()
             let result = provide { shunt.Unsent(changes.inside()) } { try overwrite("/data/f", 10, 1, 2 * PART + 9) }
-            assert not_arrived(try shunt.publish(move changes)) == [] && result.is_ok()
+            assert not_arrived(shunt.publish(move changes)) == [] && result.is_ok()
         }
         old[10] = 33
         assert bytes_in_bucket("plain/f")? == old
@@ -453,6 +453,7 @@ test "a real server follows the rules for changes" {
             // MinIO deletes a file without looking at its version, and then shunt does not start.
             if !on_floci() { assert broken_writing_rules("s3", "s3://written/changes", false).split("`strict: false`").len() == 113 }
             assert broken_writing_rules("s3", "s3://written/changes", false, on_floci()) == ""
+            assert broken_set_rules("s3", "s3://written/changes", false, on_floci()) == ""
         } }
     } } }
 }

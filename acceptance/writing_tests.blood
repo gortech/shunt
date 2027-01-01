@@ -1,7 +1,13 @@
 namespace acceptance
 
-priv fn not_arrived(move said: Result<(), shunt.Changes.Error>) -> Vec<shunt.Cause> {
-    match move said { .Ok(_) => [], .Err(why) => why.failed.clone() }
+priv fn not_arrived(move said: shunt.Published) -> Vec<shunt.Cause> needs { shunt.SetFiles } {
+    match move said {
+        .Everything => [],
+        .Rest { failed, rest } => {
+            shunt.discard(move rest)
+            failed
+        },
+    }
 }
 
 priv fn new_bucket(files: Vec<(str, Vec<u8>)>) -> Shared<Mutex<Bucket>> {
@@ -23,8 +29,14 @@ test "S3 and Google follow the rules for changes" {
     let bucket = new_bucket([])
     defer Shared.release_mutex<Bucket>(move bucket)
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), BucketServer(bucket) } {
-        provide { Around(fake_bucket("s3")) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.s3.Source("s3", amazon()) } { assert broken_writing_rules("s3", "s3://b", false) == "" } }
-        provide { Around(fake_bucket("google")) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.gcs.Source("gcs", from_token("t")) } { assert broken_writing_rules("gcs", "gs://b", false) == "" } }
+        provide { Around(fake_bucket("s3")) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.s3.Source("s3", amazon()) } {
+            assert broken_writing_rules("s3", "s3://b", false) == ""
+            assert broken_set_rules("s3", "s3://b", false) == ""
+        } }
+        provide { Around(fake_bucket("google")) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.gcs.Source("gcs", from_token("t")) } {
+            assert broken_writing_rules("gcs", "gs://b", false) == ""
+            assert broken_set_rules("gcs", "gs://b", false) == ""
+        } }
     }
 }
 
@@ -81,7 +93,7 @@ test "a database in a bucket gets new rows, in a set of changes" {
                     let changes = shunt.start()
                     let said = provide { shunt.Unsent(changes.inside()) } { two_connections("/data/items.db") }
                     let outside = row_count("/data/items.db")
-                    let failed = not_arrived(try shunt.publish(move changes))
+                    let failed = not_arrived(shunt.publish(move changes))
                     assert said == "busy, then 2003 rows"
                     assert outside == "2000 1999 \n"
                     assert failed.is_empty()
@@ -90,7 +102,7 @@ test "a database in a bucket gets new rows, in a set of changes" {
 
                     let open = shunt.start()
                     let db = provide { shunt.Unsent(open.inside()) } { left_open_with_change("/data/items.db") }
-                    let refused = not_arrived(try shunt.publish(move open))
+                    let refused = not_arrived(shunt.publish(move open))
                     match move db { .Some(left) => bsqlite.Database.close(move left), .None => () }
                     assert !refused.is_empty() && refused.all { cause => cause.why is .StillOpen }
                     assert row_count("/data/items.db") == "2003 5000 \n"

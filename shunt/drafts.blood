@@ -72,6 +72,9 @@ priv struct Node {
     /// The file is open for changing in pieces. When one does not arrive, this is `was` until a later one does.
     before: Option<Seen> = .None
     fails: bool = false
+    /// From earlier tries to publish it, with the reason that the program has got.
+    trace: Trace = Trace {}
+    why: Option<Cause.Why> = .None
 }
 
 priv struct Listed {
@@ -326,7 +329,7 @@ priv fn tell_piece(state: Shared<Mutex<State>>, opened: Opened, has_arrived: boo
         let at = opened.set
         loop {
             let parent: u64 = 0
-            let _ = s.sets.modify(at) { mut changes =>
+            change_set(mut s, at) { mut changes =>
                 parent = changes.parent
                 let _ = changes.seen.modify(shows.object) { mut told => if told.opened is .Some(answer) && same_seen(answer.seen, version) {
                     told.fails = !has_arrived
@@ -345,6 +348,11 @@ priv fn tell_piece(state: Shared<Mutex<State>>, opened: Opened, has_arrived: boo
             at = parent
         }
     }
+}
+
+/// A set, or what is left of one: a file can still be open there when nothing of it could be sent.
+priv fn change_set(mut s: State, set: u64, change: (mut ChangeSet) -> ()) {
+    let _ = if s.rests.contains(set) { s.rests.modify(set, change) } else { s.sets.modify(set, change) }
 }
 
 /// The same for a listing. `asked` is the moment when the source was asked for it, and `since` the one before the program

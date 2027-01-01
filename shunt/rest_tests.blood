@@ -1,0 +1,400 @@
+namespace shunt
+
+priv fn texts(failed: Vec<Cause>) -> Vec<str> { failed.map { cause => "${cause.path}: ${reason(cause.why)}" } }
+
+priv fn recorded(move said: Published, mut lists: Vec<Vec<str>>) -> Published {
+    match move said {
+        .Everything => {
+            lists.push([])
+            .Everything
+        },
+        .Rest { failed, rest } => {
+            lists.push(texts(failed))
+            .Rest { failed, rest }
+        },
+    }
+}
+
+priv fn retried(move said: Published) -> Published needs { SetFiles, std.tasks.Tasks } {
+    match move said { .Everything => .Everything, .Rest { rest, .. } => publish(move rest) }
+}
+
+priv fn repaired(server: Shared<Mutex<Server>>) {
+    writing(server) { mut w =>
+        w.broken = Map.new()
+        w.done = []
+    }
+}
+
+test "the rest is sent in the right order, too" {
+    let server = serving_all([("a", "first")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => w.broken.insert("b", .Refused("no")) }
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
+                std.sys.Fs.rename("/data/a", "/data/b")?
+                std.sys.write_text("/data/a", "second")?
+            }
+        }
+        let lists: Vec<Vec<str>> = []
+        let said = recorded(retried(recorded(publish(move changes), mut lists)), mut lists)
+        let before = all_files(server)
+        repaired(server)
+        let left = texts(not_arrived(retried(move said)))
+        result?
+        assert before == "a=first"
+        for list in mut lists { list.sort() }
+        assert lists == [["/data/a: held", "/data/b: no"], ["/data/a: held", "/data/b: no"]] && left == []
+        assert done(server) == ["put b", "put a"] && all_files(server) == "a=second b=first"
+    }
+}
+
+test "each try sends what it can, and nothing twice" {
+    let names: Vec<str> = ["a", "b", "c", "d"]
+    let server = serving_all([("gone", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => for name in ["b", "c"] { w.broken.insert(name.clone(), .Refused("no")) } }
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
+                for name in names { std.sys.write_text("/data/$name", name)? }
+                std.sys.Fs.remove("/data/gone")?
+            }
+        }
+        let lists: Vec<Vec<str>> = []
+        let said = recorded(publish(move changes), mut lists)
+        writing(server) { mut w => let _ = w.broken.remove("b") }
+        let said = recorded(retried(move said), mut lists)
+        writing(server) { mut w => let _ = w.broken.remove("c") }
+        let left = texts(not_arrived(retried(move said)))
+        result?
+        assert lists == [["/data/b: no", "/data/c: no", "/data/gone: held"], ["/data/c: no", "/data/gone: held"]] && left == []
+        assert done(server) == ["put a", "put d", "put b", "put c", "delete gone"] && all_files(server) == "a=a b=b c=c d=d"
+    }
+}
+
+test "the rest never replaces what was saved in between" {
+    for by_us in [false, true] {
+        for (is_there, deletes) in [(false, false), (true, false), (true, true)] {
+            let server = serving_all(if is_there { [("f", "old")] } else { [] })
+            defer Shared.release_mutex<Server>(move server)
+            provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                writing(server) { mut w => w.broken.insert("f", .Refused("no")) }
+                let changes = start()
+                let result = try { provide { Unsent(changes.inside()) } { if deletes { std.sys.Fs.remove("/data/f")? } else { std.sys.write_text("/data/f", "in the set")? } } }
+                let lists: Vec<Vec<str>> = []
+                let said = recorded(publish(move changes), mut lists)
+                repaired(server)
+                let saved = try { if by_us { std.sys.write_text("/data/f", "newer")? } else { elsewhere(server, "f", .Some("newer")) } }
+                let left = texts(not_arrived(retried(recorded(retried(move said), mut lists))))
+                result?
+                saved?
+                assert lists == [["/data/f: no"], ["/data/f: changed"]] && left == ["/data/f: changed"]
+                assert all_files(server) == "f=newer"
+            }
+        }
+    }
+}
+
+test "of a place that changes in one step, everything is in the rest" {
+    let names: Vec<str> = ["$i" for i in 0u64..10]
+    let server = serving_all([("4", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    in_one_step(server, 100)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => w.broken.insert("4", .Refused("no")) }
+        let changes = start()
+        let result = try { provide { Unsent(changes.inside()) } { for name in names { std.sys.write_text("/data/$name", "new")? } } }
+        let lists: Vec<Vec<str>> = []
+        let said = recorded(publish(move changes), mut lists)
+        repaired(server)
+        let left = texts(not_arrived(retried(move said)))
+        result?
+        assert lists == [names.map { name => if name == "4" { "/data/4: no" } else { "/data/$name: held" } }] && left == []
+        assert steps_done(server) == ["put 0, put 1, put 2, put 3, put 4, put 5, put 6, put 7, put 8, put 9"]
+    }
+}
+
+/// Everything that a program can do by path in the set, with the reasons why it does not work.
+priv fn ways_in(inside: Inside) -> Vec<str> needs { SetFiles, Control, std.sys.Fs } {
+    let out: Vec<str> = []
+    provide { Unsent(inside) } {
+        let all: Vec<Result<(), std.sys.IoError>> = [
+            try { let _ = std.sys.Fs.read("/data/f")? },
+            try { std.sys.write_text("/data/f", "more")? },
+            try { std.sys.write_text("/data/other", "more")? },
+            try { std.sys.Fs.close(std.sys.Fs.open("/data/f", .ReadWrite)?)? },
+            try { std.sys.Fs.close(std.sys.Fs.open("/data/f", .Append)?)? },
+            try { std.sys.Fs.remove("/data/f")? },
+            try { std.sys.Fs.remove_tree("/data/dir")? },
+            try { std.sys.Fs.rename("/data/f", "/data/h")? },
+            try { let _ = std.sys.Fs.copy_file("/data/f", "/data/h")? },
+            try { std.sys.Fs.make_dir_all("/data/made")? },
+            try { let _ = std.sys.Fs.list("/data")? },
+            try { let _ = std.sys.Fs.stat("/data/f")? },
+            try { let _ = std.sys.Fs.exists("/data/f")? },
+        ]
+        for one in all { out.push(if one is .Err(e) { "${e.kind}" } else { "worked" }) }
+        out.push(if why_not("/data/f") is .Some(why) { reason(why) } else { "no reason" })
+    }
+    out
+}
+
+test "no new work gets into a rest" {
+    let server = serving_all([("f", "old"), ("dir/a", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => w.broken.insert("f", .Refused("no")) }
+        let changes = start()
+        let inside = changes.inside()
+        let result = try { provide { Unsent(inside) } { std.sys.write_text("/data/f", "mine")? } }
+        // It was started in the outer set while that one could still be used.
+        let inner = provide { Unsent(inside) } { start() }
+        let in_inner = try { provide { Unsent(inner.inside()) } { std.sys.write_text("/data/g", "inner")? } }
+        let lists: Vec<Vec<str>> = []
+        let said = recorded(publish(move changes), mut lists)
+        repaired(server)
+        let found = ways_in(inside)
+        let of_inner = texts(not_arrived(publish(move inner)))
+        let left = texts(not_arrived(retried(move said)))
+        result?
+        in_inner?
+        let why = found.pop() ?? ""
+        assert why == "over" && found.all { said => said == "Input/output error" }
+        assert of_inner == ["/data/g: over"]
+        assert lists == [["/data/f: no"]] && left == []
+        assert done(server) == ["put f"] && all_files(server) == "dir/a=old f=mine"
+    }
+}
+
+test "a discarded rest changes nothing" {
+    let server = serving_all([("a", "old"), ("b", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        writing(server) { mut w => w.broken.insert("b", .Refused("no")) }
+        let changes = start()
+        let result = try { provide { Unsent(changes.inside()) } { for name in ["a", "b"] { std.sys.write_text("/data/$name", "new")? } } }
+        let left = texts(not_arrived(publish(move changes)))
+        result?
+        assert left == ["/data/b: no"] && done(server) == ["put a"] && all_files(server) == "a=new b=old"
+        // Nothing of the rest is in the way of new work.
+        repaired(server)
+        std.sys.write_text("/data/b", "newer")?
+        assert all_files(server) == "a=new b=newer"
+    }
+}
+
+priv fn left_open(path: str, how: std.sys.OpenHow) -> i32 needs { std.sys.Fs } fails { std.sys.IoError } { std.os.into_raw(std.sys.Fs.open(path, how)?) }
+
+priv fn close_all(open: Vec<i32>) needs { std.sys.Fs } { for raw in open { std.sys.Fs.close_quiet(std.os.from_raw(raw)) } }
+
+priv fn write_on(raw: i32, text: str) -> bool needs { std.sys.Fs } {
+    let fd = std.os.from_raw(raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    (try std.sys.Fs.write_all(fd, bytes(text))).is_ok()
+}
+
+test "a program goes on with its open files after a set was refused, and nothing is missing" {
+    let server = serving_all([("late", "old"), ("read", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let open: Vec<i32> = []
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
+                std.sys.write_text("/data/a", "finished")?
+                open.push(left_open("/data/b", .Append)?)
+                assert write_on(open[0], "one ")
+                // Nothing is written there yet.
+                open.push(left_open("/data/late", .Append)?)
+                open.push(left_open("/data/read", .Read)?)
+            }
+        }
+        let lists: Vec<Vec<str>> = []
+        let said = recorded(retried(recorded(publish(move changes), mut lists)), mut lists)
+        let sent = done(server)
+        let written = write_on(open[0], "two") && write_on(open[1], " and more")
+        close_all(open)
+        let left = texts(not_arrived(retried(move said)))
+        result?
+        assert lists == [["/data/a: held", "/data/b: still open"], ["/data/a: held", "/data/b: still open"]] && sent == []
+        assert written && left == []
+        assert all_files(server) == "a=finished b=one two late=old and more read=old"
+    }
+}
+
+test "what a refused set saw still counts outside of it" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let open: Vec<i32> = []
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
+                assert text_at("/data/f") == "old"
+                open.push(left_open("/data/g", .Append)?)
+                assert write_on(open[0], "half")
+            }
+        }
+        let said = publish(move changes)
+        elsewhere(server, "f", .Some("theirs"))
+        let saved = try std.sys.write_text("/data/f", "mine")
+        let why = why_not("/data/f")
+        let _ = not_arrived(move said)
+        result?
+        assert saved.is_err() && why == .Some(.Source(.Changed)) && all_files(server) == "f=theirs"
+        // It belongs to nobody any more.
+        assert !write_on(open[0], "more")
+        close_all(open)
+    }
+}
+
+test "a piece that does not arrive after a refused try counts like one before it" {
+    for arrives in [false, true] {
+        let server = with_large("f", numbered(5 * PIECE))
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+            // The program has the old version, and then opens a newer one, of which it gets nothing yet.
+            let _ = std.sys.Fs.read("/data/f")?
+            let theirs = Vec.filled<u8>(5 * PIECE, 9)
+            Shared.with_mutex(server) { mut s => set_file(mut s, "f", .Some(theirs.clone())) }
+            let raw: Vec<i32> = []
+            let changes = start()
+            let result = try { provide { Unsent(changes.inside()) } {
+                raw.push(left_open("/data/f", .ReadWrite)?)
+                let fd = std.os.from_raw(raw[0])
+                defer { let _ = std.os.into_raw(move fd) }
+                let _ = std.sys.Fs.write_at(fd, 0, Vec.filled<u8>(PIECE, 7))?
+            } }
+            let lists: Vec<Vec<str>> = []
+            let said = recorded(publish(move changes), mut lists)
+            if !arrives { Shared.with_mutex(server) { mut s => s.broken = .Some(.Unreachable("no route")) } }
+            let fd = std.os.from_raw(raw[0])
+            let piece = held_from(fd, 2 * PIECE)
+            std.sys.Fs.close_quiet(move fd)
+            Shared.with_mutex(server) { mut s => s.broken = .None }
+            let left = texts(not_arrived(retried(move said)))
+            result?
+            assert lists == [["/data/f: still open"]] && (piece == "5") == arrives
+            assert left == (if arrives { [] } else { ["/data/f: changed"] })
+            assert (bytes_at_source(server, "f") == theirs) != arrives
+        }
+    }
+}
+
+test "an inner set that cannot go over stays whole, and so does the outer one" {
+    for in_the_way in ["changed", "open"] {
+        let server = serving_all([("f", "old"), ("g", "old")])
+        defer Shared.release_mutex<Server>(move server)
+        provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+            let open: Vec<i32> = []
+            let lists: Vec<Vec<str>> = []
+            let changes = start()
+            let inside = changes.inside()
+            let result = try { provide { Unsent(inside) } {
+                if in_the_way == "open" { open.push(left_open("/data/f", .ReadWrite)?) }
+                let inner = start()
+                let worked = try {
+                    provide { Unsent(inner.inside()) } {
+                        std.sys.write_text("/data/f", "inner")?
+                        std.sys.Fs.remove("/data/g")?
+                        std.sys.Fs.make_dir_all("/data/made")?
+                    }
+                    if in_the_way == "changed" { std.sys.write_text("/data/f", "outer")? }
+                }
+                let said = recorded(publish(move inner), mut lists)
+                let now = "${text_at("/data/f")}, ${text_at("/data/g")}, ${listed_at("/data")}"
+                close_all(open)
+                lists.push(texts(not_arrived(retried(move said))))
+                worked?
+                assert now == (if in_the_way == "open" { "old, old, f g" } else { "outer, old, f g" })
+            } }
+            let left = published(move changes, move result)?
+            assert left == []
+            if in_the_way == "open" {
+                assert lists == [["/data/f: still open", "/data/g: held"], []] && all_files(server) == "f=inner"
+            } else {
+                assert lists == [["/data/f: changed", "/data/g: held"], ["/data/f: changed", "/data/g: held"]] && all_files(server) == "f=outer g=old"
+            }
+        }
+    }
+}
+
+test "a folder that an inner set has made goes over with its rest" {
+    let server = serving_all([("f", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = try { provide { Unsent(changes.inside()) } {
+            let inner = start()
+            let open: Vec<i32> = []
+            let worked = try { provide { Unsent(inner.inside()) } {
+                std.sys.Fs.make_dir_all("/data/made")?
+                open.push(left_open("/data/new", .CreateNew)?)
+            } }
+            let said = publish(move inner)
+            let before = listed_at("/data")
+            close_all(open)
+            let left = texts(not_arrived(retried(move said)))
+            worked?
+            assert before == "f" && left == [] && listed_at("/data") == "f made/ new"
+        } }
+        dropped(move changes, move result)?
+    }
+}
+
+/// The number of drafts, and of their local files.
+priv fn drafts_left(state: Shared<Mutex<State>>) -> (u64, u64) needs { std.sys.Fs } {
+    let (drafts, dirs) = Shared.with_mutex(state) { mut s => (s.drafts.len(), s.unsent_dirs.values()) }
+    let files: u64 = 0
+    for dir in dirs { if (try std.sys.Fs.list(dir)) is .Ok(found) { files += found.len() } }
+    (drafts, files)
+}
+
+test "what has arrived takes no more room, and what has not does until it is discarded" {
+    for in_folder in [false, true] {
+        let server = with_large("f", numbered(10))
+        defer Shared.release_mutex<Server>(move server)
+        let log = new_log()
+        defer Shared.release_mutex<Log>(move log)
+        let state = new_state()
+        defer Shared.release_mutex<State>(move state)
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live } {
+            let folders = checked_folders([Folder { keep: if in_folder { .Folder("/kept") } else { .Memory }, ..open_to(.Delete) }])?
+            let set = start_in(state, 0)
+            for name in ["a", "b"] { write_path(folders, log, state, set, "write", "/data/$name", numbered(3 * PIECE), .None)? }
+            assert drafts_left(state) == (2, if in_folder { 2 } else { 0 })
+            let all = close_changes(folders, log, state, set)
+            let failed: Map<u64, Miss> = Map.new()
+            failed.insert(1, Miss { cause: cause_of(log, "publish", "/data/b", "x", .Held("a test")) })
+            assert texts(settle_set(log, state, set, all.list, failed)) == ["/data/b: held"]
+            assert drafts_left(state) == (1, if in_folder { 1 } else { 0 })
+            forget_set(state, set)
+            assert drafts_left(state) == (0, 0)
+            assert Shared.with_mutex(state) { mut s => s.rests.is_empty() }
+        }
+    }
+}
+
+test "a set that can never be sent stays whole" {
+    let server = serving_all([("f", "old"), ("g", "old")])
+    defer Shared.release_mutex<Server>(move server)
+    provide { std.tasks.Tasks.Deterministic, std.sys.MemFs, Folders([open_to(.Delete), Folder { path: "/same", source: "near", address: "${data().address}/", ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let changes = start()
+        let result = try {
+            provide { Unsent(changes.inside()) } {
+                std.sys.Fs.remove("/data/f")?
+                std.sys.write_text("/same/f", "new")?
+                std.sys.write_text("/data/g", "new")?
+            }
+        }
+        let lists: Vec<Vec<str>> = []
+        let left = texts(not_arrived(retried(recorded(publish(move changes), mut lists))))
+        result?
+        assert lists == [["/data/f: other source", "/same/f: other source", "/data/g: held"]] && left == lists[0]
+        assert done(server).is_empty()
+    }
+}

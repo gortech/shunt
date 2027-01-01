@@ -54,6 +54,9 @@ priv struct State {
     used: Set<str> = Set.new()
     locks: Vec<i32> = []
     sets: Map<u64, ChangeSet> = Map.new()
+    /// Sets that were published, with what did not arrive. Whatever looks for a set by path looks only in `sets`, so
+    /// nothing new gets into these.
+    rests: Map<u64, ChangeSet> = Map.new()
     drafts: Map<u64, Draft> = Map.new()
     /// For sets, drafts, and the order in which things happened.
     last_number: u64 = 0
@@ -288,6 +291,8 @@ priv fn ask_again<T>(folder: Folder, question: () -> Result<T, Source.Error>) ->
 }
 
 priv fn passes(failure: Source.Error) -> bool { failure is .Busy(_) | .Unreachable(_) }
+
+priv fn is_passing(why: Cause.Why) -> bool { why is .Source(failure) | .MayHaveArrived(failure) && passes(failure) }
 
 priv fn ask_while<T, E>(folder: Folder, question: () -> Result<T, E>, may_pass: E -> bool) -> Result<T, E> needs { std.sys.Clock } {
     // shortcut: a listing starts again at its first part, go on from the last one when large folders never get through

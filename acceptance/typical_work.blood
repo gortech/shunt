@@ -52,6 +52,9 @@ priv fn writing_work() -> Vec<(str, Vec<Act>)> {
         ("delete a folder", [.Start, .DeleteFolder { path: "/one/dir" }, .Save { path: "/one/dir/b", content: new }, .Publish, .List { path: "/one" }])
         ("a set in a set", [.Start, .Save { path: "/one/a", content: new }, .Start, .Save { path: "/one/a", content: other }, .Rename { from: "/one/e", to: "/one/f" }, .Publish, .Start, .Delete { path: "/one/a" }, .Discard, .Publish, .Read { path: "/one/a" }])
         ("think better of it", [.Start, .Read { path: "/one/a" }, .Save { path: "/one/a", content: new }, .Delete { path: "/one/e" }, .Discard, .Read { path: "/one/a" }, .Look { path: "/one/e" }])
+        ("publish the rest of a set", [.Start, .Save { path: "/one/a", content: new }, .Save { path: "/one/dir/new", content: other }, .Delete { path: "/one/e" }, .Publish, .Again, .Read { path: "/one/a" }, .List { path: "/one" }])
+        ("publish the rest after somebody else's change", [.Start, .Read { path: "/one/a" }, .Save { path: "/one/a", content: new }, .Save { path: "/one/dir/new", content: other }, .Publish, .Meanwhile { name: "a", content: .Some(small(13)) }, .Again, .Read { path: "/one/a" }, .Read { path: "/one/dir/new" }])
+        ("publish the rest with a renamed file", [.Start, .Rename { from: "/one/a", to: "/one/old" }, .Save { path: "/one/a", content: new }, .Publish, .Again, .Read { path: "/one/old" }, .Read { path: "/one/a" }])
         ("read again after a set failed", [.Start, .Save { path: "/one/a", content: new }, .Publish, .Start, .Read { path: "/one/a" }, .Save { path: "/one/a", content: other }, .Publish])
     ]
 }
@@ -155,7 +158,9 @@ pub fn done_in_all_ways(kind: str, most: u64) -> Tally needs { NoNetwork, std.ta
             for past in plain.past {
                 for at in 0..past.scene.asked.len() {
                     let about = file_at(past, at)
-                    for trick in [Trick.NeverArrives, .LosesAnswer, .CutsAnswer, .Busy, .Other { name: about.clone(), content: .Some(small(99)) }, .Other { name: about, content: .None }] {
+                    let tricks: Vec<Trick> = [.NeverArrives, .LosesAnswer, .CutsAnswer, .Busy, .Other { name: about.clone(), content: .Some(small(99)) }, .Other { name: about, content: .None }]
+                    if past.scene.asked[at].is_change && is_for_others(kind, past.scene.asked[at].what) { tricks.push(.Late) }
+                    for trick in tricks {
                         // Another program that acts again and again would not change more.
                         for for_good in if trick is .Other { .. } { [false].to_vec() } else { [false, true].to_vec() } {
                             if tally.messages.len() >= most { return tally }
