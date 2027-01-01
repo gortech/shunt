@@ -67,10 +67,8 @@ priv fn hub_error(status: u16, message: str) -> http.StubReply { said(status, [(
 /// What Hugging Face says is not there.
 priv fn hub_code(status: u16, code: str) -> http.StubReply { said(status, [("X-Error-Code", code.clone())], "") }
 
-/// How many requests are left, and when there will be more.
 priv fn hub_limit(left: u64, seconds: u64) -> (str, str) { ("RateLimit", "\"api\";r=$left;t=$seconds") }
 
-/// A refusal because of too much to do, perhaps with the time after which the program should ask again.
 priv fn overloaded(kind: str, status: u16, wait_s: Option<u64>) -> http.StubReply {
     let pairs: Vec<(str, str)> = match wait_s {
         .Some(seconds) => [if kind == "hub" { hub_limit(0, seconds) } else { ("Retry-After", "$seconds") }],
