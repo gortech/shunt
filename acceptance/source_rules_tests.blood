@@ -132,11 +132,7 @@ priv fn web_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
         .NoFile => said(404, [], ""),
         .NotAllowed | .GoneAndHidden => said(403, [], ""),
         .Refused => said(401, [], ""),
-        .BreaksOff | .BreaksInside | .BreaksAndReplaced => {
-            let reply = file_reply(now, req)
-            let .Ok { status, headers, body } = reply else { return reply }
-            if now is .BreaksOff { broken_reply(status, headers, body, 0) } else if body.len() > 1 { broken_reply(status, headers, body, body.len() / 2) } else { reply }
-        },
+        .BreaksOff | .BreaksInside | .BreaksAndReplaced => spoiled("web", now, req, file_reply(now, req)),
         _ => file_reply(now, req),
     }
 }

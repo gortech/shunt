@@ -12,9 +12,6 @@ priv struct Download {
     replaces: u64
     size: u64
     replaced: u64 = 0
-    /// Bytes of the file that the server has sent.
-    sent: u64 = 0
-    asked: u64 = 0
 }
 
 priv layer Shaky(download: Shared<Mutex<Download>>): Upstream {
@@ -26,14 +23,10 @@ priv layer Shaky(download: Shared<Mutex<Download>>): Upstream {
                 changed_by_other(mut d.stage, "f", .Some(bytes_of(Content { number, size })))
             }
             let reply = answer_of_server(mut d.stage, req)
-            d.stage.moment += 1
             let .Ok { status, headers, body } = reply else { return reply }
             if !is_content(d.stage.kind, req) || status >= 300 { return reply }
-            d.asked += 1
-            let breaks = d.breaks > 0 && std.rand.Rng.below(mut d.r, d.breaks) == 0
-            let arrived = if breaks { std.rand.Rng.below(mut d.r, body.len() + 1) } else { body.len() }
-            d.sent += arrived
-            if breaks { broken_reply(status, headers, body, arrived) } else { reply }
+            if d.breaks == 0 || std.rand.Rng.below(mut d.r, d.breaks) > 0 { return reply }
+            broken_reply(status, headers, body, std.rand.Rng.below(mut d.r, body.len() + 1))
         }
     }
 }

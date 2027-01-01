@@ -47,7 +47,7 @@ priv fn piece_entry(opened: Opened, size: u64, index: u64) -> Entry {
     Entry { file_name: "${opened.version_name}-$size-$index", key: "${opened.key}$size $index" }
 }
 
-/// How much of an unfinished download goes into one local file. A run that stops loses less than this.
+/// How much of an unfinished download goes into one local file.
 const BLOCK: u64 = 16_777_216
 
 /// A file that is not complete yet, in blocks of the same size. Only files of more than one block have this.
@@ -55,35 +55,35 @@ priv struct Unfinished {
     /// Where its blocks are saved. Without a local folder, they are not.
     dir: Option<str>
     /// How the names of its blocks begin.
-    name: str
+    prefix: str
     key: str
     block: u64
     size: u64
 }
 
 /// How the names of the blocks of all versions of a file begin.
-priv fn blocks_of(file: Source.Place) -> str { "part-${short_hash(place_key(file))}-" }
+priv fn block_prefix(file: Source.Place) -> str { "part-${short_hash(place_key(file))}-" }
 
 priv fn unfinished(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, known: Source.Described) -> Option<Unfinished> {
     let block = Shared.with_mutex(state) { mut s => s.block }
     if known.version is .None || known.size <= block { return .None }
     let key = file_key(file, known)
-    .Some(Unfinished { dir: if folder.keep is .Folder(dir) { .Some(dir.clone()) } else { .None }, name: "${blocks_of(file)}${short_hash(key)}-", key, block, size: known.size })
+    .Some(Unfinished { dir: if folder.keep is .Folder(dir) { .Some(dir.clone()) } else { .None }, prefix: "${block_prefix(file)}${short_hash(key)}-", key, block, size: known.size })
 }
 
-priv fn block_entry(all: Unfinished, i: u64) -> Entry { Entry { file_name: "${all.name}$i", key: "${all.key}part ${all.block} $i" } }
+priv fn block_entry(blocks: Unfinished, i: u64) -> Entry { Entry { file_name: "${blocks.prefix}$i", key: "${blocks.key}part ${blocks.block} $i" } }
 
-priv fn block_len(all: Unfinished, i: u64) -> u64 { std.num.min(all.block, all.size - i * all.block) }
+priv fn block_len(blocks: Unfinished, i: u64) -> u64 { std.num.min(blocks.block, blocks.size - i * blocks.block) }
 
 /// A block that cannot be read counts as missing, because it can be fetched again.
-priv fn block_there(all: Unfinished, i: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
-    let .Some(dir) = all.dir else { return .None }
-    let len = block_len(all, i)
+priv fn block_there(blocks: Unfinished, i: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(dir) = blocks.dir else { return .None }
+    let len = block_len(blocks, i)
     let into = std.bytes.Bytes.new()
-    if copy_stored(dir, block_entry(all, i), len, 0, len, mut into) ?? false { .Some(std.bytes.Bytes.into_vec(move into)) } else { .None }
+    if copy_stored(dir, block_entry(blocks, i), len, 0, len, mut into) ?? false { .Some(std.bytes.Bytes.into_vec(move into)) } else { .None }
 }
 
-priv fn drop_blocks(all: Option<Unfinished>) needs { std.sys.Fs } { if all is .Some(Unfinished { dir: .Some(dir), name, .. }) { drop_named(dir, name) } }
+priv fn drop_blocks(saving: Option<Unfinished>) needs { std.sys.Fs } { if saving is .Some(Unfinished { dir: .Some(dir), prefix, .. }) { drop_named(dir, prefix) } }
 
 /// What cannot be removed here stays for [[clean]].
 priv fn drop_named(dir: str, start: str) needs { std.sys.Fs } {
@@ -188,9 +188,9 @@ priv fn keep(folder: Folder, state: Shared<Mutex<State>>, opened: Opened, entry:
         if folder.fetch is .Pieces { return store_piece(dir, entry, move bytes)? }
         if bytes.len() <= (Shared.with_mutex(state) { mut s => s.block }) { return store(dir, entry, move bytes)? }
         // All of the file is there now, so its blocks are of no more use, whatever their version.
-        let blocks = blocks_of(opened.file)
-        store(dir, entry, move bytes, blocks)?
-        return drop_named(dir, blocks)
+        let prefix = block_prefix(opened.file)
+        store(dir, entry, move bytes, prefix)?
+        return drop_named(dir, prefix)
     }
     // Another task can have closed the file meanwhile. Then nobody needs the bytes.
     Shared.with_mutex(state) { mut s =>
@@ -228,16 +228,16 @@ priv fn copy_stored(dir: str, entry: Entry, size: u64, from: u64, n: u64, mut in
     true
 }
 
-/// Saves an entry so that it is complete or absent even after a power loss. Where there is no room for it, the blocks
-/// whose names begin with `blocks` go first.
-priv fn store(dir: str, entry: Entry, move bytes: Vec<u8>, blocks: str = "") needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Saves an entry so that it is complete or absent even after a power loss. Where there is no room for it, the files
+/// whose names begin with `expendable` go first.
+priv fn store(dir: str, entry: Entry, move bytes: Vec<u8>, expendable: str = "") needs { std.sys.Fs } fails { std.sys.IoError } {
     make_private_dir(dir)?
     let size = bytes.len()
     bytes.append_move(std.bytes.of_str(entry_end(entry.key, size)))
     std.sys.Fs.write_durable(entry_path(dir, entry), bytes, .Stable) catch {
         e => {
-            if blocks.is_empty() || !(e.kind is .Other { code } && code == std.os.ENOSPC) { fail e }
-            drop_named(dir, blocks)
+            if expendable.is_empty() || !(e.kind is .Other { code } && code == std.os.ENOSPC) { fail e }
+            drop_named(dir, expendable)
             std.sys.Fs.write_durable(entry_path(dir, entry), bytes, .Stable)?
         }
     }

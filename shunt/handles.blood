@@ -240,28 +240,28 @@ priv fn fetch_for(folder: Folder, state: Shared<Mutex<State>>, opened: Opened, r
 /// if the fingerprint shows that its bytes are the same.
 priv fn fetch_noted(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, known: Source.Described, sha256: Option<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Source.Error, std.sys.IoError } {
     if known.version is .None { return fetch_current(folder, state, file, known, sha256)? }
-    let all = unfinished(folder, state, file, known)
-    let bytes = fetch_checked(folder, all, file, known, .None) catch {
+    let saving = unfinished(folder, state, file, known)
+    let bytes = fetch_checked(folder, saving, file, known, .None) catch {
         std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
         failure => {
             if failure is .Changed && sha256 is .Some(_) { return fetch_current(folder, state, file, known, sha256)? }
             fail failure
         }
     }
-    expected(all, move bytes, sha256)?
+    expected(saving, move bytes, sha256)?
 }
 
 priv fn fetch_current(folder: Folder, state: Shared<Mutex<State>>, file: Source.Place, known: Source.Described, sha256: Option<str>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Source.Error, std.sys.IoError } {
     let now = ask_again(folder) { => try Source.describe(file) }?
     if now.size != known.size { fail .Changed }
-    let all = unfinished(folder, state, file, now)
-    let bytes = fetch_checked(folder, all, file, now, .None)?
-    expected(all, move bytes, sha256)?
+    let saving = unfinished(folder, state, file, now)
+    let bytes = fetch_checked(folder, saving, file, now, .None)?
+    expected(saving, move bytes, sha256)?
 }
 
-priv fn expected(all: Option<Unfinished>, move bytes: Vec<u8>, sha256: Option<str>) -> Vec<u8> needs { std.sys.Fs } fails { Source.Error } {
+priv fn expected(saving: Option<Unfinished>, move bytes: Vec<u8>, sha256: Option<str>) -> Vec<u8> needs { std.sys.Fs } fails { Source.Error } {
     if sha256 is .Some(noted) && sha256_of(bytes) != noted {
-        drop_blocks(all)
+        drop_blocks(saving)
         fail .Changed
     }
     bytes
@@ -350,9 +350,9 @@ priv fn next_wait_ms(retries: Folder.Retries, own_wait: u64, failure: Source.Err
 /// The folder for a question whose answer is not worth minutes.
 priv fn in_a_hurry(folder: Folder) -> Folder { Folder { retries: Folder.Retries { server_wait: .Ignored, ..folder.retries }, ..folder.clone() } }
 
-/// Saves what has arrived of a whole file in the blocks of `all`, so that a later run can go on from there.
-priv fn fetch_checked(folder: Folder, all: Option<Unfinished>, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Source.Error, std.sys.IoError } {
-    let failure = match receive(folder, all, file, known, range) {
+/// Saves what has arrived of a whole file in the blocks of `saving`, so that a later run can go on from there.
+priv fn fetch_checked(folder: Folder, saving: Option<Unfinished>, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Source.Error, std.sys.IoError } {
+    let failure = match receive(folder, saving, file, known, range) {
         .Ok(got) => {
             if range is .Some(_) { return got.bytes }
             match try (ask_again(folder) { => try Source.verify(file, known, got.checksum, got.bytes) }) {
@@ -365,7 +365,7 @@ priv fn fetch_checked(folder: Folder, all: Option<Unfinished>, file: Source.Plac
     }
     let why = if replaced(folder, file, known, failure) { Source.Error.Changed } else { failure }
     // Every later run could fail in the same way.
-    if why is .BadReply(_) | .Changed | .Missing { drop_blocks(all) }
+    if why is .BadReply(_) | .Changed | .Missing { drop_blocks(saving) }
     fail why
 }
 

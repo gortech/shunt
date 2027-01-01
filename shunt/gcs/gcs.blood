@@ -197,8 +197,11 @@ priv fn gcs_fetch(config: Config, token: str, place: Place, known: shunt.Source.
 
 /// `sums` look like `crc32c=n03x6A==,md5=...`.
 priv fn checksum_in(sums: Vec<str>) -> Option<str> {
-    let given = std.text.join(sums, ",").split(",").map { one => std.text.trim(one).clone() }.filter { one => one.starts_with("crc32c=") }
-    (try given.pop()).ok().map { move sum => sum[7..].clone() }
+    let found: Option<str> = .None
+    for one in std.text.join(sums, ",").split(",") {
+        if (try std.text.strip_prefix(std.text.trim(one), "crc32c=")) is .Ok(sum) { found = .Some(sum.clone()) }
+    }
+    found
 }
 
 /// As Google writes it.

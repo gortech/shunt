@@ -141,7 +141,7 @@ test "a folder that a program uses is not cleaned" {
     provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, CleanerBelow } {
         for version in 1i64..3 { keep_version(stored_in("/kept"), server, version)? }
         let before = everything("/kept")?
-        provide { std.tasks.PoolTasks, Folders([stored_in("/kept")]), Source.Scripted(server), Remote } {
+        provide { Folders([stored_in("/kept")]), Source.Scripted(server), Remote } {
             assert std.sys.Fs.exists("/data/f")?
             assert Cleaner.try_it("/kept") == "a program is using it"
             // Here, the program's own disk is the remote one.

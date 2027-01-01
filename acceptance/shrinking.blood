@@ -43,7 +43,7 @@ priv fn smaller_ways(story: Story) -> Vec<Story> {
     for k in 0..story.folders.len() {
         let (folder, first) = (story.folders[k].clone(), story.folders[0].clone())
         for simple in [
-            Story.Folder { in_pieces: false, ..folder.clone() }, Story.Folder { on_disk: false, ..folder.clone() }, Story.Folder { data: .Newest, ..folder.clone() }, Story.Folder { parts: 1, ..folder.clone() }
+            Story.Folder { in_pieces: false, ..folder.clone() }, Story.Folder { on_disk: false, ..folder.clone() }, Story.Folder { data: .Newest, ..folder.clone() }, Story.Folder { parts_at_once: 1, ..folder.clone() }
             Story.Folder { strict: true, ..folder.clone() }, Story.Folder { tries: 3, ..folder.clone() }, Story.Folder { address: first.address.clone(), ..folder.clone() }
             Story.Folder { source: first.source.clone(), ..folder.clone() }, if story.kind == "site" { folder.clone() } else { Story.Folder { writes: .Delete, listing: true, ..folder.clone() } }
         ] {

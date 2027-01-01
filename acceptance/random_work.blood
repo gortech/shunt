@@ -56,7 +56,7 @@ priv fn drawn_folders(mut d: Drawing, kind: str) -> Vec<Story.Folder> {
             data: match number_below(mut d, 6) { 0 | 1 => .Kept, 2 => .Recording, _ => .Newest }
             writes: .Nothing, listing: false
         }
-        if !folder.in_pieces && one_in(mut d, 3) { folder.parts = 2 + number_below(mut d, 3).to_u32() }
+        if !folder.in_pieces && one_in(mut d, 3) { folder.parts_at_once = 2 + number_below(mut d, 3).to_u32() }
         if two_sources {
             if one_in(mut d, 3) { folder.source = "$kind too" }
             folder.writes = match number_below(mut d, 12) { 0 => .Nothing, 1 => .Add, 2 => .Replace, _ => .Delete }
@@ -130,7 +130,7 @@ priv fn drawn_mishaps(mut d: Drawing, act: Act) -> Vec<Mishap> {
             // The longest wait that shunt accepts, and one that is too long.
             3 => match number_below(mut d, 3) { 0 => .BusyFor(300), 1 => .BusyFor(301), _ => .Busy }
             4 => .Late
-            5 => .BreaksOff
+            5 => .BreaksInside
             _ => .Other { name: name_at_server(mut d, path), content: if one_in(mut d, 3) { .None } else { .Some(drawn_content(mut d)) } }
         }
         out.push(Mishap { at: number_below(mut d, if publishes { 6 } else if changes_something(act) { 8 } else { 5 }), for_good: !(trick is .Other { .. }) && one_in(mut d, if publishes { 2 } else { 4 }), trick })

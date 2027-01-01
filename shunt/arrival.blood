@@ -3,10 +3,10 @@ namespace shunt
 // Puts the bytes of a file together, and goes on where a request broke off, or where an earlier run stopped. Sources
 // come from anyone, so what they hand over is compared with what was asked for.
 
-/// The bytes of `range`, or the whole file without one, all at the version in `known`. With `all`, it goes on from the
-/// blocks that are there, saves the others, and fetches several parts at once if the folder wants that.
-priv fn receive(folder: Folder, all: Option<Unfinished>, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Result<Source.Fetched, Stopped.Why> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } {
-    let .Some(blocks) = all else { return get_part(folder, file, known, range, .None) }
+/// The bytes of `range`, or the whole file without one, all at the version in `known`. With `saving`, it goes on from
+/// the blocks that are there, saves the others, and fetches several parts at once if the folder wants that.
+priv fn receive(folder: Folder, saving: Option<Unfinished>, file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Result<Source.Fetched, Stopped.Why> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } {
+    let .Some(blocks) = saving else { return get_part(folder, file, known, range, .None) }
     let there: Map<u64, Vec<u8>> = Map.new()
     let gaps: Vec<Source.Range> = []
     for i in 0..(blocks.size - 1) / blocks.block + 1 {
@@ -19,12 +19,12 @@ priv fn receive(folder: Folder, all: Option<Unfinished>, file: Source.Place, kno
         gaps[gaps.len() - 1].len += block_len(blocks, i)
     }
     let parts = cut(gaps, folder.parts_at_once.to_u64(), blocks.block)
-    if there.is_empty() && parts.len() == 1 { return get_part(folder, file, known, .None, all) }
+    if there.is_empty() && parts.len() == 1 { return get_part(folder, file, known, .None, saving) }
     // The first one that gives up cancels the others.
-    let tried = std.tasks.all_n(parts.len(), folder.parts_at_once.to_u64(), { i => get_part(folder, file, known, .Some(parts[i]), all) })
+    let tried = std.tasks.all_n(parts.len(), folder.parts_at_once.to_u64(), { i => get_part(folder, file, known, .Some(parts[i]), saving) })
     let arrived = match move tried {
         .Ok(arrived) => arrived,
-        .Err(why) => return if why is .Source(.WholeOnly) { get_part(folder, file, known, .None, all) } else { .Err(move why) },
+        .Err(why) => return if why is .Source(.WholeOnly) { get_part(folder, file, known, .None, saving) } else { .Err(move why) },
     }
     let got = Source.Fetched { at: 0, bytes: [], version: known.version.clone() }
     for part in move arrived {
@@ -37,8 +37,6 @@ priv fn receive(folder: Folder, all: Option<Unfinished>, file: Source.Place, kno
     .Ok(got)
 }
 
-/// Cuts stretches that begin with a block into up to `most` parts of about the same size. Each part has a full block,
-/// unless only the last block of the file is missing.
 priv fn cut(gaps: Vec<Source.Range>, most: u64, block: u64) -> Vec<Source.Range> {
     let counts: Vec<u64> = Vec.filled(gaps.len(), 1)
     for _ in gaps.len()..most {
@@ -59,12 +57,12 @@ priv fn cut(gaps: Vec<Source.Range>, most: u64, block: u64) -> Vec<Source.Range>
     out
 }
 
-priv fn join_blocks(mut bytes: Vec<u8>, mut blocks: Map<u64, Vec<u8>>, block: u64) {
-    while blocks.remove(bytes.len() / block) is .Some(next) { bytes.append_copy(next) }
+priv fn join_blocks(mut bytes: Vec<u8>, mut there: Map<u64, Vec<u8>>, block: u64) {
+    while there.remove(bytes.len() / block) is .Some(next) { bytes.append_copy(next) }
 }
 
 /// The bytes of one stretch, or of the whole file without one. Each request asks for what the ones before did not bring.
-priv fn get_part(folder: Folder, file: Source.Place, known: Source.Described, range: Option<Source.Range>, all: Option<Unfinished>) -> Result<Source.Fetched, Stopped.Why> needs { std.sys.Fs, std.sys.Clock, Source } {
+priv fn get_part(folder: Folder, file: Source.Place, known: Source.Described, range: Option<Source.Range>, saving: Option<Unfinished>) -> Result<Source.Fetched, Stopped.Why> needs { std.sys.Fs, std.sys.Clock, Source } {
     let Source.Range { from: start, len } = range ?? Source.Range { from: 0, len: known.size }
     let got = Source.Fetched { at: start, bytes: [], version: known.version.clone() }
     // Otherwise each try brings everything again. Without a version, nobody knows whether the rest belongs to it.
@@ -76,7 +74,7 @@ priv fn get_part(folder: Folder, file: Source.Place, known: Source.Described, ra
             if !goes_on { got = Source.Fetched { at: start, bytes: [], version: known.version.clone() } }
             let at = start + got.bytes.len()
             let rest = Source.Range { from: at, len: start + len - at }
-            let why = match get_rest(file, known, if range is .None && at == 0 { .None } else { .Some(rest) }, rest, all, mut got, mut saved) {
+            let why = match get_rest(file, known, if range is .None && at == 0 { .None } else { .Some(rest) }, rest, saving, mut got, mut saved) {
                 .Ok(_) => break .Ok(()),
                 .Err(why) => why,
             }
@@ -104,9 +102,9 @@ priv enum Stopped.Why {
     Disk(std.sys.IoError)
 }
 
-/// Sends one request for the bytes of `rest`, and appends what arrives to `got`. Each block of `all` is saved as soon as it
-/// is complete, and `saved` is how many bytes of `got` are in such blocks.
-priv fn get_rest(file: Source.Place, known: Source.Described, range: Option<Source.Range>, rest: Source.Range, all: Option<Unfinished>, mut got: Source.Fetched, mut saved: u64) -> Result<(), Stopped.Why> needs { std.sys.Fs, Source } {
+/// Sends one request for the bytes of `rest`, and appends what arrives to `got`. Each block of `saving` is saved as
+/// soon as it is complete, and `saved` is how many bytes of `got` are in such blocks.
+priv fn get_rest(file: Source.Place, known: Source.Described, range: Option<Source.Range>, rest: Source.Range, saving: Option<Unfinished>, mut got: Source.Fetched, mut saved: u64) -> Result<(), Stopped.Why> needs { std.sys.Fs, Source } {
     let at = rest.from
     let end = rest.from + rest.len
     let wrong: Option<Stopped.Why> = .None
@@ -118,7 +116,7 @@ priv fn get_rest(file: Source.Place, known: Source.Described, range: Option<Sour
         if piece.checksum is .Some(_) { got.checksum = piece.checksum.clone() }
         got.bytes.append_copy(piece.bytes)
         at += piece.bytes.len()
-        if all is .Some(blocks) { save_blocks(blocks, got, mut saved) catch { e => wrong = .Some(.Disk(e)) } }
+        if saving is .Some(blocks) { save_blocks(blocks, got, mut saved) catch { e => wrong = .Some(.Disk(e)) } }
         if wrong is .None && at < end && std.tasks.scope_cancelled() { wrong = .Some(.Source(.Unreachable("the task was cancelled"))) }
         wrong is .None
     })
@@ -129,12 +127,12 @@ priv fn get_rest(file: Source.Place, known: Source.Described, range: Option<Sour
     .Ok(())
 }
 
-priv fn save_blocks(all: Unfinished, got: Source.Fetched, mut saved: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let .Some(dir) = all.dir else { return }
+priv fn save_blocks(blocks: Unfinished, got: Source.Fetched, mut saved: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(dir) = blocks.dir else { return }
     loop {
-        let to = std.num.min(saved + all.block, all.size - got.at)
+        let to = std.num.min(saved + blocks.block, blocks.size - got.at)
         if to > got.bytes.len() || to == saved { return }
-        store_piece(dir, block_entry(all, (got.at + saved) / all.block), got.bytes[saved..to].to_vec())?
+        store_piece(dir, block_entry(blocks, (got.at + saved) / blocks.block), got.bytes[saved..to].to_vec())?
         saved = to
     }
 }

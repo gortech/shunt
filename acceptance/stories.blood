@@ -71,8 +71,7 @@ pub struct Story.Folder {
     pub strict: bool = true
     pub listing: bool = true
     pub tries: u32 = 3
-    /// How many parts of a file are fetched at the same time.
-    pub parts: u32 = 1
+    pub parts_at_once: u32 = 1
 }
 
 pub fn Story.Folder.for_shunt(folder: Story.Folder) -> shunt.Folder {
@@ -81,7 +80,7 @@ pub fn Story.Folder.for_shunt(folder: Story.Folder) -> shunt.Folder {
         fetch: if folder.in_pieces { .Pieces } else { .Whole }
         keep: if folder.on_disk { .Folder("/kept${folder.path}") } else { .Memory }
         data: match folder.data { .Newest => .Newest, .Kept => .Kept, .Recording => .Recording("/data.lock"), .Locked => .Locked("/data.lock") }
-        writes: folder.writes, strict: folder.strict, listing: folder.listing, retries: shunt.Folder.Retries { tries: folder.tries }, parts_at_once: folder.parts
+        writes: folder.writes, strict: folder.strict, listing: folder.listing, retries: shunt.Folder.Retries { tries: folder.tries }, parts_at_once: folder.parts_at_once
     }
 }
 
@@ -148,7 +147,7 @@ pub struct Story {
 pub fn in_blood(story: Story) -> str {
     let out = "Story {\n    kind: ${quoted(story.kind)}, habit: .${last_word("${story.habit}")}\n    folders: [\n"
     for one in story.folders {
-        out.push("        Story.Folder { path: ${quoted(one.path)}, source: ${quoted(one.source)}, address: ${quoted(one.address)}, in_pieces: ${one.in_pieces}, on_disk: ${one.on_disk}, data: .${last_word("${one.data}")}, writes: .${last_word("${one.writes}")}, strict: ${one.strict}, listing: ${one.listing}, tries: ${one.tries}, parts: ${one.parts} }\n")
+        out.push("        Story.Folder { path: ${quoted(one.path)}, source: ${quoted(one.source)}, address: ${quoted(one.address)}, in_pieces: ${one.in_pieces}, on_disk: ${one.on_disk}, data: .${last_word("${one.data}")}, writes: .${last_word("${one.writes}")}, strict: ${one.strict}, listing: ${one.listing}, tries: ${one.tries}, parts_at_once: ${one.parts_at_once} }\n")
     }
     out.push("    ]\n    files: [${std.text.join(story.files.map { one => "(${quoted(one.0)}, ${content_in_blood(one.1)})" }, ", ")}]\n    steps: [\n")
     for one in story.steps {

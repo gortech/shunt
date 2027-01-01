@@ -126,7 +126,7 @@ test "a noted file whose version is gone is found again in spite of a short prob
             if "/kept/${entry.name}" != entry_path("/kept", note_entry(at_far("f"))) { std.sys.Fs.remove("/kept/${entry.name}")? }
         }
         change(server, "f", "abcdef", "v2")
-        provide { std.tasks.PoolTasks, Folders([folder]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
+        provide { Folders([folder]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
             assert std.sys.Fs.read_text("/data/f")? == "abcdef"
         }
     }

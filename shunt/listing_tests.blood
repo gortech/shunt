@@ -453,7 +453,7 @@ test "a connection lost while asking what a path is does not decide it" {
     let server = holding(["b/c"])
     defer Shared.release_mutex<Server>(move server)
     provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
-        provide { std.tasks.PoolTasks, FolderList = Folders([kept_listing()]), Writer = Folders([]), Source.Lost, Remote } {
+        provide { FolderList = Folders([kept_listing()]), Writer = Folders([]), Source.Lost, Remote } {
             assert kind_of(try std.sys.Fs.list("/data/b")) is .Some(.Other { .. }) && why().contains("lost")
             assert kind_of(try std.sys.Fs.make_dir_all("/data/b")) is .Some(.Other { .. }) && why().contains("lost")
         }
