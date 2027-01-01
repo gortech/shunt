@@ -15,16 +15,26 @@ shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new
   reports a missing file.
 
 **Retries.** When a source is busy or cannot be reached, or the connection breaks, shunt asks again: up to 3 times in all,
-after 0.5 and 1 second. This works for every source. Each folder can have its own setting:
+after 0.5 and 1 second. If a busy server says how long to wait, shunt waits that long, up to 300 seconds. If the server wants
+more, shunt gives up at once, and [the error](errors.md#when-something-fails) says how long. This works for every source.
+Each folder can have its own setting:
 
 ```rust
-shunt.Folder { path: "/data", source: "web", address: "https://example.com/files", retries: shunt.Folder.Retries { tries: 1 } }
+// Waits at most 10 seconds for a busy server.
+shunt.Folder { path: "/data", source: "web", address: "https://example.com/files", retries: shunt.Folder.Retries { server_wait: .UpTo(10) } }
+// Does not do what the server asks for, and waits only 0.5 and 1 second.
+shunt.Folder { path: "/more", source: "web", address: "https://example.com/more", retries: shunt.Folder.Retries { server_wait: .Ignored } }
 ```
 
 - `tries` is 1 to 10, and 1 turns retries off. `first_wait_ms` is the first wait, and each wait is twice as long as the one
-  before.
-- An error can take a while: with 3 tries, about 30 seconds when no connection can be made, and 90 seconds when the
-  server accepts it and then says nothing.
+  before. `server_wait` is `.UpTo` 1 to 3600 seconds, or `.Ignored`. shunt never waits for a shorter time than without it.
+- One read can stand still for minutes. A web server that must answer quickly needs a small limit.
+- The limit is for each wait. With 3 tries, a request that is refused again and again can take 10 minutes. There is no limit
+  for a whole operation, which can need several requests.
+- The start of a program can wait too, because shunt asks some services for their rules then.
+- If the task is cancelled, shunt stops waiting within about a second.
+- An error can take a while also without a busy server: with 3 tries, about 30 seconds when no connection can be made, and 90
+  seconds when the server accepts it and then says nothing.
 
 **Redirects.** Some servers send you on to another one for the file, such as GitHub for the files of a release. That is an
 error unless you allow it, because the other server can be anywhere:

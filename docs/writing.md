@@ -46,7 +46,8 @@ through: the program got an error, and decides itself what to do.
   the old one only if these are really two files.
 - A file cannot have the name of a folder, or be inside another file.
 - A folder disappears with its last file. Some buckets also have empty folders of their own. shunt cannot delete these.
-- Tasks of one program that save the same file take turns, and the last one wins.
+- Tasks of one program that save the same file take turns, and the last one wins. If one [waits for a busy
+  server](websites.md), the others wait too.
 - The key must be able to read as well. If the bucket may not be listed, use `forbidden_is_missing`.
 - Sending a file needs several times its size in memory, and it can have up to 5 GB. Both do not hold for
   [large files on S3](#large-files-on-s3).
@@ -207,7 +208,8 @@ provide { shunt.Unsent(changes.inside()) } {
 - After renaming a file that was never read, a lockfile of a `.Whole` folder has no checksum for it. Read it once more
   with `.Recording`. A recording downloads a file that it copies for the first time, so that a locked run can read it.
 
-**Unfinished uploads.** If a program crashes or loses its connection while it sends parts, they can stay in the bucket.
+**Unfinished uploads.** If a program crashes or loses its connection while it sends parts, or if the service is too busy to
+remove the parts of an upload that failed, they can stay in the bucket.
 Nobody sees them, but they cost storage. This rule of the bucket removes them after 7 days. Set it with
 `aws s3api put-bucket-lifecycle-configuration --bucket my-bucket --lifecycle-configuration file://rule.json`, which replaces
 the rules that are there:

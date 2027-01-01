@@ -30,7 +30,7 @@ These reasons come from the source:
 | `Refused` | The server refuses the key, or does not know the bucket or repository. Or the key is empty, such as from an environment variable that is not set. | Correct the settings. |
 | `Changed` | The file was replaced or deleted after shunt saw it. | Open it again. With `.Kept` or `.Recording`, [refresh it](offline.md#getting-new-data) first. With `.Locked`, refresh it while recording. |
 | `Unreachable` | There was no complete answer, although shunt [tried again](websites.md). | Check the connection, or try later. |
-| `Busy` | The server has too much to do, or a problem of its own, although shunt [tried again](websites.md). | Try later, or set more tries. |
+| `Busy` | The server has too much to do, or a problem of its own, although shunt [tried again](websites.md). Or it wants a longer wait than the folder allows. If it said how long to wait, `wait_s` has the seconds, counted from its refusal. | Try later, and not before `wait_s` is over. Or allow [longer waits](websites.md), or more tries. |
 | `BadReply` | The answer is damaged or something else than a file, such as [a redirect](websites.md). | Look at the text beside it. |
 | `BadAddress` | The folder's address has the wrong form, the source's `endpoint` is no web address, or its `endpoint` or `region_name` is empty. | Correct the address or the setting. Keys and passwords do not belong in an address. |
 | `CannotList` | A local folder could not hold a name in the listing. | Rename the file. |
