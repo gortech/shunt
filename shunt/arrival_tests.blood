@@ -35,12 +35,10 @@ pub struct Stepping {
     asked: Vec<str> = []
     /// How many bytes have gone out.
     sent: u64 = 0
-    described: u64 = 0
     /// It cannot be reached.
     gone: bool = false
     /// The bytes do not have the checksum of the service.
     damaged: bool = false
-    verified: u64 = 0
     /// The checksums that were to be compared.
     checksums: Vec<Option<str>> = []
 }
@@ -48,7 +46,6 @@ pub struct Stepping {
 pub layer Source.Stepwise(stepping: Shared<Mutex<Stepping>>): Source needs { Source, std.sys.Clock } {
     fn describe(_file: Source.Place) -> Source.Described fails { Source.Error } {
         Shared.with_mutex(stepping) { mut s =>
-            s.described += 1
             if s.gone { fail .Unreachable("gone") }
             Source.Described { size: s.text.len(), version: s.version.clone() }
         }
@@ -81,7 +78,6 @@ pub layer Source.Stepwise(stepping: Shared<Mutex<Stepping>>): Source needs { Sou
         }
         if step.replaced is .Some(new) {
             Shared.with_mutex(stepping) { mut s =>
-                if s.version is .Some(now) && !s.old.is_empty() { let _ = s.old.insert(now.clone(), s.text.clone()) }
                 s.text = new.clone()
                 s.version = .Some("v2")
             }
@@ -90,7 +86,6 @@ pub layer Source.Stepwise(stepping: Shared<Mutex<Stepping>>): Source needs { Sou
     }
     fn verify(_file: Source.Place, _known: Source.Described, checksum: Option<str>, _bytes: [u8]) fails { Source.Error } {
         Shared.with_mutex(stepping) { mut s =>
-            s.verified += 1
             s.checksums.push(checksum.clone())
             if s.damaged { fail .BadReply("a wrong checksum") }
         }
@@ -161,10 +156,15 @@ test "a download starts again where its bytes cannot be joined" {
 }
 
 test "the checksum of an answer goes with its bytes" {
-    let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT, version: .None, steps: [Step { checksum: .Some("old"), ..breaks_after(10) }] })
-    defer Shared.release_mutex<Stepping>(move stepping)
-    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } { assert program_reads(data(), stepping) == TEXT }
-    assert Shared.with_mutex(stepping) { mut s => s.checksums.clone() } == [.None]
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed } {
+        // Without a version, the bytes before a break are thrown away, and their checksum with them.
+        for (version, folder, want) in [(Option<str>.None, data(), Option<str>.None), (.Some("v1"), data(), .Some("old")), (.Some("v1"), in_parts(), .Some("old"))] {
+            let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT, version: version.clone(), steps: [Step { checksum: .Some("old"), ..breaks_after(10) }] })
+            defer Shared.release_mutex<Stepping>(move stepping)
+            provide { std.sys.MemFs } { assert program_reads(folder, stepping) == TEXT }
+            assert Shared.with_mutex(stepping) { mut s => s.checksums.clone() } == [want.clone()]
+        }
+    }
 }
 
 test "the bytes after a break are from the version before it" {
@@ -242,7 +242,6 @@ test "a cancelled task does not go on after a break" {
 /// A folder whose program gives up at the first break, so that the next one has to go on.
 priv fn saving(data: Folder.Data = .Newest) -> Folder { Folder { data: data.clone(), retries: Folder.Retries { tries: 1 }, ..stored_in("/kept") } }
 
-/// The blocks in the local folder, by number and size of their file, of all versions together.
 priv fn blocks_in(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     std.text.join(copies(dir)?.filter { name => name.starts_with("part-") }.map { name => name.split("-")[3].clone() }, " ")
 }
@@ -251,8 +250,8 @@ priv fn blocks_in(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError 
 priv fn put_blocks(text: str, version: str, numbers: Vec<u64>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let state = new_state(8)
     defer release_state(move state)
-    let .Some(all) = unfinished(saving(), state, at_far("f"), Source.Described { size: text.len(), version: .Some(version.clone()) }) else { assert false; return }
-    for i in numbers { store_piece("/kept", block_entry(all, i), std.bytes.of_str(text[i * 8..std.num.min(i * 8 + 8, text.len())]))? }
+    let .Some(blocks) = unfinished(saving(), state, at_far("f"), Source.Described { size: text.len(), version: .Some(version.clone()) }) else { assert false; return }
+    for i in numbers { store_piece("/kept", block_entry(blocks, i), std.bytes.of_str(text[i * 8..std.num.min(i * 8 + 8, text.len())]))? }
 }
 
 test "a later run goes on from what an earlier one has received" {
@@ -329,7 +328,7 @@ test "a file whose blocks are all there is checked, but not fetched" {
         assert program_reads(saving(.Kept), stepping) == "${Source.Error.Unreachable("gone")}"
         Shared.with_mutex(stepping) { mut s => s.gone = false }
         assert program_reads(saving(.Kept), stepping) == TEXT && asked_of(stepping) == "" && blocks_in("/kept")? == ""
-        assert Shared.with_mutex(stepping) { mut s => s.verified } == 1
+        assert Shared.with_mutex(stepping) { mut s => s.checksums.len() } == 1
     }
 }
 
@@ -504,12 +503,17 @@ test "two programs fetch the same file into the same folder, and neither gets wr
 
 priv fn in_parts(keep: Folder.Keep = .Memory) -> Folder { Folder { parts_at_once: 4, keep: keep.clone(), ..data() } }
 
+/// Parts ask in no fixed order.
+priv fn in_file_order(asked: str) -> str {
+    let all = asked.split(" ").map { one => one.clone() }
+    all.sort_by_key { one => std.num.parse_u64(one.split("+")[0]) ?? 0 }
+    std.text.join(all, " ")
+}
+
 /// What a program reads in parts, and what it asked for, in the order of the file.
 priv fn told_in_parts(folder: Folder, move plan: Stepping) -> (str, str) needs { std.sys.Clock, std.tasks.Tasks } {
     let (got, asked) = told_after(folder, move plan)
-    let all = asked.split(" ").map { one => one.clone() }
-    all.sort_by { a, b => (std.num.parse_u64(a.split("+")[0]) ?? 0).cmp(std.num.parse_u64(b.split("+")[0]) ?? 0) }
-    (got, std.text.join(all, " "))
+    (got, in_file_order(asked))
 }
 
 test "a large file is fetched in several parts at the same time" {
@@ -547,7 +551,7 @@ test "when one part gives up, the others stop, and its reason counts" {
         assert std.sys.Clock.now() - from < 30_000_000_000
 
         // They stop in the middle of a reply, too.
-        let stepping = Shared.new_mutex<Stepping>(Stepping { text: text.clone(), steps_for: Map.new(), size: 1, pause_ms: 50, steps: [Step { bytes: 1, then: .Some(.Refused("no")) }] })
+        let stepping = Shared.new_mutex<Stepping>(Stepping { text: text.clone(), size: 1, pause_ms: 50, steps: [Step { bytes: 1, then: .Some(.Refused("no")) }] })
         defer Shared.release_mutex<Stepping>(move stepping)
         provide { std.sys.MemFs } { assert program_reads(in_parts(), stepping) == "${Source.Error.Refused("no")}" }
         assert Shared.with_mutex(stepping) { mut s => s.sent } < 30
@@ -579,9 +583,7 @@ test "after a restart, only the blocks that are missing are fetched, in parts" {
             provide { std.sys.MemFs } {
                 put_blocks(text, "v1", there)?
                 assert program_reads(in_parts(.Folder("/kept")), stepping) == text && blocks_in("/kept")? == ""
-                let asked = asked_of(stepping).split(" ").map { one => one.clone() }
-                asked.sort_by { a, b => (std.num.parse_u64(a.split("+")[0]) ?? 0).cmp(std.num.parse_u64(b.split("+")[0]) ?? 0) }
-                assert std.text.join(asked, " ") == want
+                assert in_file_order(asked_of(stepping)) == want
             }
         }
     }

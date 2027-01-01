@@ -33,21 +33,24 @@ priv fn saves_whole(data: Folder.Data, fetch: Folder.Fetch, changed: bool = fals
     got == .Ok(text.clone()) || (changed && (got == .Ok(newer.clone()) || lost))
 }
 
-priv layer Saving(data: Folder.Data, fetch: Folder.Fetch): std.sim.CutSweepTarget needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+priv layer Saving(data: Folder.Data, fetch: Folder.Fetch, changed: bool): std.sim.CutSweepTarget needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     fn setup() fails { std.sys.IoError } {}
     fn run() fails { std.sys.IoError } {
         if !saves_whole(data, fetch) { fail std.sys.io(.TimedOut, "/kept") }
     }
-    fn verify() -> bool fails { std.sys.IoError } { saves_whole(data, fetch, true) }
+    fn verify() -> bool fails { std.sys.IoError } { saves_whole(data, fetch, changed) }
 }
 
 test "a power loss while saving never leaves an entry that reads wrong" {
     for data in [Folder.Data.Newest, .Kept] {
         for fetch in [Folder.Fetch.Whole, .Pieces] {
-            let sweep = provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Saving(data, fetch) } { std.sim.sim_fs_cut_sweep()? }
-            assert sweep.baseline()
-            assert sweep.passed()
-            assert sweep.edges() >= if fetch is .Whole { 4 } else { 1 }
+            // Only an unchanged file goes on from the blocks that were saved before the power loss.
+            for changed in [false, true] {
+                let sweep = provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Saving(data, fetch, changed) } { std.sim.sim_fs_cut_sweep()? }
+                assert sweep.baseline()
+                assert sweep.passed()
+                assert sweep.edges() >= if fetch is .Whole { 4 } else { 1 }
+            }
             // The sweep tries few ways for a crash to scatter the parts of a file, so try more of them.
             for seed in 0..200 {
                 provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } {
@@ -201,7 +204,7 @@ test "two programs that save the same file at the same time both succeed" {
     let folder = stored_in("/kept")
     provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([folder.clone()]), Source.Scripted(server) } {
         provide { Source.Meanwhile(folder, server) } {
-            provide { std.tasks.PoolTasks, Remote } { assert std.sys.Fs.read_text("/data/f")? == "same" }
+            provide { Remote } { assert std.sys.Fs.read_text("/data/f")? == "same" }
         }
         assert fetches(server).len() == 2
         assert read_once(folder, server) == .Ok("same")
@@ -324,7 +327,7 @@ test "a local folder is in use from the first question until the layer ends" {
                 if which is .Locked(_) { let _ = read_once(Folder { data: .Recording("/data.lock"), ..data() }, server) }
                 let folder = Folder { data: which.clone(), ..stored_in("/kept") }
                 provide { Folders([folder.clone()]), Source.Scripted(server) } {
-                    provide { std.tasks.PoolTasks, Remote } {
+                    provide { Remote } {
                         if !name.is_empty() { assert (try std.sys.Fs.read("/data/$name")).is_ok() == (name == "f") }
                         assert Below.is_free("/kept") == name.is_empty()
                         // A second user may come and go.
@@ -383,7 +386,7 @@ test "a local folder that may only be read still gives what is in it, and is hel
                 assert read_once(Folder { data: .Recording("/data.lock"), ..locked.clone() }, server) == .Ok("one")
                 if !held { std.sys.Fs.remove("/kept/in_use.lock")? }
                 for entry in std.sys.Fs.list("/kept")? { if entry.name.ends_with(".lockfile") { std.sys.Fs.remove("/kept/${entry.name}")? } }
-                provide { std.tasks.PoolTasks, ReadOnly(code), Folders([locked.clone()]), Remote } {
+                provide { ReadOnly(code), Folders([locked.clone()]), Remote } {
                     assert std.sys.Fs.read_text("/data/f")? == "one"
                     assert Below.is_free("/kept") == !held
                 }
