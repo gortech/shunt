@@ -1,22 +1,59 @@
 namespace shunt
 
-/// Asks for bytes of a file and puts them together. Sources come from anyone, so what they hand over is compared with
-/// what was asked for.
-priv fn receive(file: Source.Place, known: Source.Described, range: Option<Source.Range>, want: u64) -> Source.Fetched needs { Source } fails { Source.Error } {
+// Puts the bytes of a file together, and goes on where a request broke off. Sources come from anyone, so what they hand
+// over is compared with what was asked for.
+
+/// The `want` bytes of `range`, or the whole file without one, all at the version in `known`.
+priv fn receive(folder: Folder, file: Source.Place, known: Source.Described, range: Option<Source.Range>, want: u64) -> Source.Fetched needs { std.sys.Clock, Source } fails { Source.Error } {
     let start: u64 = if range is .Some(part) { part.from } else { 0 }
-    let got = Source.Fetched { at: start, bytes: [], version: .None }
+    let got = Source.Fetched { at: start, bytes: [], version: known.version.clone() }
+    // Otherwise each try brings everything again. Without a version, nobody knows whether the rest belongs to it.
+    let goes_on = known.version is .Some(_)
+    let furthest: u64 = 0
+    ask_while(folder, { =>
+        loop {
+            if !goes_on { got.bytes.clear() }
+            let at = start + got.bytes.len()
+            let rest = Source.Range { from: at, len: start + want - at }
+            let why = match try get_rest(file, known, if range is .None && at == 0 { .None } else { .Some(rest) }, rest, mut got) {
+                .Ok(_) => break .Ok(()),
+                .Err(why) => why,
+            }
+            if why is .WholeOnly && range is .None && goes_on {
+                goes_on = false
+                continue
+            }
+            let before = furthest
+            furthest = std.num.max(before, got.bytes.len())
+            break Result<(), Stopped>.Err(Stopped { why, is_further: furthest > before })
+        }
+    }, { stopped => .Some(stopped.why.clone()) }, { stopped => stopped.is_further }) catch { stopped => fail stopped.why }
+    got
+}
+
+/// Why a download stopped, and whether it has brought more than the tries before.
+priv struct Stopped {
+    why: Source.Error
+    is_further: bool
+}
+
+/// Sends one request for the bytes of `rest`, and appends what arrives to `got`.
+priv fn get_rest(file: Source.Place, known: Source.Described, range: Option<Source.Range>, rest: Source.Range, mut got: Source.Fetched) needs { Source } fails { Source.Error } {
+    let at = rest.from
+    let end = rest.from + rest.len
     let wrong: Option<Source.Error> = .None
-    Source.fetch(file, known, range, { piece =>
-        wrong = objection(piece, known, start + got.bytes.len(), start + want)
+    let ended = try Source.fetch(file, known, range, { piece =>
+        wrong = objection(piece, known, at, end)
         if wrong is .Some(_) { return false }
-        got.version = piece.version.clone()
         if piece.checksum is .Some(_) { got.checksum = piece.checksum.clone() }
         got.bytes.append_copy(piece.bytes)
+        at += piece.bytes.len()
         true
-    })?
+    })
     if wrong is .Some(why) { fail why }
-    if got.bytes.len() != want { fail .BadReply("${got.bytes.len()} bytes instead of $want") }
-    got
+    // A connection that breaks after the last byte has done its work.
+    if ended is .Err(why) && !(passes(why) && at == end && at > rest.from) { fail why }
+    if at != end { fail .BadReply("${at - rest.from} bytes instead of ${rest.len}") }
 }
 
 /// What is wrong with a piece that should start at `at` and end at `end` or before it.

@@ -1,0 +1,207 @@
+namespace shunt
+
+/// What a [[Source.Stepwise]] does with one request.
+pub struct Step {
+    /// It hands over at most so many bytes.
+    bytes: u64 = std.u64.MAX
+    /// Then it fails with this, or ends as if all was well.
+    then: Option<Source.Error> = .None
+    /// Afterwards, somebody else replaces the file with this.
+    replaced: Option<str> = .None
+    /// The bytes say that they start here.
+    at: Option<u64> = .None
+    /// So many bytes come behind the last one.
+    extra: u64 = 0
+}
+
+/// A source with one file, for downloads that go wrong step by step. Without a step left, all goes well.
+pub struct Stepping {
+    text: str
+    version: Option<str> = .Some("v1")
+    steps: Vec<Step> = []
+    /// Versions that it can still give.
+    old: Map<str, str> = Map.new()
+    /// It ignores ranges.
+    whole_only: bool = false
+    /// It hands over so many bytes at a time.
+    size: u64 = 4
+    asked: Vec<str> = []
+    /// How many bytes have gone out.
+    sent: u64 = 0
+    described: u64 = 0
+}
+
+pub layer Source.Stepwise(stepping: Shared<Mutex<Stepping>>): Source needs { Source } {
+    fn describe(_file: Source.Place) -> Source.Described fails { Source.Error } {
+        Shared.with_mutex(stepping) { mut s =>
+            s.described += 1
+            Source.Described { size: s.text.len(), version: s.version.clone() }
+        }
+    }
+    fn fetch(_file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
+        let (step, text, version, size, ignores) = Shared.with_mutex(stepping) { mut s =>
+            s.asked.push(if range is .Some(part) { "${part.from}+${part.len}" } else { "all" })
+            let step = if s.steps.is_empty() { Step {} } else { s.steps.remove(0) ?? Step {} }
+            let (text, version) = if s.old.lookup(known.version ?? "") is .Some(old) { (old, known.version.clone()) } else { (s.text.clone(), s.version.clone()) }
+            (step, text, version, s.size, s.whole_only)
+        }
+        if range is .Some(_) && ignores {
+            step.bytes = 0
+            step.then = .Some(.WholeOnly)
+        }
+        let (at, end): (u64, u64) = if range is .Some(part) { (part.from, part.from + part.len) } else { (0, text.len()) }
+        if end > text.len() { fail .BadReply("status 416") }
+        let left = std.num.min(step.bytes, end - at)
+        while left > 0 {
+            let n = std.num.min(left, size)
+            let bytes = std.bytes.of_str(text[at..at + n])
+            left -= n
+            if left == 0 { bytes.resize_u8(bytes.len() + step.extra, 33) }
+            Shared.with_mutex(stepping) { mut s => s.sent += n }
+            if !take(Source.Fetched { at: step.at ?? at, bytes, version: version.clone() }) { break }
+            at += n
+        }
+        if step.replaced is .Some(new) {
+            Shared.with_mutex(stepping) { mut s =>
+                if s.version is .Some(now) && !s.old.is_empty() { let _ = s.old.insert(now.clone(), s.text.clone()) }
+                s.text = new.clone()
+                s.version = .Some("v2")
+            }
+        }
+        if step.then is .Some(why) { fail why }
+    }
+    fn verify(_file: Source.Place, _known: Source.Described, _checksum: Option<str>, _bytes: [u8]) fails { Source.Error } { () }
+    fn abilities(_source: str) -> Abilities fails { Source.Error } { Shared.with_mutex(stepping) { mut s => Abilities { listing: false, versions: .Depends, old_versions: if s.old.is_empty() { .Never } else { .Depends }, checksums: false } } }
+    ..
+}
+
+const TEXT: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+priv fn breaks_after(bytes: u64) -> Step { Step { bytes, then: .Some(.Unreachable("cut")) } }
+
+/// What a program reads from the file, or why it cannot.
+priv fn program_reads(folder: Folder, stepping: Shared<Mutex<Stepping>>) -> str needs { std.sys.Clock, std.sys.Fs } {
+    provide { Folders([folder.clone()]), Source.Stepwise(stepping), Remote } {
+        let text = std.sys.Fs.read_text("/data/f") catch { _ => return if last() is .Some(Cause { why: .Source(why), .. }) { "$why" } else { "${last()}" } }
+        text
+    } catch { Folder.Error { why, .. } => why }
+}
+
+priv fn asked_of(stepping: Shared<Mutex<Stepping>>) -> str { Shared.with_mutex(stepping) { mut s => std.text.join(std.mem.take(mut s.asked), " ") } }
+
+/// What a program without a local folder reads, and what it asked for.
+priv fn told_after(folder: Folder, move plan: Stepping) -> (str, str) needs { std.sys.Clock } {
+    let stepping = Shared.new_mutex<Stepping>(move plan)
+    defer Shared.release_mutex<Stepping>(move stepping)
+    provide { std.sys.MemFs } { (program_reads(folder, stepping), asked_of(stepping)) }
+}
+
+test "after a break, shunt asks only for the rest" {
+    let cut = Source.Error.Unreachable("cut")
+    provide { std.sys.Clock.Fixed } {
+        for (steps, want, asked) in [
+            (Vec<Step>.new(), TEXT, "all"),
+            ([breaks_after(10)], TEXT, "all 10+26"),
+            ([breaks_after(10), breaks_after(5)], TEXT, "all 10+26 15+21"),
+            // Ten breaks with new bytes each, and only three tries.
+            ([breaks_after(3) for _ in 0..10], TEXT, "all 3+33 6+30 9+27 12+24 15+21 18+18 21+15 24+12 27+9 30+6"),
+            // Everything was there before it broke.
+            ([breaks_after(36)], TEXT, "all"),
+            ([breaks_after(0), breaks_after(0)], TEXT, "all all all"),
+            ([breaks_after(0), breaks_after(0), breaks_after(0)], "$cut", "all all all"),
+            ([breaks_after(0), breaks_after(0), breaks_after(1), breaks_after(0), breaks_after(0)], TEXT, "all all all 1+35 1+35 1+35"),
+            ([breaks_after(9), breaks_after(0), breaks_after(0), breaks_after(0)], "$cut", "all 9+27 9+27 9+27"),
+            ([Step { bytes: 9, then: .Some(.Busy { why: "busy" }) }], TEXT, "all 9+27"),
+            ([Step { bytes: 9, then: .Some(.Refused("no")) }], "${Source.Error.Refused("no")}", "all"),
+        ] {
+            assert told_after(data(), Stepping { text: TEXT, steps: steps.clone() }) == (want.clone(), asked.clone())
+        }
+        let once = Folder { retries: Folder.Retries { tries: 1 }, ..data() }
+        assert told_after(once, Stepping { text: TEXT, steps: [breaks_after(10)] }) == ("$cut", "all")
+    }
+}
+
+test "a download starts again where its bytes cannot be joined" {
+    let cut = Source.Error.Unreachable("cut")
+    provide { std.sys.Clock.Fixed } {
+        // The first try has come further than none. The next ones come no further.
+        assert told_after(data(), Stepping { text: TEXT, version: .None, steps: [breaks_after(3) for _ in 0..9] }) == ("$cut", "all all all all")
+        assert told_after(data(), Stepping { text: TEXT, version: .None, steps: [breaks_after(i) for i in 1u64..9] }) == (TEXT, "all all all all all all all all all")
+        assert told_after(data(), Stepping { text: TEXT, whole_only: true, steps: [breaks_after(10)] }) == (TEXT, "all 10+26 all")
+        // The request that only learned this uses up no try.
+        assert told_after(data(), Stepping { text: TEXT, whole_only: true, steps: [breaks_after(10), Step {}, breaks_after(0), breaks_after(0)] }) == (TEXT, "all 10+26 all all all")
+        assert told_after(data(), Stepping { text: TEXT, whole_only: true, steps: [breaks_after(10), Step {}, breaks_after(10), breaks_after(10), breaks_after(10)] }) == ("$cut", "all 10+26 all all all")
+    }
+}
+
+test "the bytes after a break are from the version before it" {
+    let old: Map<str, str> = Map.new()
+    old.insert("v1", TEXT.clone())
+    provide { std.sys.Clock.Fixed } {
+        for replaced in ["ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "short"] {
+            let step = Step { replaced: .Some(replaced.clone()), ..breaks_after(10) }
+            let (got, _) = told_after(data(), Stepping { text: TEXT, steps: [step.clone()] })
+            assert got == "${Source.Error.Changed}"
+            assert told_after(data(), Stepping { text: TEXT, old: old.clone(), steps: [step] }) == (TEXT, "all 10+26")
+        }
+    }
+}
+
+test "a source that hands over something else gives an error, and is asked once" {
+    provide { std.sys.Clock.Fixed } {
+        for folder in [data(), in_pieces()] {
+            for step in [Step { then: .Some(.BadReply("a byte too many")) }, Step { bytes: 9 }, Step { bytes: 0 }, Step { extra: 1 }, Step { at: .Some(1) }, Step { at: .Some(0), bytes: 9, then: .Some(.Unreachable("cut")) }, Step { bytes: 36, extra: 1, then: .Some(.Unreachable("cut")) }] {
+                let (got, asked) = told_after(folder, Stepping { text: TEXT, steps: [step.clone()] })
+                assert got.contains("BadReply") && asked.split(" ").len() == 1
+            }
+        }
+    }
+}
+
+test "a read in pieces goes on after a break, too" {
+    provide { std.sys.Clock.Fixed } {
+        assert told_after(in_pieces(), Stepping { text: TEXT, steps: [breaks_after(10), breaks_after(5)] }) == (TEXT, "0+36 10+26 15+21")
+        let (got, asked) = told_after(in_pieces(), Stepping { text: TEXT, whole_only: true })
+        assert got == "${Source.Error.WholeOnly}" && asked == "0+36"
+        // Such a server can also give a newer file.
+        let (changed, _) = told_after(in_pieces(), Stepping { text: TEXT, whole_only: true, steps: [Step { replaced: .Some("newer") }] })
+        assert changed == "${Source.Error.Changed}"
+    }
+}
+
+test "after new bytes, the waits start again" {
+    let steps: Vec<Step> = [breaks_after(0), breaks_after(0), breaks_after(5), breaks_after(5), breaks_after(0), Step { bytes: 1, then: .Some(asks_for(50)) }]
+    let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT, steps })
+    defer Shared.release_mutex<Stepping>(move stepping)
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        let waits = Shared.new_mutex<Vec<i64>>([])
+        defer Shared.release_mutex<Vec<i64>>(move waits)
+        provide { WaitsOf(waits, stepping) } { assert program_reads(data(), stepping) == TEXT }
+        assert Shared.with_mutex(waits) { mut w => w.clone() } == [500, 1_000, 500, 500, 1_000, 50_000]
+    }
+}
+
+priv layer WaitsOf(waits: Shared<Mutex<Vec<i64>>>, stepping: Shared<Mutex<Stepping>>): std.sys.Clock needs { std.sys.Clock } {
+    fn sleep(d: std.time.Duration) {
+        let asked = Shared.with_mutex(stepping) { mut s => s.asked.len() }
+        Shared.with_mutex(waits) { mut w =>
+            if w.len() < asked { w.push(0) }
+            w[asked - 1] += d.ns / 1_000_000
+        }
+    }
+    ..
+}
+
+test "a cancelled task does not go on after a break" {
+    let stepping = Shared.new_mutex<Stepping>(Stepping { text: TEXT, steps: [Step { bytes: 5, then: .Some(asks_for(300)) }] })
+    defer Shared.release_mutex<Stepping>(move stepping)
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.MemFs } {
+        scope {
+            let reading: std.tasks.Task<str, std.tasks.NoError> = fork { program_reads(data(), stepping) }
+            while (Shared.with_mutex(stepping) { mut s => s.sent }) < 5 { std.sys.Clock.sleep(std.time.millis(1)) }
+            std.tasks.CancelToken.cancel(std.tasks.scope_token())
+            assert std.tasks.Task.join_ok(move reading) == "${asks_for(300)}"
+        }
+    }
+    assert asked_of(stepping) == "all"
+}

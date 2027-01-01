@@ -259,5 +259,5 @@ priv fn common_folder(folders: CheckedFolders, shipment: Shipment) -> Folder {
 
 /// Like [[ask_again]], for questions that fail with a [[Writer.Failure]].
 priv fn ask_writer<T>(folder: Folder, question: () -> Result<T, Writer.Failure>) -> T needs { std.sys.Clock } fails { Writer.Failure } {
-    ask_while(folder, question, { failure => failure_in(failure.why) })?
+    ask_while(folder, question, { failure => failure_in(failure.why) }, { _ => false })?
 }

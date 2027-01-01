@@ -32,7 +32,8 @@ priv fn fake_hub() -> World.Place { World.Place { kind: "hub", at: "datasets/o/n
 test "Hugging Face follows the rules for changes" {
     let hub = new_hub([])
     defer Shared.release_mutex<Hub>(move hub)
-    provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), HubServer(hub) } {
+    provide { std.sys.MemFs, NoNetwork, std.tasks.PoolTasks, http.Client.Stub(http.ClientStubConfig {}), HubServer(hub) } {
+        use_fast_engine()
         provide { Around(fake_hub()) } { provide { Disturbed, ToUpstream, shunt.Folders([]), shunt.hf.Source("hub", hub_login()) } {
             assert broken_writing_rules("hub", "hf://datasets/o/n", true) == ""
             assert broken_set_rules("hub", "hf://datasets/o/n", true) == ""
