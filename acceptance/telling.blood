@@ -216,10 +216,7 @@ priv fn published_by(move changes: shunt.Changes, mut rests: Vec<shunt.Changes>)
 }
 
 priv fn as_fd(number: u32) -> std.os.Fd fails { std.sys.IoError } {
-    match std.os.Fd.virtual(number) {
-        .Some(fd) => fd,
-        .None => fail std.sys.io_of(std.os.EMFILE, ""),
-    }
+    std.os.Fd.virtual(number) ?? fail std.sys.io_of(std.os.EMFILE, "")
 }
 
 priv fn step_begins(mut s: Stage, mishaps: Vec<Mishap>) -> u64 {

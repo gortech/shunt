@@ -352,18 +352,15 @@ priv fn after(fd: u32) -> u32 {
 
 /// A virtual descriptor matches none of the system, so code that bypasses the file service fails.
 priv fn as_fd(number: u32) -> std.os.Fd fails { std.sys.IoError } {
-    match std.os.Fd.virtual(number) {
-        .Some(fd) => fd,
-        .None => fail std.sys.io_of(std.os.EMFILE, ""),
-    }
+    std.os.Fd.virtual(number) ?? fail std.sys.io_of(std.os.EMFILE, "")
 }
 
 /// No file that is open here has the number 0.
-priv fn raw(fd: std.os.Fd) -> u32 { fd.borrow().virtual_id() ?? 0 }
+priv fn number_of(fd: std.os.Fd) -> u32 { fd.borrow().virtual_id() ?? 0 }
 
 /// Gives up the descriptor, but leaves the file open.
 priv fn into_number(move fd: std.os.Fd) -> u32 {
-    let number = raw(fd)
+    let number = number_of(fd)
     let _ = std.os.into_raw(move fd)
     number
 }

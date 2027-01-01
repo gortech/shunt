@@ -400,6 +400,9 @@ test "a descriptor from elsewhere is refused by every operation" {
     defer Shared.release_mutex<Server>(move server)
     let time = std.sys.FileTime.Omit
     provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        let open = std.sys.Fs.open("/data/f", .Read)?
+        defer std.sys.Fs.close_quiet(move open)
+        // The number that a disk in memory gives to its first file.
         let fd = as_fd(3)?
         let into = std.bytes.Bytes.new()
         match try std.sys.Fs.mmap_ro_fd(fd) {
