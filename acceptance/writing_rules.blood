@@ -37,7 +37,7 @@ priv fn folder_for_rules(source: str, address: str, strict: bool, data: shunt.Fo
 ///
 /// A source with `asks_first` reads what is there before it sends a change, so a lost connection then tells more, and
 /// a failure of the service itself tells less. The setting `strict` is that of the folder.
-pub fn broken_writing_rules(source: str, address: str, asks_first: bool, strict: bool = true) -> str needs { World, std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs } {
+pub fn broken_writing_rules(source: str, address: str, asks_first: bool, strict: bool = true) -> str needs { World, std.sys.Clock, shunt.Source, shunt.Writer, std.sys.Fs, std.tasks.Tasks } {
     let lines: Vec<str> = []
     for which in [shunt.Folder.Data.Newest, .Kept, .Recording("/data.lock")] {
         for (op, trouble, want, left) in after_changes(asks_first, strict) {

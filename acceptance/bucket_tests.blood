@@ -19,7 +19,7 @@ priv fn reader() -> shunt.s3.Keys needs { std.sys.Env } {
     shunt.s3.Keys { id: setting("ID"), secret: std.Redacted.new(setting("SECRET")) }
 }
 
-priv fn ask_private(folder: shunt.Folder, config: shunt.s3.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
+priv fn ask_private(folder: shunt.Folder, config: shunt.s3.Config) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock, std.tasks.Tasks } {
     let folders: Vec<shunt.Folder> = [folder.clone()]
     provide { shunt.Folders(folders), shunt.s3.Source("private", config), shunt.Remote } { answers_in("/data", true) } catch { shunt.Folder.Error { why, .. } => not_started(why) }
 }
@@ -66,7 +66,7 @@ test "unchanged code finds the same files in a private bucket as in a local fold
 }
 
 /// The text of the file at `path`, or why it cannot be read.
-priv fn read_private(path: str, keys: Option<shunt.s3.Keys>) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
+priv fn read_private(path: str, keys: Option<shunt.s3.Keys>) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock, std.tasks.Tasks } {
     let folders: Vec<shunt.Folder> = [
         shunt.Folder { path: "/guarded", source: "private", address: "s3://guarded", forbidden_is_missing: true },
         shunt.Folder { path: "/none", source: "private", address: "s3://no-such-bucket", forbidden_is_missing: true },
@@ -151,7 +151,7 @@ priv fn as_user(name: str) -> shunt.s3.Config needs { std.sys.Env } {
 
 priv fn writer() -> shunt.s3.Config needs { std.sys.Env } { as_user("WRITER") }
 
-priv fn why_not_started(folder: shunt.Folder, config: shunt.s3.Config) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock } {
+priv fn why_not_started(folder: shunt.Folder, config: shunt.s3.Config) -> str needs { std.sys.Env, std.sys.Fs, http.Client, std.sys.Clock, std.tasks.Tasks } {
     let folders: Vec<shunt.Folder> = [folder.clone()]
     provide { shunt.Folders(folders), shunt.s3.Source("private", config), shunt.Remote } { "started" } catch { shunt.Folder.Error { why, .. } => why }
 }
@@ -440,7 +440,7 @@ test "a real server follows the rules for every source" {
     provide { Here, http.ClientFetch(local()) } { provide { RealServer } { provide { http.Client.Stub(http.ClientStubConfig {}) } {
         provide { Around(World.Place { kind: "s3", at: "${setting("SERVICE")}/written", folder: "rules/" }) } { provide { NoWait, Disturbed, ToUpstream, shunt.Folders([]), Lister, shunt.s3.Source("s3", writer()) } {
             // A server that ignores the version it is asked for is only a fake one.
-            assert broken_rules("s3", "s3://written/rules", "https://h.test") { now, later => World.bring(now, later) } == "not produced: Situation.OldVersionKept\nnot produced: Situation.SameSize"
+            assert broken_rules("s3", "s3://written/rules", "https://h.test") { now, later => World.bring(now, later) } == "not produced: Situation.BreaksAndOldKept\nnot produced: Situation.OldVersionKept\nnot produced: Situation.SameSize"
         } }
     } } }
 }

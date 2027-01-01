@@ -77,7 +77,7 @@ test "only a branch that is there can be written to" {
 }
 
 test "a folder that cannot be written to stops the program with the reason" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
         answer(reply(200, [], "[]"))
         assert read(data(), Config {}, "f").0.starts_with("No such") && !(asked().any { line => line.contains("/refs") })
         let (why, _) = read(shunt.Folder { writes: .Add, ..data() }, Config {}, "f")

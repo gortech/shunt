@@ -9,10 +9,13 @@ pub layer Disk(name: str): shunt.Source needs { std.sys.Fs, shunt.Source } {
         if stat.kind is .Dir { fail .Missing }
         shunt.Source.Described { size: stat.len, version: .Some(version_of(stat)), modified: .Some(stat.modified) }
     }
-    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
-        if file.source != name { return shunt.Source.fetch(file, known, range)? }
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Source.fetch(file, known, range, take)? }
         let (stat, bytes) = read_part("${file.address}/${file.name}", range ?? shunt.Source.Range { from: 0, len: known.size }) catch { e => fail disk_failure(e) }
-        shunt.Source.Fetched { bytes, version: .Some(version_of(stat)) }
+        let _ = take(shunt.Source.Fetched { at: if range is .Some(part) { part.from } else { 0 }, bytes, version: .Some(version_of(stat)) })
+    }
+    fn verify(file: shunt.Source.Place, known: shunt.Source.Described, checksum: Option<str>, bytes: [u8]) fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Source.verify(file, known, checksum, bytes)? }
     }
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
         if folder.source != name { return shunt.Source.list(folder, enough)? }

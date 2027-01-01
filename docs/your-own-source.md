@@ -7,7 +7,12 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
 
 - `describe` gives a file's size and version, and its date as `modified` if you know it. Give a version only if it changes
   whenever the bytes do. When only a folder has the name, answer `Missing`.
-- `fetch` gives the bytes of the file or of a range, and the version they came from. A range can be as long as the file.
+- `fetch` hands the bytes of the file or of a range to `take`, each time with their place in the file and the version they
+  came from. A range can be as long as the file. Call `take` as soon as bytes arrive, in order, and stop when it answers
+  false. If the connection breaks after that, fail with `Unreachable`: shunt keeps what it got and asks for the rest. To
+  hand over everything at once is fine, too. If the server sends only whole files, answer a range with `WholeOnly`.
+- `verify` fails with `BadReply` if the service publishes a checksum and the whole file does not have it. Without a checksum, it
+  does nothing.
 - `list` gives what is directly in a folder. Without listings, answer `CannotList`.
 - `abilities` says what your source can do. shunt checks the folder options against it.
 - To make it writable, let the same layer also provide `shunt.Writer`. [shunt/writer.blood](../shunt/writer.blood) says what its
@@ -23,7 +28,7 @@ settings. In a package, call the layer `Source` and give it a `name` and a `Conf
 - If a busy source says how long to wait, answer with `.Busy { why: "too many requests", wait_s: .Some(30) }`, and shunt waits
   for so many seconds. Otherwise, `.Busy { why: "too many requests" }` is enough.
 - If the source works over HTTP, use the functions in [shunt/https/requests.blood](../shunt/https/requests.blood). They send
-  the requests and check that a reply holds exactly the bytes that were asked for. All packages here use them.
+  the requests, check that a reply holds exactly the bytes that were asked for, and hand them over. All packages here use them.
 - If the source itself uses `std.sys.Fs`, install it in a `provide` outside the one with `shunt.Remote`, and
   `shunt.Folders` with it. `shunt.Folders` ends the chain of sources, so a second one inside would hide the sources
   outside.

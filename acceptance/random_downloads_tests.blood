@@ -1,0 +1,136 @@
+namespace acceptance
+
+// Downloads that nobody has thought of: of a file with several blocks, through several runs of a program, with connections
+// that break at any byte, damaged blocks, and another program that replaces the file. A number always gives the same one.
+
+priv struct Download {
+    stage: Stage
+    r: std.rand.Rng
+    /// One of so many replies breaks off. 0 stands for none.
+    breaks: u64
+    /// Before one of so many requests, another program replaces the file.
+    replaces: u64
+    size: u64
+    replaced: u64 = 0
+}
+
+priv layer Shaky(download: Shared<Mutex<Download>>): Upstream {
+    fn answer(req: http.ClientRequest) -> http.StubReply {
+        Shared.with_mutex(download) { mut d =>
+            if d.replaces > 0 && std.rand.Rng.below(mut d.r, d.replaces) == 0 {
+                d.replaced += 1
+                let (number, size) = (d.replaced, d.size)
+                changed_by_other(mut d.stage, "f", .Some(bytes_of(Content { number, size })))
+            }
+            let reply = answer_of_server(mut d.stage, req)
+            let .Ok { status, headers, body } = reply else { return reply }
+            if !is_content(d.stage.kind, req) || status >= 300 { return reply }
+            if d.breaks == 0 || std.rand.Rng.below(mut d.r, d.breaks) > 0 { return reply }
+            broken_reply(status, headers, body, std.rand.Rng.below(mut d.r, body.len() + 1))
+        }
+    }
+}
+
+priv fn below(download: Shared<Mutex<Download>>, n: u64) -> u64 { Shared.with_mutex(download) { mut d => std.rand.Rng.below(mut d.r, n) } }
+
+/// What one run of the program reads, or why it cannot.
+priv fn one_run(download: Shared<Mutex<Download>>, folder: shunt.Folder, block: u64) -> Result<Vec<u8>, str> needs { NoNetwork, std.sys.Fs, std.tasks.Tasks, http.Client, http.ClientStubCtrl } {
+    provide {
+        Shaky(download), ToUpstream, shunt.Folders([folder.clone()]), shunt.SavingEvery(block)
+        shunt.s3.Source("s3", amazon()), shunt.gcs.Source("google", from_token("t")), shunt.hf.Source("hub", hub_login()), shunt.https.Source("site", shunt.https.Config {})
+        shunt.Remote
+    } {
+        let got = std.sys.Fs.read("/data/f") catch { _ => return .Err(if shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(why), .. }) { name_of(why) } else { "${shunt.Control.why("/data/f")}" }) }
+        .Ok(got)
+    } catch { shunt.Folder.Error { why, .. } => .Err(why) }
+}
+
+priv fn blocks_left() -> Vec<str> needs { std.sys.Fs } { (std.sys.Fs.list("/kept") ?? []).map { entry => entry.name.clone() }.filter { name => name.starts_with("part-") } }
+
+/// Damages some of the blocks, or gives one the bytes of another one.
+priv fn damage(download: Shared<Mutex<Download>>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in blocks_left() {
+        let bytes = std.sys.Fs.read("/kept/$name")?
+        if bytes.is_empty() || below(download, 4) > 0 { continue }
+        match below(download, 4) {
+            0 => std.sys.Fs.remove("/kept/$name")?,
+            1 => std.sys.Fs.write("/kept/$name", bytes[..below(download, bytes.len())].to_vec())?,
+            2 => {
+                let left = blocks_left()
+                std.sys.Fs.write("/kept/$name", std.sys.Fs.read("/kept/${left[below(download, left.len())]}")?)?
+            },
+            _ => {
+                let at = below(download, bytes.len())
+                bytes[at] = bytes[at] ^ 1
+                std.sys.Fs.write("/kept/$name", bytes)?
+            },
+        }
+    }
+}
+
+/// What was wrong with the download that belongs to this number, or an empty text.
+priv fn what_is_wrong(kind: str, seed: u64) -> str needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl } {
+    let r = std.rand.seeded(seed)
+    let size = 1 + std.rand.Rng.below(mut r, 200)
+    let block = [7u64, 16, 33][std.rand.Rng.below(mut r, 3)]
+    let folder = shunt.Folder {
+        path: "/data", source: kind.clone(), address: address_of(kind), keep: .Folder("/kept")
+        data: if std.rand.Rng.below(mut r, 3) == 0 { .Kept } else { .Newest }
+        parts_at_once: 1 + std.rand.Rng.below(mut r, 8).to_u32(), retries: shunt.Folder.Retries { tries: 1 + std.rand.Rng.below(mut r, 3).to_u32() }
+    }
+    let stage = Stage { kind: kind.clone(), bucket: Bucket { keeps_old: std.rand.Rng.below(mut r, 2) == 0 } }
+    changed_by_other(mut stage, "f", .Some(bytes_of(Content { number: 0, size })))
+    let breaks = 1 + std.rand.Rng.below(mut r, 3)
+    let replaces = if std.rand.Rng.below(mut r, 2) == 0 { 0 } else { 5 + std.rand.Rng.below(mut r, 20) }
+    let download = Shared.new_mutex<Download>(Download { stage, r, breaks, replaces, size })
+    defer Shared.release_mutex<Download>(move download)
+    provide { std.sys.MemFs } {
+        for run in 0..8 {
+            // The last one is not disturbed anymore.
+            if run == 7 { Shared.with_mutex(download) { mut d => { d.breaks = 0; d.replaces = 0 } } }
+            let from = Shared.with_mutex(download) { mut d => d.replaced }
+            match one_run(download, folder, block) {
+                .Ok(got) => {
+                    let to = Shared.with_mutex(download) { mut d => d.replaced }
+                    let versions = [bytes_of(Content { number, size }) for number in from..=to]
+                    if !versions.contains(got) { return "run $run gives bytes that are no version of the file" }
+                    if !blocks_left().is_empty() && size > block { return "run $run leaves ${blocks_left()}" }
+                    if run < 7 { let _ = try std.sys.Fs.remove_tree("/kept") }
+                },
+                .Err(why) => if run == 7 || !(why is "Unreachable" | "Changed") { return "run $run fails with $why" },
+            }
+            damage(download) catch { e => return "${e.kind}" }
+        }
+    }
+    ""
+}
+
+priv fn random_downloads(first: u64, count: u64) needs { NoNetwork, std.tasks.Tasks, http.Client, http.ClientStubCtrl, std.test.Asserts } {
+    for seed in first..first + count {
+        for kind in ["s3", "google", "hub", "site"] {
+            let wrong = what_is_wrong(kind, seed)
+            if !wrong.is_empty() { std.test.fail_msg("number $seed at $kind: $wrong") }
+        }
+    }
+}
+
+@timeout(ms: 120_000)
+test "random downloads that break and go on give one version of the file" {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}) } { random_downloads(0, 200) }
+    }
+}
+
+/// For one number, or for many new ones.
+test "a random download gives one version of the file" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        use_fast_engine()
+        provide { NoNetwork, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}) } { random_downloads(seed, 1) }
+    }
+}
+
+@timeout(ms: 120_000)
+test "the same downloads with parts that really run at the same time" {
+    provide { std.tasks.PoolTasks, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } { random_downloads(1_000, 50) }
+}

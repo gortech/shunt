@@ -93,7 +93,7 @@ test "an address names a bucket, and a folder in it" {
 }
 
 /// What a program reads from `/data`, and the last cause.
-priv fn read(folder: shunt.Folder, config: Config, name: str) -> (str, str) needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+priv fn read(folder: shunt.Folder, config: Config, name: str) -> (str, str) needs { std.sys.Fs, http.Client, std.sys.Net, std.sys.Clock, std.tasks.Tasks, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
     provide { shunt.Folders([folder.clone()]), Source("gcs", config), shunt.Remote } {
         let got = std.sys.Fs.read_text("/data/$name") catch {
             std.sys.IoError { kind, .. } => "$kind",
@@ -109,7 +109,7 @@ priv fn data() -> shunt.Folder {
 
 test "bytes are asked for at one version, and compared with their checksum" {
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
-        provide { std.sys.MemFs } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs } {
             serve(details(5, "7"), whole("hello", "7"), "7")
             assert read(data(), Config {}, "f").0 == "hello"
             assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding,timeCreated", "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"]
@@ -119,6 +119,11 @@ test "bytes are asked for at one version, and compared with their checksum" {
             let second = reply(200, [("x-goog-generation", "7"), ("x-goog-hash", "md5=AAAA"), ("x-goog-hash", "crc32c=mnG7TA==")], "hello")
             serve(details(5, "7"), second, "7")
             assert read(data(), Config {}, "f").0 == "hello"
+            serve(reply(200, [], "{\"size\":\"5\",\"generation\":\"7\",\"crc32c\":\"mnG7TA==\"}"), reply(200, [("x-goog-generation", "7")], "hello"), "7")
+            assert read(data(), Config {}, "f").0 == "hello"
+            assert asked()[2] == "GET ${STORAGE}b/o/f?fields=crc32c&generation=7"
+            serve(reply(200, [], "{\"size\":\"5\",\"generation\":\"7\",\"crc32c\":\"AJeS4A==\"}"), reply(200, [("x-goog-generation", "7")], "hello"), "7")
+            assert read(data(), Config {}, "f").1.contains("checksum")
         }
         for (wrong, why) in [
             (reply(200, [("x-goog-generation", "7"), ("x-goog-hash", "crc32c=mnG7TA==")], "hellO"), "checksum"),
@@ -128,14 +133,14 @@ test "bytes are asked for at one version, and compared with their checksum" {
             (reply(200, [("x-goog-hash", "crc32c=mnG7TA==")], "hello"), "Changed"),
             (reply(200, [("x-goog-generation", "7"), ("x-goog-hash", "crc32c=mnG7TA=="), ("x-goog-stored-content-encoding", "gzip")], "hello"), "compressed, as gzip"),
         ] {
-            provide { std.sys.MemFs } {
+            provide { std.tasks.PoolTasks, std.sys.MemFs } {
                 serve(details(5, "7"), wrong.clone(), "7")
                 let (got, told) = read(shunt.Folder { keep: .Folder("/kept"), ..data() }, Config {}, "f")
                 assert got == "Input/output error" && told.contains(why)
                 assert std.sys.Fs.list("/kept")?.all { entry => entry.name == "in_use.lock" }
             }
         }
-        provide { std.sys.MemFs } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs } {
             http.ClientStubCtrl.clear_routes()
             answer(reply(200, [], "{\"size\":\"5\",\"generation\":\"7\",\"contentEncoding\":\"gzip\"}"))
             assert read(data(), Config {}, "f").1.contains("compressed, as gzip")
@@ -149,7 +154,7 @@ test "a file replaced while it is read in pieces is read to its end, or not at a
     let last = reply(206, [("x-goog-generation", "7"), ("Content-Range", "bytes 65536-65536/65537")], "y")
     for kept_by_bucket in [true, false] {
         provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
-            provide { shunt.Folders([shunt.Folder { fetch: .Pieces, ..data() }]), Source("gcs", Config {}), shunt.Remote } {
+            provide { std.tasks.PoolTasks, shunt.Folders([shunt.Folder { fetch: .Pieces, ..data() }]), Source("gcs", Config {}), shunt.Remote } {
                 serve(details(65_537, "7"), part.clone(), "7")
                 let file = std.sys.Fs.open("/data/f", .Read)?
                 defer std.sys.Fs.close_quiet(move file)
@@ -172,7 +177,7 @@ priv fn failures(config: Config, next: http.StubReply) -> Vec<shunt.Source.Error
     provide { shunt.Folders([]), Source("gcs", config) } {
         answer(next.clone())
         if (try shunt.Source.describe(place("gs://b", "f"))) is .Err(why) { out.push(why.clone()) }
-        if (try shunt.Source.fetch(place("gs://b", "f"), shunt.Source.Described { size: 9, version: .Some("7") }, .None)) is .Err(why) { out.push(why.clone()) }
+        if (try shunt.Source.fetch(place("gs://b", "f"), shunt.Source.Described { size: 9, version: .Some("7") }, .None, { _ => true })) is .Err(why) { out.push(why.clone()) }
         if (try shunt.Source.list(place("gs://b", ""), .None)) is .Err(why) { out.push(why.clone()) }
     } catch { _ => assert false }
     assert out.len() == 3
@@ -226,7 +231,7 @@ test "each source sends only its own token, and no other server gets it" {
         shunt.Folder { path: "/open", source: "open", address: "gs://b", listing: true },
         shunt.Folder { path: "/site", source: "site", address: "https://site.test" },
     ]
-    provide { NoNetwork, std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), http.Client.Redirects(http.RedirectConfig {}), shunt.Folders(folders), Source("mine", with_token("mine")), Source("open", Config {}), shunt.https.Source("site", shunt.https.Config {}), shunt.Remote } {
+    provide { std.tasks.PoolTasks, NoNetwork, std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), http.Client.Redirects(http.RedirectConfig {}), shunt.Folders(folders), Source("mine", with_token("mine")), Source("open", Config {}), shunt.https.Source("site", shunt.https.Config {}), shunt.Remote } {
         for (path, want) in [("/mine", "Bearer mine"), ("/open", "none"), ("/site", "none")] {
             answer(details(5, "7"))
             let _ = try std.sys.Fs.exists("$path/f")
@@ -261,7 +266,7 @@ test "a redirect is followed without the token when the source allows it" {
                 provide { shunt.Folders([]), Source("gcs", config) } {
                     match try shunt.Source.describe(place("gs://b", "f")) {
                         .Ok(known) => assert redirects && good && known.size == 5,
-                        .Err(why) => assert !(redirects && good) && why is .BadReply(text) | .Busy { why: text, .. } && text.contains("https://elsewhere.test/f") && !text.contains("s3cret"),
+                        .Err(why) => assert !(redirects && good) && why is .BadReply(text) | .Refused(text) | .Busy { why: text, .. } && text.contains("https://elsewhere.test/f") && !text.contains("s3cret"),
                     }
                 }
                 let sent = http.ClientStubCtrl.requests().map { request => request.headers.get("Authorization") ?? "none" }
@@ -274,7 +279,7 @@ test "a redirect is followed without the token when the source allows it" {
 test "a refusal is never remembered" {
     for keeping in [shunt.Folder.Data.Kept, .Recording("/data.lock")] {
         for (status, message) in [(403u16, NO_BILLING), (404, NO_BUCKET), (401, "Invalid Credentials")] {
-            provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+            provide { std.tasks.PoolTasks, NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
                 let folder = shunt.Folder { keep: .Folder("/kept"), data: keeping.clone(), forbidden_is_missing: true, listing: true, ..data() }
                 answer(said(status, message)[0].clone())
                 let (got, told) = read(folder, Config {}, "f")
@@ -285,7 +290,7 @@ test "a refusal is never remembered" {
             }
         }
     }
-    provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
         answer(said(403, NOT_ALLOWED)[0].clone())
         for (forbidden_is_missing, want) in [(true, "No such file or directory"), (false, "Permission denied")] {
             assert read(shunt.Folder { forbidden_is_missing, ..data() }, Config {}, "f").0 == want
@@ -302,7 +307,7 @@ test "a locked run gets the recorded version back while the bucket has it" {
         (none.clone(), (whole("older", "8"), "8"), "Input/output error"),
         (none.clone(), (whole("hello", "8"), "8"), "hello"),
     ] {
-        provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
+        provide { std.tasks.PoolTasks, NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}), std.sys.MemFs } {
             serve(details(5, "7"), whole("hello", "7"), "7")
             assert read(recording, Config {}, "f").0 == "hello"
             serve(details(5, now.1), now.0.clone(), now.1)
@@ -319,7 +324,7 @@ test "an old version is opened by its number, if the source allows it" {
     let on = Config { versions_in_names: true }
     provide { NoNetwork, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig {}) } {
         for keeping in [shunt.Folder.Data.Newest, .Recording("/data.lock")] {
-            provide { std.sys.MemFs } {
+            provide { std.tasks.PoolTasks, std.sys.MemFs } {
                 serve(details(5, "7"), whole("older", "7"), "7")
                 assert read(shunt.Folder { data: keeping.clone(), ..data() }, on, "f#7").0 == "older"
                 assert asked() == ["GET ${STORAGE}b/o/f?fields=size,generation,contentEncoding,timeCreated&generation=7", "GET ${DOWNLOAD}b/o/f?alt=media&generation=7"]

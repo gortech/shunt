@@ -379,7 +379,7 @@ test "after a part has failed, not all others are sent" {
 test "a finished temporary file goes in parts, too" {
     let server = with_large("f", [])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([Folder { keep: .Folder("/kept"), ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { keep: .Folder("/kept"), ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
         let file = std.sys.AtomicFile.create("/data/f", 0o644)?
         for _ in 0..10 { std.sys.AtomicFile.write_all(file, numbered(TWO)) catch { e => { std.sys.AtomicFile.abort(move file); fail e } } }
         std.sys.AtomicFile.commit(move file)?
@@ -487,7 +487,7 @@ test "a large file that others change while it is renamed stays where it is" {
         let server = with_large("f", numbered(9 * TWO))
         defer Shared.release_mutex<Server>(move server)
         writing(server) { mut w => w.mishaps.insert(n, .Others("f")) }
-        provide { std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([large_files()]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
             assert (try make([.Rename { from: "/data/f", to: "/data/g" }])).is_err()
             assert at_source(server, "f") == .Some("theirs") && parts_left(server) == 0
             // Before the last step, the content was copied already.
@@ -547,7 +547,7 @@ test "where nothing may be replaced, a copy onto the same content counts as made
         set_file(mut s, "same", .Some(numbered(5 * TWO)))
         set_file(mut s, "other", .Some(Vec.filled<u8>(5 * TWO, 1)))
     }
-    provide { std.sys.MemFs, Folders([Folder { writes: .Add, ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { writes: .Add, ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Live, Remote } {
         make([.Copy { from: "/data/f", to: "/data/same" }])?
         assert (try make([.Copy { from: "/data/f", to: "/data/other" }])).is_err() && why_not("/data/other") is .Some(.LevelTooLow)
         assert count_of(steps(server), "start") == 0 && bytes_at_source(server, "other")[0] == 1
@@ -562,7 +562,7 @@ test "a copy that was recorded can be made again in a locked run" {
         provide { std.sys.MemFs, std.sys.Clock.Live } {
             for which in [Folder.Data.Recording("/lock"), .Locked("/lock")] {
                 let from = Folder { fetch, data: which.clone(), keep: .Folder("/kept"), writes: if which is .Locked(_) { .Nothing } else { .Delete }, ..large_files() }
-                provide { Folders([from, Folder { path: "/out", address: "x://z", ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
+                provide { std.tasks.PoolTasks, Folders([from, Folder { path: "/out", address: "x://z", ..large_files() }]), Source.Scripted(server), Writer.Scripted(server), Remote } {
                     make([.Copy { from: "/data/f", to: "/out/g" }])?
                     assert bytes_at_source(server, "g") == old
                 }

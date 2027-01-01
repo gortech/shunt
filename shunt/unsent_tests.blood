@@ -90,7 +90,7 @@ test "files in a set work as on a disk, and nothing is sent" {
             let server = serving_all(tour_files())
             defer Shared.release_mutex<Server>(move server)
             provide { std.sys.MemFs } {
-                provide { Folders([Folder { listing: true, keep: keep.clone(), data: how.clone(), ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+                provide { std.tasks.PoolTasks, Folders([Folder { listing: true, keep: keep.clone(), data: how.clone(), ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
                     let changes = start()
                     let got = try { provide { Unsent(changes.inside()) } { tour("/data")? } }
                     discard(move changes)
@@ -136,7 +136,7 @@ test "only the code in a set sees its changes" {
 test "a set stays with what it saw first, also with what was missing" {
     let server = serving_all([("f", "old"), ("dir/x", "1")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         let result = try {
             provide { Unsent(changes.inside()) } {
@@ -190,7 +190,7 @@ test "a file is copied into a set once, for all who open it" {
 test "a set gives the reason when a file is asked for its link" {
     let server = serving_all([("f", "old")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Add)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Add)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         let failed = provide { Unsent(changes.inside()) } { kind_of(try std.sys.Fs.read_link("/data/f")) }
         discard(move changes)
@@ -201,7 +201,7 @@ test "a set gives the reason when a file is asked for its link" {
 test "a set that is over takes no changes" {
     let server = serving_all([("f", "old")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         let inside = changes.inside()
         let fd = provide { Unsent(inside) } { std.sys.Fs.open("/data/g", .ReadWriteCreate) catch { e => { discard(move changes); fail e } } }
@@ -227,7 +227,7 @@ test "in a set, too, files at the source go only at the third level" {
     for writes in [Folder.Level.Add, .Replace] {
         let server = serving_all([("f", "old"), ("dir/x", "1")])
         defer Shared.release_mutex<Server>(move server)
-        provide { std.sys.MemFs, Folders([open_to(writes)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(writes)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
             let changes = start()
             let result = try {
                 provide { Unsent(changes.inside()) } {
@@ -246,7 +246,7 @@ test "in a set, too, files at the source go only at the third level" {
 test "a folder that cannot be listed at the source is not renamed or removed" {
     let server = serving_all([("dir/x", "1")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         let result = try {
             provide { Unsent(changes.inside()) } {
@@ -266,7 +266,7 @@ test "a folder that cannot be listed at the source is not renamed or removed" {
 test "a set does not mix the version that it saw with a refreshed one" {
     let server = serving_all([("f", "old"), ("g", "old")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([Folder { data: .Kept, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { data: .Kept, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         provide { Unsent(changes.inside()) } {
             assert text_at("/data/f") == "old"
@@ -359,7 +359,7 @@ test "without listings, folders in a set are removed and renamed all the same" {
 test "an open file shows the changes of its own set, and of no other" {
     let server = serving_all([("f", "old")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Replace)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let outside = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move outside)
         let changes = start()
@@ -395,7 +395,7 @@ priv fn held(fd: std.os.Fd) -> str needs { std.sys.Fs } { try { part(fd, 0, 99)?
 test "an open file that was removed does not show the new one with its name" {
     let server = serving_all([("log", "old lines")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         let result = try {
             provide { Unsent(changes.inside()) } {
@@ -413,7 +413,7 @@ test "an open file that was removed does not show the new one with its name" {
 test "in a set, a file in the path of a folder and a slash after a file are errors" {
     let server = serving_all([("f", "old")])
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         let result = try {
             provide { Unsent(changes.inside()) } {
@@ -482,7 +482,7 @@ test "removing a folder leaves what another task has saved there meanwhile" {
     let state = new_state()
     defer release_state(move state)
     let folders = checked_folders([Folder { listing: true, ..open_to(.Delete) }])?
-    provide { std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed } {
         let set = start_in(state, 0)
         write_path(folders, log, state, set, "write", "/data/dir/new", bytes("saved"), .None)?
         mark_folders(log, state, "remove_tree", "/data/dir", set, [Source.Place { name: "dir", ..top_of(folders.list[0]) }], false)?
@@ -519,7 +519,7 @@ test "a set can delete a file through one folder and save it again through anoth
 test "a file that was saved through one folder is in the way of a folder in another one" {
     let server = serving("dir/x", "1")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders(two_spellings()), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders(two_spellings()), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         std.sys.write_text("/data/dir/y", "2")?
         for name in ["x", "y"] { std.sys.Fs.remove("/again/dir/$name")? }
         std.sys.write_text("/again/dir", "3")?
@@ -530,7 +530,7 @@ test "a file that was saved through one folder is in the way of a folder in anot
 test "in a set, a folder with an address like `x:///data` holds what was saved in it" {
     let server = serving("a", "1")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([Folder { address: "x:///data", listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { address: "x:///data", listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let changes = start()
         let result = try {
             provide { Unsent(changes.inside()) } {

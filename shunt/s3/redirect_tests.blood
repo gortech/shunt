@@ -39,11 +39,11 @@ test "another server gets the question, but nothing from the keys" {
         assert secrets_in(http.ClientStubCtrl.requests()[0]).len() == 4
 
         redirecting(reply(200, [("ETag", "\"v1\"")], "the bytes"))
-        assert shunt.Source.fetch(place("s3://b", "f"), known, .None)?.bytes == std.bytes.of_str("the bytes")
+        assert all_of(place("s3://b", "f"), known, .None)?.bytes == std.bytes.of_str("the bytes")
         assert passed_on().len() == 1 && secrets_in(passed_on()[0]).is_empty()
 
         redirecting(reply(206, [("Content-Range", "bytes 4-8/9"), ("ETag", "\"v1\"")], "bytes"))
-        assert shunt.Source.fetch(place("s3://b", "f"), known, .Some(shunt.Source.Range { from: 4, len: 5 }))?.bytes == std.bytes.of_str("bytes")
+        assert all_of(place("s3://b", "f"), known, .Some(shunt.Source.Range { from: 4, len: 5 }))?.bytes == std.bytes.of_str("bytes")
         assert passed_on().len() == 1 && secrets_in(passed_on()[0]).is_empty()
 
         redirecting(names("<Contents><Key>f</Key></Contents>"))
@@ -57,11 +57,11 @@ test "what another server refuses without the keys is not about the file" {
     for (config, sure) in [(at_service(), false), (Config { endpoint: .Some("https://s3.test") }, true)] {
         for (status, reason) in [(403u16, "AccessDenied"), (404, "NoSuchKey")] {
             provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}), std.sys.Clock.Fixed } {
-                provide { shunt.Folders([folder.clone()]), Source("s3", Config { redirects: true, ..config.clone() }), shunt.Remote } {
+                provide { std.tasks.PoolTasks, shunt.Folders([folder.clone()]), Source("s3", Config { redirects: true, ..config.clone() }), shunt.Remote } {
                     redirecting(refusal(status, reason))
                     let there = try std.sys.Fs.exists("/data/f")
                     if sure { assert there == .Ok(false) } else {
-                        assert there.is_err() && shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.BadReply(text)), .. }) && text.contains("https://elsewhere.test/f?...")
+                        assert there.is_err() && shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.Refused(text)), .. }) && text.contains("https://elsewhere.test/f?...")
                     }
                     redirecting(first_byte())
                     assert std.sys.Fs.exists("/data/f")? == !sure

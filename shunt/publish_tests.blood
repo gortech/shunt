@@ -494,7 +494,7 @@ test "an older answer in a set does not count after it, and a lost local file is
     let state = new_state()
     defer release_state(move state)
     let folders = checked_folders([Folder { keep: .Folder("/kept"), ..open_to(.Delete) }])?
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
         let set = start_in(state, 0)
         // The set asks for the file, and before it gets the answer, other code saves it.
         let since = number_now(state)
@@ -597,7 +597,7 @@ test "tasks that work on the same names in a set do not lose each other's work" 
         let folders = checked_folders([Folder { listing: true, ..open_to(.Delete) }])?
         let other = Shared.new_mutex<str>("")
         defer Shared.release_mutex<str>(move other)
-        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Writer.Scripted(server) } {
             let set = start_in(state, 0)
             Shared.with_mutex(other) { mut o => o = two.clone() }
             provide { Source.Interrupted(folders, state, set, other) } {
@@ -626,21 +626,20 @@ test "tasks that work on the same names in a set do not lose each other's work" 
 }
 
 /// Another task changes the set, once, while the source is asked for the bytes of a file, or about a new one.
-priv layer Source.Interrupted(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, what: Shared<Mutex<str>>): Source needs { std.sys.Clock, std.sys.Fs, Source, Writer } {
+priv layer Source.Interrupted(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, what: Shared<Mutex<str>>): Source needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Source, Writer } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } {
         let known = try Source.describe(file)
         if file.name == "dir/new" { meanwhile(folders, state, set, what, file.name)? }
         known?
     }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        let got = Source.fetch(file, known, range)?
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
+        Source.fetch(file, known, range, take)?
         meanwhile(folders, state, set, what, "dir/f")?
-        got
     }
     ..
 }
 
-priv fn meanwhile(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, what: Shared<Mutex<str>>, name: str) needs { std.sys.Clock, std.sys.Fs, Source, Writer } fails { Source.Error } {
+priv fn meanwhile(folders: CheckedFolders, state: Shared<Mutex<State>>, set: u64, what: Shared<Mutex<str>>, name: str) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, Source, Writer } fails { Source.Error } {
     let now = Shared.with_mutex(what) { mut w => std.mem.take(mut w) }
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)

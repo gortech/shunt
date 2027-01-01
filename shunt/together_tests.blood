@@ -356,7 +356,7 @@ test "outside of a set, a rename in one place is one step" {
         defer Shared.release_mutex<Server>(move server)
         in_one_step(server, 3)
         if is_broken { elsewhere(server, "a", .Some("text")) }
-        provide { std.sys.MemFs, Folders([Folder { data: .Recording("/lock"), listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { data: .Recording("/lock"), listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
             assert text_at("/data/a") == "text"
             if is_broken { elsewhere(server, "a", .Some("new!")) }
             let got = kind_of(try std.sys.Fs.rename("/data/a", "/data/b"))
@@ -374,7 +374,7 @@ test "single files in a place that changes in one step" {
     let server = serving_all([("a", "old")])
     defer Shared.release_mutex<Server>(move server)
     in_one_step(server, 6)
-    provide { std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([open_to(.Delete)]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
         std.sys.write_text("/data/a", "larger")?
         std.sys.Fs.write_atomic("/data/b", bytes("b"))?
         let _ = std.sys.Fs.copy_file("/data/a", "/data/c")?
@@ -461,7 +461,7 @@ test "a file that the service changed itself is read from there, also if it is a
         defer Shared.release_mutex<Server>(move server)
         in_one_step(server, 100)
         writing(server) { mut w => w.edits = .Some("a") }
-        provide { std.sys.MemFs, Folders([Folder { data: data.clone(), ..open_to(.Add) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { data: data.clone(), ..open_to(.Add) }]), Source.Scripted(server), Writer.Scripted(server), std.sys.Clock.Fixed, Remote } {
             std.sys.write_text("/data/a", "as was")?
             assert text_at("/data/a") == "edited"
         }

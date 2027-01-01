@@ -44,7 +44,7 @@ provide {
   a gcloud login can do everything you can.
 - A new key file can take a minute or more to work. Until then, Google may answer `Invalid JWT Signature`.
 - If the reader pays for a bucket, add the project to bill to `Config`, such as `bill_to: .Some("my-project")`.
-- Files that are downloaded whole are compared with Google's checksum. Files that Google stores compressed are refused.
+- Files that are downloaded whole are compared with Google's checksum, also if they came in several parts. Files that Google stores compressed are refused.
 - Local copies are not encrypted, and reading them needs no login. After changing the account, use another source name or
   another local folder.
 - Blood cannot make the signature that key files need, so shunt does. Somebody who can measure how long this takes on

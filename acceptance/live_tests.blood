@@ -1,6 +1,6 @@
 namespace acceptance
 
-priv fn checksum(database: str, name: str, fetch: shunt.Folder.Fetch, keep: shunt.Folder.Keep) -> str needs { std.sys.Clock, std.sys.Fs, http.Client } fails { std.sys.IoError, shunt.Folder.Error } {
+priv fn checksum(database: str, name: str, fetch: shunt.Folder.Fetch, keep: shunt.Folder.Keep) -> str needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, http.Client } fails { std.sys.IoError, shunt.Folder.Error } {
     let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "https://physionet-open.s3.amazonaws.com/$database/1.0.0", fetch, keep: keep.clone() }]
     provide { std.sys.MemFs, shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
         std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/$name")?))
@@ -10,7 +10,7 @@ priv fn checksum(database: str, name: str, fetch: shunt.Folder.Fetch, keep: shun
 @tag("live")
 @timeout(ms: 300_000)
 test "a recording and its header match their published checksums in every combination" {
-    provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
+    provide { std.tasks.PoolTasks, std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
         for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
             for keep in [shunt.Folder.Keep.Memory, .Folder("/kept")] {
                 assert checksum("mitdb", "100.dat", fetch, keep)? == "b2ea3c250e56e48f4b7b90697832b8ecd1afa1e0bb31f2dcfea4ed6e1075a639"
@@ -26,7 +26,7 @@ test "a file of a GitHub release, which GitHub redirects, matches its published 
     provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
         for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
             let folder = shunt.Folder { path: "/data", source: "github", address: "https://github.com/jqlang/jq/releases/download/jq-1.8.1", fetch }
-            provide { shunt.Folders([folder]), shunt.https.Source("github", shunt.https.Config { redirects: true }), shunt.Remote } {
+            provide { std.tasks.PoolTasks, shunt.Folders([folder]), shunt.https.Source("github", shunt.https.Config { redirects: true }), shunt.Remote } {
                 assert std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/jq-macos-arm64")?)) == "a9fe3ea2f86dfc72f6728417521ec9067b343277152b114f4e98d8cb0e263603"
                 assert !std.sys.Fs.exists("/data/no-such-file")?
             }
@@ -41,7 +41,7 @@ test "buckets that are open to everyone need no keys" {
         shunt.Folder { path: "/s3", source: "amazon", address: "s3://noaa-ghcn-pds", listing: true },
     ]
     provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
-        provide { shunt.Folders(folders), shunt.s3.Source("amazon", shunt.s3.Config {}), shunt.Remote } {
+        provide { std.tasks.PoolTasks, shunt.Folders(folders), shunt.s3.Source("amazon", shunt.s3.Config {}), shunt.Remote } {
             let years = std.sys.Fs.list("/s3/csv")?
             assert years.contains(std.sys.DirEntry { name: "by_station", kind: .Dir }) && years.contains(std.sys.DirEntry { name: "by_year", kind: .Dir })
             assert std.sys.Fs.list("/s3")?.contains(std.sys.DirEntry { name: "ghcnd-countries.txt", kind: .File })
@@ -62,7 +62,7 @@ test "Google buckets that are open to everyone need no login" {
             shunt.Folder { path: "/none", source: "google", address: "gs://gcp-public-data-landsat-no-such-bucket", listing: true, forbidden_is_missing: true },
         ]
         provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
-            provide { shunt.Folders(folders), shunt.gcs.Source("google", shunt.gcs.Config {}), shunt.Remote } {
+            provide { std.tasks.PoolTasks, shunt.Folders(folders), shunt.gcs.Source("google", shunt.gcs.Config {}), shunt.Remote } {
                 assert std.sys.Fs.list("/data")?.contains(std.sys.DirEntry { name: "001", kind: .Dir })
                 assert std.sys.Fs.list("/data/001/003/$scene")?.contains(std.sys.DirEntry { name: "${scene}_MTL.txt", kind: .File })
                 // The checksum that Google publishes.
@@ -92,7 +92,7 @@ test "public Hugging Face repositories need no token" {
             shunt.Folder { path: "/no-commit", source: "hf", address: "hf://datasets/nyu-mll/glue@1111111111111111111111111111111111111111", listing: true, forbidden_is_missing: true },
         ]
         provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
-            provide { shunt.Folders(folders), shunt.hf.Source("hf", shunt.hf.Config {}), shunt.Remote } {
+            provide { std.tasks.PoolTasks, shunt.Folders(folders), shunt.hf.Source("hf", shunt.hf.Config {}), shunt.Remote } {
                 // This file is stored apart from the repository. Hugging Face publishes its checksum.
                 assert std.sys.Fs.list("/data/wnli")?.contains(std.sys.DirEntry { name: "test-00000-of-00001.parquet", kind: .File })
                 assert std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("/data/wnli/test-00000-of-00001.parquet")?)) == "766d3754c46a80f3275cb81a32ee6b7b49176fa8c1ef85ea92a4a3676510b902"
@@ -117,7 +117,7 @@ test "public Hugging Face repositories need no token" {
 @tag("live")
 @timeout(ms: 300_000)
 test "a file of 10.8 MB is read whole, past the HTTP client's default size limit" {
-    provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
+    provide { std.tasks.PoolTasks, std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
         assert checksum("slpdb", "slp01a.dat", .Whole, .Memory)? == "80f04f98de84c6e342ffda59b597c70d956501f1a827cf2fea04d112c8cd7257"
     }
 }
@@ -137,7 +137,7 @@ test "files have the dates that their servers give" {
     ]
     provide { std.sys.Host, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig {}) } {
         provide {
-            shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config { redirects: true }), shunt.s3.Source("amazon", shunt.s3.Config {})
+            std.tasks.PoolTasks, shunt.Folders(folders), shunt.https.Source("web", shunt.https.Config { redirects: true }), shunt.s3.Source("amazon", shunt.s3.Config {})
             shunt.gcs.Source("google", shunt.gcs.Config {}), shunt.hf.Source("hf", shunt.hf.Config {}), shunt.Remote
         } {
             assert !std.sys.Fs.list("/hf")?.is_empty()

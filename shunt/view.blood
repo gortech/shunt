@@ -101,12 +101,12 @@ priv fn there_now(folder: Folder, file: Source.Place) -> Option<Source.Described
 }
 
 /// The whole content of a file, and where it came from if that is the source.
-priv fn whole_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> (Vec<u8>, Option<Writer.Like>) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn whole_file(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, set: u64, op: str, path: str) -> (Vec<u8>, Option<Writer.Like>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     // Otherwise another task has just saved the file, so it is looked up again.
     loop { if content_of(folders, log, state, op, path, view(folders, log, state, set, op, path)?)? is .Some(whole) { return whole } }
 }
 
-priv fn content_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, there: Viewed) -> Option<(Vec<u8>, Option<Writer.Like>)> needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn content_of(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str, there: Viewed) -> Option<(Vec<u8>, Option<Writer.Like>)> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let into = std.bytes.Bytes.new()
     let origin: Option<Writer.Like> = match there {
         .File(found) => {

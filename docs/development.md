@@ -49,6 +49,13 @@ A new operation or a new habit of a service also goes into the stories: `accepta
 `acceptance/random_work.blood` how often it is drawn. A new kind of trouble goes into `acceptance/stage.blood` instead of
 `stories.blood`.
 
+Random downloads are tested by themselves: a file of several blocks, connections that break at any byte, a program that
+stops and starts again, damaged blocks, and another program that replaces the file. For many new ones:
+
+```
+blood test "acceptance.a random download gives one version of the file" --seeds 1000:5000
+```
+
 ## The real services
 
 These run the tests on the real services:

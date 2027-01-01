@@ -21,9 +21,9 @@ priv layer Source.Troubled(trouble: Shared<Mutex<Trouble>>, server: Shared<Mutex
         hold_up(trouble, server)?
         Source.describe(file)?
     }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
         hold_up(trouble, server)?
-        Source.fetch(file, known, range)?
+        Source.fetch(file, known, range, take)?
     }
     fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } {
         hold_up(trouble, server)?
@@ -70,7 +70,7 @@ priv layer Slept(all: Shared<Mutex<i64>>): std.sys.Clock needs { std.sys.Clock }
 
 priv fn asks_for(seconds: u64) -> Source.Error { .Busy { why: "busy", wait_s: .Some(seconds) } }
 
-priv fn asked_and_waited(folder: Folder, move plan: Trouble) -> (u64, Vec<i64>) needs { std.sys.Fs, std.sys.Clock } fails { Folder.Error } {
+priv fn asked_and_waited(folder: Folder, move plan: Trouble) -> (u64, Vec<i64>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Folder.Error } {
     let server = serving("f", "abcdef")
     defer Shared.release_mutex<Server>(move server)
     let why = if plan.times > 1 { plan.then.clone() ?? plan.why.clone() } else { plan.why.clone() }
@@ -120,7 +120,7 @@ test "a noted file whose version is gone is found again in spite of a short prob
     let trouble = Shared.new_mutex<Trouble>(Trouble { times: 2 })
     defer Shared.release_mutex<Trouble>(move trouble)
     let folder = kept_in("/kept", .Whole)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         assert read_once(folder, server) == .Ok("abcdef")
         for entry in std.sys.Fs.list("/kept")? {
             if "/kept/${entry.name}" != entry_path("/kept", note_entry(at_far("f"))) { std.sys.Fs.remove("/kept/${entry.name}")? }
@@ -141,7 +141,7 @@ test "shunt waits twice as long each time, and gives up after the last try" {
         (Folder { retries, ..data() }, 9, 4, [100, 200, 400]),
         (Folder { retries: Folder.Retries { tries: 1 }, ..data() }, 9, 1, []),
     ]
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         for (folder, times, asked, waits) in cases {
             assert asked_and_waited(folder, Trouble { times })? == (asked, waits.clone())
         }
@@ -171,7 +171,7 @@ test "shunt waits as long as a busy server asks, if the folder allows it" {
         (Folder.Retries {}, Trouble { times: 9, why: asks_for(0) }, 3, [500, 1_000]),
         (slow, Trouble { times: 9, why: asks_for(7) }, 3, [7_000, 10_000]),
     ]
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         for (retries, plan, asked, waits) in cases {
             assert asked_and_waited(Folder { retries, ..data() }, plan.clone())? == (asked, waits.clone())
         }
@@ -179,7 +179,7 @@ test "shunt waits as long as a busy server asks, if the folder allows it" {
 }
 
 test "any other failure is not asked about again" {
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         for why in [Source.Error.Forbidden, .Changed, .NoSource, .BadAddress("x"), .BadReply("x"), .Refused("x"), .CannotList("x")] {
             assert asked_and_waited(data(), Trouble { times: 9, why: why.clone() })? == (1, [])
         }
@@ -187,7 +187,7 @@ test "any other failure is not asked about again" {
 }
 
 test "a number of tries that makes no sense stops the start" {
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         for (tries, good) in [(0u32, false), (1, true), (10, true), (11, false)] {
             let got = try asked_and_waited(Folder { retries: Folder.Retries { tries }, ..data() }, Trouble {})
             if good { assert got.is_ok() } else { assert got is .Err(error) && error.path == "/data" && error.why.contains("retries.tries") }
@@ -196,7 +196,7 @@ test "a number of tries that makes no sense stops the start" {
 }
 
 test "a limit for the server's wait that makes no sense stops the start" {
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         for (most, good) in [(0u32, false), (1, true), (3_600, true), (3_601, false)] {
             let got = try asked_and_waited(Folder { retries: Folder.Retries { server_wait: .UpTo(most) }, ..data() }, Trouble {})
             if good { assert got.is_ok() } else { assert got is .Err(error) && error.path == "/data" && error.why.contains("retries.server_wait") }
@@ -221,7 +221,7 @@ test "what shunt only asks to remember a change better does not wait for a busy 
         let all = Shared.new_mutex<i64>(0)
         defer Shared.release_mutex<i64>(move all)
         provide { std.sys.Clock.Fixed, std.sys.MemFs } {
-            provide { Slept(all), Folders([Folder { data: .Kept, listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), Writer.ThenBusy(server), Remote } {
+            provide { std.tasks.PoolTasks, Slept(all), Folders([Folder { data: .Kept, listing: true, ..open_to(.Delete) }]), Source.Scripted(server), Writer.Scripted(server), Writer.ThenBusy(server), Remote } {
                 let _ = std.sys.Fs.stat("/data/a/f")?
                 if what == "date" { std.sys.write_text("/data/a/f", "new")? } else { std.sys.Fs.remove("/data/a/f")? }
             }
@@ -245,7 +245,7 @@ test "a file that is replaced or removed between two tries is not mixed up" {
         let state = new_state()
         defer release_state(move state)
         let folders = checked_folders([Folder { fetch, ..data() }])?
-        provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Source.Troubled(trouble, server) } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server), Source.Troubled(trouble, server) } {
             let .File(found) = look(folders, log, state, "read", "/data/f")? else { assert false; return }
             Shared.with_mutex(trouble) { mut t => t = Trouble { times: 1, meanwhile: meanwhile.clone() } }
             let opened = begin(folders, log, state, "read", "/data/f", move found)?
@@ -261,7 +261,7 @@ test "a file that is missing at the second try is missing" {
     defer Shared.release_mutex<Server>(move server)
     let trouble = Shared.new_mutex<Trouble>(Trouble { times: 1, meanwhile: .Removed })
     defer Shared.release_mutex<Trouble>(move trouble)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([data()]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([data()]), Source.Scripted(server), Source.Troubled(trouble, server), Remote } {
         assert !std.sys.Fs.exists("/data/f")?
     }
 }
@@ -271,7 +271,8 @@ priv layer Source.Slow(done: Shared<Mutex<Vec<str>>>, when: str): Source, std.sy
         take_part(done, "asked", when)
         fail .Busy { why: "busy" }
     }
-    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } { Source.fetch(file, known, range)? }
+    fn fetch(file: Source.Place, known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } { Source.fetch(file, known, range, take)? }
+    fn verify(file: Source.Place, known: Source.Described, checksum: Option<str>, bytes: [u8]) fails { Source.Error } { Source.verify(file, known, checksum, bytes)? }
     fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } { Source.list(folder, enough)? }
     fn abilities(source: str) -> Abilities fails { Source.Error } { Source.abilities(source)? }
     fn now() -> u64 { std.sys.Clock.now() }

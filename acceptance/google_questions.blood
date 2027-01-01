@@ -26,21 +26,24 @@ pub fn ask_google_storage(address: str, closed: str) needs { Quiz, std.sys.Clock
     let _ = question("add a file that is there", "POST 412") { => saved(f, "other", nothing) }
     let _ = question("look at a file", "GET 200 10 bytes, generation, date") { => looked(f) }
     let known = or_never(first)
-    let _ = question("read a file", "GET media 200 `older text` generation crc32c") { => try shunt.Source.fetch(f, known, .None) }
-    let _ = question("read a part of a file", "GET media 206 `text` bytes 6-9/10 generation") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 6, len: 4 })) }
-    let _ = question("read more than there is", "GET media 206 `text` bytes 6-9/10 generation") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 6, len: 40 })) }
-    let _ = question("read after the end", "GET media 416") { => try shunt.Source.fetch(f, known, .Some(shunt.Source.Range { from: 10, len: 4 })) }
+    let _ = question("read a file", "GET media 200 `older text` generation crc32c") { => try all_of(f, known, .None) }
+    let _ = question("read a part of a file", "GET media 206 `text` bytes 6-9/10 generation") { => try all_of(f, known, .Some(shunt.Source.Range { from: 6, len: 4 })) }
+    let _ = question("read more than there is", "GET media 206 `text` bytes 6-9/10 generation") { => try all_of(f, known, .Some(shunt.Source.Range { from: 6, len: 40 })) }
+    let _ = question("read after the end", "GET media 416") { => try all_of(f, known, .Some(shunt.Source.Range { from: 10, len: 4 })) }
     let _ = question("compare a file with its checksum", "GET 200 10 bytes, md5") { => try shunt.Writer.same(f, known, []) }
+
+    let _ = question("get the checksum of a file that came in parts", "GET 200 crc32c") { => try shunt.Source.verify(f, known, .None, std.bytes.of_str("older text")) }
 
     pause()
     let second = question("replace a file", "POST 200 10 bytes, generation, date") { => saved(f, "newer text", first) }
-    let _ = question("read a version that was replaced", "GET media 404 No such object, as text") { => try shunt.Source.fetch(f, known, .None) }
+    let _ = question("read a version that was replaced", "GET media 404 No such object, as text") { => try all_of(f, known, .None) }
+    let _ = question("read the rest of a version that was replaced", "GET media 404 No such object, as text") { => try all_of(f, known, .Some(shunt.Source.Range { from: 6, len: 4 })) }
     let _ = question("compare a version that was replaced", "GET 412") { => try shunt.Writer.same(f, known, []) }
     let _ = question("replace a version that was replaced", "POST 412") { => saved(f, "other", first) }
     question("delete a version that was replaced", "DELETE 412") { => deleted(f, first) }
 
     let empty = question("add an empty file", "POST 200 0 bytes, generation, date") { => saved(at_google(address, "empty"), "", nothing) }
-    let _ = question("read an empty file", "GET media 200 `` generation crc32c") { => try shunt.Source.fetch(at_google(address, "empty"), or_never(empty), .None) }
+    let _ = question("read an empty file", "GET media 200 `` generation crc32c") { => try all_of(at_google(address, "empty"), or_never(empty), .None) }
     let odd = at_google(address, "sub/a b+&é.txt")
     let there = question("add a file with an odd name", "POST 200 3 bytes, generation, date") { => saved(odd, "odd", nothing) }
     let _ = question("look at a file with an odd name", "GET 200 3 bytes, generation, date") { => looked(odd) }
@@ -67,7 +70,7 @@ pub fn ask_google_storage(address: str, closed: str) needs { Quiz, std.sys.Clock
     deleted(f, second)
     question("delete a file that is gone", "DELETE 404 No such object") { => deleted(f, second) }
     let _ = question("replace a file that is gone", "POST 412") { => saved(f, "other", second) }
-    let _ = question("read a file that is gone", "GET media 404 No such object, as text") { => try shunt.Source.fetch(f, or_never(second), .None) }
+    let _ = question("read a file that is gone", "GET media 404 No such object, as text") { => try all_of(f, or_never(second), .None) }
     let _ = question("compare a file that is gone", "GET 404 No such object") { => try shunt.Writer.same(f, or_never(second), []) }
 
     let _ = question("look at a file with a wrong token", "GET 401 Invalid Credentials") { => looked(shunt.Source.Place { source: "stranger", ..f.clone() }) }
@@ -85,6 +88,7 @@ priv struct GoogleReply {
     created: str = ""
     @std.Json(rename: "md5Hash")
     md5: str = ""
+    crc32c: str = ""
     @std.Json(rename: "contentType")
     content_type: str = ""
     @std.Json(rename: "cacheControl")
@@ -140,6 +144,7 @@ priv fn told_by_google(req: http.ClientRequest, reply: http.StubReply) -> str {
     if !said.generation.is_empty() { facts.push("generation") }
     if !said.created.is_empty() { facts.push("date") }
     if !said.md5.is_empty() { facts.push("md5") }
+    if !said.crc32c.is_empty() { facts.push("crc32c") }
     if !said.content_type.is_empty() { facts.push(said.content_type.clone()) }
     if !said.cache_control.is_empty() { facts.push(said.cache_control.clone()) }
     for (name, note) in said.metadata.entries() { facts.push("$name $note") }

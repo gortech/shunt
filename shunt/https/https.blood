@@ -17,10 +17,14 @@ pub layer Source(name: str, config: Config): shunt.Source needs { shunt.Source, 
         provide { WithToken(file.address, token) } { https_describe(file, config.redirects)? }
     }
 
-    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
-        if file.source != name { return shunt.Source.fetch(file, known, range)? }
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Source.fetch(file, known, range, take)? }
         let token = token_of(config.token)?
-        provide { WithToken(file.address, token) } { https_fetch(file, known, range, config.redirects)? }
+        provide { WithToken(file.address, token) } { https_fetch(file, known, range, config.redirects, take)? }
+    }
+
+    fn verify(file: shunt.Source.Place, known: shunt.Source.Described, checksum: Option<str>, bytes: [u8]) fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Source.verify(file, known, checksum, bytes)? }
     }
 
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
@@ -47,12 +51,12 @@ priv fn https_describe(file: shunt.Source.Place, redirects: bool) -> shunt.Sourc
         // Some sites say 0 for every HEAD.
         .Ok(file) => file.size == 0,
         // Many sites redirect to an address that is signed for GET only, and refuses HEAD.
-        .Err(why) => is_refused || redirects && why is .Forbidden | .BadReply(_),
+        .Err(why) => is_refused || redirects && (why is .Forbidden | .BadReply(_) || why is .Refused(text) && text.contains(NO_KEY)),
     }
     if is_doubtful { described_by_byte(ask_for_byte(url, .None, redirects)?)? } else { found? }
 }
 
-priv fn https_fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, redirects: bool) -> shunt.Source.Fetched needs { http.Client } fails { shunt.Source.Error } {
+priv fn https_fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, redirects: bool, take: (shunt.Source.Fetched) -> bool) needs { http.Client } fails { shunt.Source.Error } {
     let url = file_url(file.address, file.name)?
-    fetched(ask_for_file(url, known, range, redirects)?, known, range)?
+    fetch_file(url, known, range, redirects, { reply => .Ok(FileReply { version: version(reply) }) }, take)?
 }

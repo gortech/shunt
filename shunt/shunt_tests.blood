@@ -37,8 +37,8 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
             Source.Described { size: bytes.len(), version: given(s.versions.lookup(file.name) ?? s.version), modified: s.modified }
         }
     }
-    fn fetch(file: Source.Place, _known: Source.Described, range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
-        Shared.with_mutex(server) { mut s =>
+    fn fetch(file: Source.Place, _known: Source.Described, range: Option<Source.Range>, take: (Source.Fetched) -> bool) fails { Source.Error } {
+        let piece = Shared.with_mutex(server) { mut s =>
             if s.broken is .Some(failure) { fail failure.clone() }
             let .Some(bytes) = s.files.lookup(file.name) else { fail .Missing }
             let (from, len): (u64, u64) = match range {
@@ -48,9 +48,11 @@ pub layer Source.Scripted(server: Shared<Mutex<Server>>): Source needs { Source 
             if from + len > bytes.len() { fail .Changed }
             if s.fails_from is .Some(at) && from >= at { fail .Unreachable("gone") }
             s.fetches.push(if range is .None { file.name.clone() } else { "${file.name} $from+$len" })
-            Source.Fetched { bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.versions.lookup(file.name) ?? s.version) }
+            Source.Fetched { at: from, bytes: bytes[from..from + len - s.missing_bytes].to_vec(), version: given(s.fetched_version ?? s.versions.lookup(file.name) ?? s.version) }
         }
+        let _ = take(piece)
     }
+    fn verify(_file: Source.Place, _known: Source.Described, _checksum: Option<str>, _bytes: [u8]) fails { Source.Error } { () }
     fn list(folder: Source.Place, enough: Option<u64>) -> Vec<Source.Entry> fails { Source.Error } {
         Shared.with_mutex(server) { mut s =>
             s.lists.push("${folder.name} ${enough ?? 0}")
@@ -136,7 +138,7 @@ priv fn part(fd: std.os.Fd, at: u64, len: u64) -> str needs { std.sys.Fs } fails
 test "every way to read a file gives its bytes" {
     let server = serving("a/f", "hello world")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let path = std.path.OsPath.from_str("/data/a/f")
         assert std.sys.Fs.read("/data/a/f")? == std.bytes.of_str("hello world")
         assert std.sys.Fs.read_text("/data/a/f")? == "hello world"
@@ -168,7 +170,7 @@ test "every way to read a file gives its bytes" {
 test "reading on from the last position ends with nothing" {
     let server = serving("f", "abcdef")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("/data/f"), .ReadNonBlock, 0)?
         defer std.sys.Fs.close_quiet(move fd)
         let into = std.bytes.Bytes.new()
@@ -183,7 +185,7 @@ test "reading on from the last position ends with nothing" {
 test "an empty file has no bytes" {
     let server = serving("f", "")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         assert std.sys.Fs.read_text("/data/f")? == ""
     }
 }
@@ -191,7 +193,7 @@ test "an empty file has no bytes" {
 test "opening again fetches nothing until the version changes" {
     let server = serving("f", "old")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let before = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move before)
         assert std.sys.Fs.read_text("/data/f")? == "old"
@@ -208,7 +210,7 @@ test "a file without a version is fetched at every open and stays fixed while op
     let server = serving("f", "one")
     defer Shared.release_mutex<Server>(move server)
     change(server, "f", "one", "")
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let first = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move first)
         change(server, "f", "two", "")
@@ -226,7 +228,7 @@ test "a file without a version is fetched at every open and stays fixed while op
 test "a file says its size, and the same identity by path and by descriptor" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let path = std.path.OsPath.from_str("/data/f")
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -250,7 +252,7 @@ test "a file says its size, and the same identity by path and by descriptor" {
 test "only a missing file is not found" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         assert kind_of(try std.sys.Fs.read("/data/g")) is .Some(.NotFound)
         assert last() == .Some(Cause { op: "read", path: "/data/g", source: .Some("far"), why: .Source(.Missing) })
         let others: Vec<Source.Error> = [.Forbidden, .Changed, .Unreachable("no route"), .BadReply("odd"), .BadAddress("odd"), .NoSource]
@@ -274,7 +276,7 @@ test "a folder can treat forbidden as missing" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
     break_with(server, .Some(.Forbidden))
-    provide { std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, ..data() }]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([Folder { forbidden_is_missing: true, ..data() }]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         assert !std.sys.Fs.exists("/data/f")?
         assert kind_of(try std.sys.Fs.read("/data/f")) is .Some(.NotFound)
     }
@@ -283,7 +285,7 @@ test "a folder can treat forbidden as missing" {
 test "an answer that is short or of another version is never served or kept" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         Shared.with_mutex(server) { mut s => s.missing_bytes = 1 }
         assert kind_of(try std.sys.Fs.read("/data/f")) is .Some(_)
         Shared.with_mutex(server) { mut s => s.missing_bytes = 0 }
@@ -306,7 +308,7 @@ test "nothing reaches the disk below, listed or not" {
         std.sys.Fs.make_dir_all("/data")?
         std.sys.Fs.write("/data/g", std.bytes.of_str("local"))?
         std.sys.Fs.write("/secret", std.bytes.of_str("local"))?
-        provide { Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+        provide { std.tasks.PoolTasks, Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
             assert kind_of(try std.sys.Fs.read("/data/g")) is .Some(.NotFound)
             for path in ["/secret", "/data/../secret", "secret"] {
                 assert kind_of(try std.sys.Fs.read(path)) is .Some(.Denied)
@@ -327,7 +329,7 @@ test "every change and every listing is refused" {
     let f = "/data/f"
     let path = std.path.OsPath.from_str(f)
     let time = std.sys.FileTime.Omit
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         for kind in [
             kind_of(try std.sys.Fs.write(f, [1])),
             kind_of(try std.sys.Fs.write_os(path, [1])),
@@ -380,7 +382,7 @@ priv fn open_kind(path: str, how: std.sys.OpenHow) -> Option<std.sys.IoKind> nee
 test "locks and flushes succeed, because nothing can write" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let fd = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.lock(fd, .SharedNonBlocking)?
@@ -399,7 +401,7 @@ test "a descriptor from elsewhere is refused by every operation" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
     let time = std.sys.FileTime.Omit
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let open = std.sys.Fs.open("/data/f", .Read)?
         defer std.sys.Fs.close_quiet(move open)
         // The number that a disk in memory gives to its first file.
@@ -436,7 +438,7 @@ test "a descriptor from elsewhere is refused by every operation" {
 test "a path that is not valid text is refused" {
     let server = serving("f", "abc")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let bytes = std.bytes.of_str("/data/")
         bytes.push(0xff)
         assert kind_of(try std.sys.Fs.stat_os(std.path.OsPath.from_bytes(bytes))) is .Some(.Denied)
@@ -448,7 +450,7 @@ test "two open files without versions never share bytes" {
     let server = serving("long", "a".repeat(234))
     defer Shared.release_mutex<Server>(move server)
     change(server, "short", "b".repeat(34), "")
-    provide { std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([data()]), Source.Scripted(server), std.sys.Clock.Fixed, Remote } {
         let fd = std.sys.Fs.open("/data/long", .Read)?
         defer std.sys.Fs.close_quiet(move fd)
         for _ in 0..20 { assert std.sys.Fs.read_text("/data/short")? == "b".repeat(34) }
@@ -458,7 +460,7 @@ test "two open files without versions never share bytes" {
 
 priv layer Source.Overtaken(state: Shared<Mutex<State>>, fd: u32): Source needs { Source } {
     fn describe(file: Source.Place) -> Source.Described fails { Source.Error } { Source.describe(file)? }
-    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>) -> Source.Fetched fails { Source.Error } {
+    fn fetch(_file: Source.Place, _known: Source.Described, _range: Option<Source.Range>, _take: (Source.Fetched) -> bool) fails { Source.Error } {
         assert move_position(state, fd, 2, 100) == 2
         fail .Refused("gone")
     }
@@ -473,7 +475,7 @@ test "a failed read does not give another thread's bytes again" {
     let state = new_state()
     defer release_state(move state)
     let folders = checked_folders([in_pieces()])?
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, Folders([]), Source.Scripted(server) } {
         let fd = open_file(folders, log, state, 0, "open", "/data/f", .Read)?
         let into = std.bytes.Bytes.new()
         provide { Source.Overtaken(state, fd) } {

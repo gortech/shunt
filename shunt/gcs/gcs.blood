@@ -11,9 +11,14 @@ pub layer Source(name: str, config: Config): shunt.Source, shunt.Writer needs { 
         provide { LiveLogin } { describe_for(config, held, file)? }
     }
 
-    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
-        if file.source != name { return shunt.Source.fetch(file, known, range)? }
-        provide { LiveLogin } { fetch_for(config, held, file, known, range)? }
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Source.fetch(file, known, range, take)? }
+        provide { LiveLogin } { fetch_for(config, held, file, known, range, take)? }
+    }
+
+    fn verify(file: shunt.Source.Place, known: shunt.Source.Described, checksum: Option<str>, bytes: [u8]) fails { shunt.Source.Error } {
+        if file.source != name { return shunt.Source.verify(file, known, checksum, bytes)? }
+        provide { LiveLogin } { verify_for(config, held, file, known, checksum, bytes)? }
     }
 
     fn list(folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> fails { shunt.Source.Error } {
@@ -62,10 +67,21 @@ priv fn describe_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Sou
     provide { shunt.https.WithToken(SITE, token) } { gcs_describe(config, token, place)? }
 }
 
-priv fn fetch_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+priv fn fetch_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
     let place = gcs_place(file)?
     let token = token_for(config, held)?
-    provide { shunt.https.WithToken(SITE, token) } { gcs_fetch(config, token, place, known, range)? }
+    provide { shunt.https.WithToken(SITE, token) } { gcs_fetch(config, token, place, known, range, take)? }
+}
+
+/// Google sends the checksum of the whole file, but often not with a part of it.
+priv fn verify_for(config: Config, held: std.sync.Mutex<Held>, file: shunt.Source.Place, known: shunt.Source.Described, checksum: Option<str>, bytes: [u8]) needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
+    let want: str = if checksum is .Some(sum) { sum.clone() } else {
+        let token = token_for(config, held)?
+        let text = provide { shunt.https.WithToken(SITE, token) } { ask_of_known(config, token, file, "fields=crc32c&generation=${encoded(known.version ?? "")}")? }
+        (std.json.decode<Object>(text) catch { _ => fail .BadReply("no checksum") }).crc32c
+    }
+    if want.is_empty() { fail .BadReply("Google gives no checksum for this file") }
+    if want != crc32c(bytes) { fail .BadReply("the bytes do not have the checksum that Google gives") }
 }
 
 priv fn list_for(config: Config, held: std.sync.Mutex<Held>, folder: shunt.Source.Place, enough: Option<u64>) -> Vec<shunt.Source.Entry> needs { http.Client, std.sys.Clock, LoginConnection } fails { shunt.Source.Error } {
@@ -162,29 +178,30 @@ priv fn not_compressed(encoding: str) fails { shunt.Source.Error } {
     if encoding != "identity" { fail .BadReply("Google stores this file compressed, as $encoding") }
 }
 
-priv fn gcs_fetch(config: Config, token: str, place: Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched needs { http.Client } fails { shunt.Source.Error } {
+priv fn gcs_fetch(config: Config, token: str, place: Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) needs { http.Client } fails { shunt.Source.Error } {
     let (name, _) = versioned(config, place.name)
     let url = storage_url(config, "download/storage", place.bucket, "o/${encoded(name)}?alt=media&generation=${encoded(known.version ?? "")}")
     // The version is in the address. Google's numbers are no ETags, so `known` goes on without one.
     let unversioned = shunt.Source.Described { size: known.size, version: .None }
-    let reply = shunt.https.ask_for_file(url, unversioned, range, config.redirects)?
-    google_refusal(reply, config, token) catch {
-        // The file was there with this version.
-        why => fail shunt.https.gone_is_changed(why)
-    }
-    not_compressed(reply.headers.get("x-goog-stored-content-encoding") ?? "identity")?
-    let version = reply.headers.get("x-goog-generation")
-    let sums = reply.headers.get_all("x-goog-hash").map { sum => sum.clone() }
-    let bytes = shunt.https.fetched(move reply, unversioned, range)?.bytes
-    // Google sends the checksum of the whole file, so parts cannot be compared with it.
-    if range is .None && !has_checksum(sums, bytes) { fail .BadReply("the bytes do not have the checksum that Google gives") }
-    shunt.Source.Fetched { bytes, version }
+    shunt.https.fetch_file(url, unversioned, range, config.redirects, { reply =>
+        try {
+            google_refusal(reply, config, token) catch {
+                // The file was there with this version.
+                why => fail shunt.https.gone_is_changed(why)
+            }
+            not_compressed(reply.headers.get("x-goog-stored-content-encoding") ?? "identity")?
+            shunt.https.FileReply { version: reply.headers.get("x-goog-generation"), checksum: checksum_in(reply.headers.get_all("x-goog-hash")) }
+        }
+    }, take)?
 }
 
 /// `sums` look like `crc32c=n03x6A==,md5=...`.
-priv fn has_checksum(sums: [str], bytes: [u8]) -> bool {
-    let want = "crc32c=${crc32c(bytes)}"
-    sums.any { line => line.split(",").any { one => std.text.trim(one) == want } }
+priv fn checksum_in(sums: Vec<str>) -> Option<str> {
+    let found: Option<str> = .None
+    for one in std.text.join(sums, ",").split(",") {
+        if (try std.text.strip_prefix(std.text.trim(one), "crc32c=")) is .Ok(sum) { found = .Some(sum.clone()) }
+    }
+    found
 }
 
 /// As Google writes it.

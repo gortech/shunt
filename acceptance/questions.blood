@@ -119,6 +119,9 @@ pub fn question<T>(question: str, want: str, work: () -> T) -> T needs { Quiz } 
     got
 }
 
+/// Takes every piece of one request. The quiz hears what the server says, so nothing is kept.
+pub fn all_of(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) needs { shunt.Source } fails { shunt.Source.Error } { shunt.Source.fetch(file, known, range, { _ => true })? }
+
 /// Shows every line, because a failed test shows only the first few.
 pub fn is_right(result: str) -> bool needs { std.sys.Stdio } {
     if !result.is_empty() { std.sys.Stdio.eprintln(result) }

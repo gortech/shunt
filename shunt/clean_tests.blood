@@ -7,7 +7,7 @@ priv fn saved_at(t: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-priv fn keep_version(folder: Folder, server: Shared<Mutex<Server>>, version: i64) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+priv fn keep_version(folder: Folder, server: Shared<Mutex<Server>>, version: i64) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     change(server, "f", text_of(version), "v$version")
     assert read_once(folder, server) == .Ok(text_of(version))
     saved_at(version)?
@@ -38,7 +38,7 @@ test "cleaning leaves the version that was saved last" {
     for fetch in [Folder.Fetch.Whole, .Pieces] {
         let server = serving("f", "")
         defer Shared.release_mutex<Server>(move server)
-        provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
             for version in 1i64..4 { keep_version(stored_in("/kept", fetch), server, version)? }
             if fetch is .Pieces {
                 // The first piece of the last version is older than the versions between.
@@ -66,7 +66,7 @@ test "cleaning leaves what a program keeps, and the newer copy of another one" {
         let server = serving("f", "")
         defer Shared.release_mutex<Server>(move server)
         let (kept, newest) = (kept_in("/kept", fetch), stored_in("/kept", fetch))
-        provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
             for version in 1i64..5 { keep_version(if version == 2 { kept.clone() } else { newest.clone() }, server, version)? }
             assert clean("/kept")? > 0
             assert offline(kept) == text_of(2)
@@ -79,7 +79,7 @@ test "cleaning leaves what a program keeps, and the newer copy of another one" {
 test "cleaning leaves every copy that a lockfile needs, whole and in pieces" {
     let server = serving("f", "")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         // The second recording adds the fingerprint, so one line names both kinds of copies.
         for fetch in [Folder.Fetch.Pieces, .Whole] { keep_version(recorded_in("/data.lock", fetch), server, 1)? }
         for version in 2i64..4 { for fetch in [Folder.Fetch.Pieces, .Whole] { keep_version(stored_in("/kept", fetch), server, version)? } }
@@ -93,7 +93,7 @@ test "cleaning leaves every copy that a lockfile needs, whole and in pieces" {
 test "a lockfile that was forgotten stops the cleaning" {
     let server = serving("f", "")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
         std.sys.Fs.make_dir_all("/project")?
         keep_version(recorded_in("/project/data.lock", .Whole), server, 1)?
         keep_version(stored_in("/kept"), server, 2)?
@@ -115,7 +115,7 @@ test "a lockfile that was forgotten stops the cleaning" {
 test "a lockfile that cannot be read stops the cleaning" {
     let server = serving("f", "")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs } {
         keep_version(recorded_in("/data.lock", .Whole), server, 1)?
         keep_version(stored_in("/kept"), server, 2)?
         let good = std.sys.Fs.read("/data.lock")?
@@ -138,7 +138,7 @@ priv layer CleanerBelow: Cleaner needs { std.sys.Fs } {
 test "a folder that a program uses is not cleaned" {
     let server = serving("f", "")
     defer Shared.release_mutex<Server>(move server)
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, CleanerBelow } {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, CleanerBelow } {
         for version in 1i64..3 { keep_version(stored_in("/kept"), server, version)? }
         let before = everything("/kept")?
         provide { Folders([stored_in("/kept")]), Source.Scripted(server), Remote } {
@@ -186,7 +186,7 @@ test "a cleaning that is cut off does no harm, and the next one ends it" {
         defer Shared.release_mutex<Server>(move server)
         let left = Shared.new_mutex<u64>(removals)
         defer Shared.release_mutex<u64>(move left)
-        provide { std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
+        provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.MemFs, BelowFs } {
             keep_version(recorded_in("/old.lock", .Pieces), server, 1)?
             std.sys.Fs.rename("/old.lock", "/new.lock")?
             keep_version(kept_in("/kept", .Pieces), server, 2)?
@@ -210,10 +210,10 @@ test "every file of a recording can still be read after a cleaning" {
     for i in 1..20 { change(server, "$i", "old $i", "v1") }
     provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         let read_all = Folder { data: .Recording("/data.lock"), ..stored_in("/kept") }
-        provide { Folders([read_all.clone()]), Source.Scripted(server), Remote } { for i in 0..20 { let _ = std.sys.Fs.read("/data/$i")? } }
+        provide { std.tasks.PoolTasks, Folders([read_all.clone()]), Source.Scripted(server), Remote } { for i in 0..20 { let _ = std.sys.Fs.read("/data/$i")? } }
         saved_at(1)?
         for i in 0..20 { change(server, "$i", "newer $i", "v2") }
-        provide { Folders([stored_in("/kept")]), Source.Scripted(server), Remote } { for i in 0..10 { let _ = std.sys.Fs.read("/data/$i")? } }
+        provide { std.tasks.PoolTasks, Folders([stored_in("/kept")]), Source.Scripted(server), Remote } { for i in 0..10 { let _ = std.sys.Fs.read("/data/$i")? } }
         saved_at(2)?
         assert copies("/kept")?.len() == 30
         assert clean("/kept", lockfiles: ["/data.lock"])? == 0

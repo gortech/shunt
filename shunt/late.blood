@@ -77,7 +77,7 @@ priv fn unclear_changes(folders: CheckedFolders, state: Shared<Mutex<State>>, se
 }
 
 /// Looks whether a change has arrived since the last try, and notes it then.
-priv fn look_for(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, node: Node) -> Look needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn look_for(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, node: Node) -> Look needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } {
     let turn = object_key(node.file)
     take_turn(state, turn)
     defer end_turn(state, turn)
@@ -102,7 +102,7 @@ priv fn still_unclear(log: Shared<Mutex<Log>>, node: Node) -> Look {
 }
 
 /// What is at the source, if that is the change. It fails when nobody can tell.
-priv fn arrived_late(folders: CheckedFolders, state: Shared<Mutex<State>>, node: Node) -> Option<Option<Source.Described>> needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
+priv fn arrived_late(folders: CheckedFolders, state: Shared<Mutex<State>>, node: Node) -> Option<Option<Source.Described>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { Cause.Why } {
     let folder: view Folder = folders.list[node.folder]
     let finished = if node.trace.finishing is .Some(last) { (try finish_again(folder, last)).ok() } else { Option<Source.Described>.None }
     let there = there_now(folder, node.file) catch { failure => fail unsent(failure) }
@@ -141,7 +141,7 @@ const WHOLE_FILE: str = "one whole file"
 priv fn parcel_of(node: Node) -> Parcel { Parcel { folder: node.folder, path: node.path.clone(), file: node.file.clone(), load: load_of(node) } }
 
 /// Everything that follows a change that has arrived. Returns why it could not be noted.
-priv fn note_late(folders: CheckedFolders, state: Shared<Mutex<State>>, node: Node, now: Option<Source.Described>) -> Option<Cause.Why> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn note_late(folders: CheckedFolders, state: Shared<Mutex<State>>, node: Node, now: Option<Source.Described>) -> Option<Cause.Why> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } {
     let load = load_of(node)
     let size = size_of_load(state, load)
     let is_large = goes_in_parts(folders.checks[node.folder], size, base_of_load(state, load) is .Some(_))

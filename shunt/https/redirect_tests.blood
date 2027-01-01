@@ -23,7 +23,7 @@ test "a redirect is followed when the source allows it" {
     provide { http.Client.Stub(site(OTHER, sized([("ETag", "\"v1\"")])?, part([("ETag", "\"v1\"")])?)?), shunt.Folders([]), Source("https", Config { redirects: true }) } {
         let known = shunt.Source.describe(place("f"))?
         assert known == shunt.Source.Described { size: 9, version: .Some("\"v1\"") }
-        assert shunt.Source.fetch(place("f"), known, middle())?.bytes == std.bytes.of_str("cde")
+        assert all_of(place("f"), known, middle())?.bytes == std.bytes.of_str("cde")
         assert asked() == ["HEAD $OWN", "HEAD $OTHER", "GET $OWN", "GET $OTHER"]
         let last = http.ClientStubCtrl.requests()[3].clone()
         assert last.headers.get("Range") == .Some("bytes=2-4") && last.headers.get("If-Match") == .Some("\"v1\"")
@@ -35,7 +35,7 @@ test "without that setting, a redirect is an error that says where it leads" {
     for (location, shown) in [(OTHER, "https://elsewhere.test/f?..."), ("f?sig=s3cret", "to f?..."), ("?sig=s3cret", "to ?..."), ("/g", "to /g"), ("https://bob:s3cret@elsewhere.test/@x#s3cret", "to https://elsewhere.test/@x"), ("//bob:s3cret@elsewhere.test?s3cret", "to //elsewhere.test?..."), ("ftp://bob:a@s3cret@h.test", "to ftp://h.test"), ("f#s3cret?", "to f")] {
         provide { http.Client.Stub(site(location, sized([])?, part([])?)?), shunt.Folders([]), Source("https", Config {}) } {
             let known = shunt.Source.Described { size: 9, version: .None }
-            for why in [(try shunt.Source.describe(place("f"))).err(), (try shunt.Source.fetch(place("f"), known, middle())).err()] {
+            for why in [(try shunt.Source.describe(place("f"))).err(), (try all_of(place("f"), known, middle())).err()] {
                 assert why is .Some(.BadReply(text)) && text.contains(shown) && !text.contains("s3cret") && !text.contains("bob")
             }
             assert asked() == ["HEAD $OWN", "GET $OWN"]
@@ -81,13 +81,13 @@ test "what another server says without the token is not about the file" {
         provide { std.sys.MemFs, http.Client.Stub(site(OTHER, refusal, refusal)?) } {
             for (config, hidden) in [(with_token("secret"), false), (Config { redirects: true }, status != 401)] {
                 let folder = shunt.Folder { path: "/data", source: "web", address: "https://h.test/data", data: .Kept, keep: .Folder("/kept $hidden"), forbidden_is_missing: true }
-                provide { shunt.Folders([folder]), Source("web", config), std.sys.Clock.Fixed, shunt.Remote } {
+                provide { std.tasks.PoolTasks, shunt.Folders([folder]), Source("web", config), std.sys.Clock.Fixed, shunt.Remote } {
                     let there = try std.sys.Fs.exists("/data/f")
                     if hidden { assert there == .Ok(false) } else {
                         let told = "${shunt.Control.why("/data/f")}"
                         assert there.is_err() && told.contains("$status")
                         assert !told.contains("s3cret") && !told.contains("secret")
-                        if config.token is .Some(_) { assert told.contains("elsewhere.test") && told.contains("does not get the key or token") }
+                        if config.token is .Some(_) { assert told.contains("Refused") && told.contains("elsewhere.test") && told.contains("does not get the key or token") }
                     }
                     http.ClientStubCtrl.clear_requests()
                     let _ = try std.sys.Fs.exists("/data/f")

@@ -63,7 +63,7 @@ test "a service that ignores the condition of a delete is noticed at the start, 
         Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "f", .Some([1])) }
         provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
             let started = try {
-                provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete, strict }]), shunt.s3.Source("s3", elsewhere()), SmallParts, shunt.Remote } {
+                provide { std.tasks.PoolTasks, ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete, strict }]), shunt.s3.Source("s3", elsewhere()), SmallParts, shunt.Remote } {
                     std.sys.Fs.remove("/data/f") catch { _ => assert false }
                 }
             }
@@ -80,7 +80,7 @@ test "a late change reaches the server after its step, and only if its condition
             defer Shared.release_mutex<Stage>(move stage)
             Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "f", .Some([1])) }
             provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
-                provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: kind.clone(), address: address.clone(), writes: .Delete }]), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("google", from_token("t")), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
+                provide { std.tasks.PoolTasks, ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: kind.clone(), address: address.clone(), writes: .Delete }]), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("google", from_token("t")), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
                     Shared.with_mutex(stage) { mut s => begin_step(mut s, [Mishap { at: 0, for_good: true, trick: .Late }]) }
                     assert (try std.sys.write_text("/data/f", "mine")).is_err()
                     assert there(stage, "f") == .Some([1])
@@ -100,7 +100,7 @@ test "an upload is over when its condition does not hold, and shunt says what ha
     let stage = at_bucket(.EndsRefusedUploads)
     defer Shared.release_mutex<Stage>(move stage)
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
-        provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete }]), shunt.s3.Source("s3", elsewhere()), SmallParts, shunt.Remote } {
+        provide { std.tasks.PoolTasks, ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete }]), shunt.s3.Source("s3", elsewhere()), SmallParts, shunt.Remote } {
             std.sys.Fs.write("/data/f", numbers(600_000))?
             Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "f", .Some([1])) }
             assert (try std.sys.Fs.write("/data/f", numbers(600_001))).is_err()
@@ -115,7 +115,7 @@ test "a file never has more parts than the service takes" {
     let stage = at_bucket(.Nothing)
     defer Shared.release_mutex<Stage>(move stage)
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
-        provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete }]), shunt.s3.Source("s3", elsewhere()), SmallParts, shunt.Remote } {
+        provide { std.tasks.PoolTasks, ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete }]), shunt.s3.Source("s3", elsewhere()), SmallParts, shunt.Remote } {
             // 17 parts of the smallest size.
             std.sys.Fs.write("/data/f", numbers(16 * SMALL_PART + 1))?
             assert there(stage, "f") == .Some(numbers(16 * SMALL_PART + 1))
@@ -136,7 +136,7 @@ test "a listing in small pages is complete" {
         defer Shared.release_mutex<Stage>(move stage)
         for name in names { Shared.with_mutex(stage) { mut s => changed_by_other(mut s, name, .Some([1])) } }
         provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
-            provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: kind.clone(), address: address.clone(), listing: true }]), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("google", from_token("t")), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
+            provide { std.tasks.PoolTasks, ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: kind.clone(), address: address.clone(), listing: true }]), shunt.s3.Source("s3", amazon()), shunt.gcs.Source("google", from_token("t")), shunt.hf.Source("hub", hub_login()), shunt.Remote } {
                 let found = std.sys.Fs.list("/data")?.map { entry => entry.name.clone() }
                 found.sort()
                 assert found == ["a", "b", "c", "d", "e"]
@@ -153,7 +153,7 @@ test "a website with odd answers to HEAD is still read in full" {
             defer Shared.release_mutex<Stage>(move stage)
             Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "a b", .Some(numbers(70_000))) }
             provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
-                provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "web", address: "https://h.test", fetch }]), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
+                provide { std.tasks.PoolTasks, ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "web", address: "https://h.test", fetch }]), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
                     assert std.sys.Fs.read("/data/a b")? == numbers(70_000)
                     Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "a b", .Some([1, 2])) }
                     assert std.sys.Fs.read("/data/a b")? == [1, 2]
@@ -170,7 +170,7 @@ test "a file that another program has compressed is read and replaced on S3" {
     defer Shared.release_mutex<Stage>(move stage)
     Shared.with_mutex(stage) { mut s => changed_by_other(mut s, "f", .Some([1, 2, 3])) }
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), Staged(stage) } {
-        provide { ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete }]), shunt.s3.Source("s3", amazon()), shunt.Remote } {
+        provide { std.tasks.PoolTasks, ToUpstream, shunt.Folders([shunt.Folder { path: "/data", source: "s3", address: "s3://b", writes: .Delete }]), shunt.s3.Source("s3", amazon()), shunt.Remote } {
             assert Shared.with_mutex(stage) { mut s => s.bucket.files.get("f")?.details } == [("content-encoding", "gzip")]
             assert std.sys.Fs.read("/data/f")? == [1, 2, 3]
             std.sys.Fs.write("/data/f", [4])?

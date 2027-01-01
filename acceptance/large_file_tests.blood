@@ -121,7 +121,7 @@ test "a new file does not replace one that was added while its parts were sent" 
     defer Shared.release_mutex<Bucket>(move bucket)
     Shared.with_mutex(bucket) { mut b => b.odd = .ReplacesNewFiles }
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}) } { provide { Buckets(bucket) } {
-        provide { AddedMeanwhile(bucket), shunt.Folders([large_folder()]), shunt.s3.Source("s3", elsewhere()), shunt.Remote } {
+        provide { std.tasks.PoolTasks, AddedMeanwhile(bucket), shunt.Folders([large_folder()]), shunt.s3.Source("s3", elsewhere()), shunt.Remote } {
             assert (try std.sys.Fs.write("/data/new file", pattern(8 * PART + 9))).is_err()
             assert shunt.Control.why("/data/new file") is .Some(shunt.Cause { why: .Source(.Changed), .. })
             assert stored(bucket, "in/new file") == .Some(std.bytes.of_str(THEIRS)) && is_clean(bucket)
@@ -135,7 +135,7 @@ test "a large file with an odd name is renamed and copied in the bucket" {
         for config in [amazon(), elsewhere()] {
             let bucket = new_bucket([("in/a b/é %41+#?.db", pattern(3 * PART + 9))])
             defer Shared.release_mutex<Bucket>(move bucket)
-            provide { Buckets(bucket), shunt.Folders([large_folder()]), shunt.s3.Source("s3", config), shunt.Remote } {
+            provide { std.tasks.PoolTasks, Buckets(bucket), shunt.Folders([large_folder()]), shunt.s3.Source("s3", config), shunt.Remote } {
                 std.sys.Fs.rename("/data/a b/é %41+#?.db", "/data/&=.db")?
                 let _ = std.sys.Fs.copy_file("/data/&=.db", "/data/copy")?
                 assert Shared.with_mutex(bucket) { mut b => b.files.keys().len() } == 2 && is_clean(bucket)

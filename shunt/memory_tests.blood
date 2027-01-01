@@ -248,7 +248,7 @@ test "a file that could not be noted does not stay in memory" {
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
     defer release_state(move state)
-    provide { std.sys.MemFs, FullDisk, Folders([]), Source.Scripted(server), std.sys.Clock.Live } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, FullDisk, Folders([]), Source.Scripted(server), std.sys.Clock.Live } {
         let folders = checked_folders([Folder { data: .Recording("/data.lock"), ..data() }])?
         assert (try open_file(folders, log, state, 0, "open", "/data/f", .Read)).is_err()
         assert fetches(server) == ["f"] && in_memory(state) == ""
@@ -286,7 +286,7 @@ test "an older answer that comes late does not make its version the newest one" 
     defer Shared.release_mutex<Log>(move log)
     let state = new_state()
     defer release_state(move state)
-    provide { std.sys.MemFs, Folders([]), Source.Scripted(server), std.sys.Clock.Live } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, Folders([]), Source.Scripted(server), std.sys.Clock.Live } {
         let folders = checked_folders([data()])?
         let .File(first) = look(folders, log, state, "open", "/data/f")? else { fail std.NotFound {} }
         change(server, "f", long("11"), "v11")

@@ -42,7 +42,7 @@ priv fn place_text(folders: CheckedFolders, folder: u64) -> Option<str> {
 }
 
 /// Sends files of one place outside of a set. Tasks that change the same files take turns.
-priv fn send_together(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move list: Vec<Parcel>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { std.sys.IoError } {
+priv fn send_together(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, move list: Vec<Parcel>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { std.sys.IoError } {
     let turns = list.map { parcel => object_key(parcel.file) }
     take_turns(state, turns)
     defer end_turns(state, turns)
@@ -58,7 +58,7 @@ priv fn send_together(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: S
 }
 
 /// Checks each file, and asks which ones are large.
-priv fn packed(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, move list: Vec<Parcel>) -> Shipment needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn packed(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, move list: Vec<Parcel>) -> Shipment needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } {
     let shipment = Shipment { op: op.clone(), list, parts: [], large: [], failed: Map.new() }
     let samples: Vec<Writer.Sample> = []
     let asked: Vec<u64> = []
@@ -91,7 +91,7 @@ priv fn packed(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, mo
 priv fn fail_all(mut shipment: Shipment, why: Cause.Why) { for i in 0..shipment.list.len() { shipment.failed.insert(i, why.clone()) } }
 
 /// The content that the source gets, with only its first bytes, and what must be there now.
-priv fn checked_parcel(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> (Writer.Content, Option<Source.Described>) needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
+priv fn checked_parcel(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> (Writer.Content, Option<Source.Described>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { Cause.Why } {
     let folder: view Folder = folders.list[parcel.folder]
     let deletes = parcel.load is .Gone
     if folder.writes is .Nothing || (deletes && folder.writes != .Delete) { fail .LevelTooLow }
@@ -111,7 +111,7 @@ priv fn checked_parcel(folders: CheckedFolders, state: Shared<Mutex<State>>, op:
     (if deletes { .Gone } else { .Bytes(first_bytes(folders, state, op, parcel)?) }, .Some(known))
 }
 
-priv fn is_same(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel, known: Source.Described) -> bool needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
+priv fn is_same(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel, known: Source.Described) -> bool needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { Cause.Why } {
     let bytes = bytes_of(folders, state, op, parcel)?
     has_same(folders.list[parcel.folder], parcel.file, known, bytes) catch { failure => fail unsent(failure) }
 }
@@ -127,7 +127,7 @@ priv fn size_of_load(state: Shared<Mutex<State>>, load: Load) -> u64 {
     }
 }
 
-priv fn first_bytes(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { Cause.Why } {
+priv fn first_bytes(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Cause.Why } {
     match parcel.load {
         .Bytes(bytes) => bytes[..std.num.min(bytes.len(), Writer.SAMPLE)].to_vec(),
         .Draft(id) => {
@@ -140,7 +140,7 @@ priv fn first_bytes(folders: CheckedFolders, state: Shared<Mutex<State>>, op: st
     }
 }
 
-priv fn bytes_of(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Source } fails { Cause.Why } {
+priv fn bytes_of(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { Cause.Why } {
     match parcel.load {
         .Bytes(bytes) => bytes.clone(),
         .Draft(id) => quietly { log => try draft_bytes(folders, log, state, op, parcel.path, id) }?,
@@ -158,7 +158,7 @@ priv fn quietly<T>(work: (Shared<Mutex<Log>>) -> Result<T, std.sys.IoError>) -> 
     }
 }
 
-priv fn store_large(folders: CheckedFolders, state: Shared<Mutex<State>>, shipment: Shipment, i: u64) -> Writer.Content needs { std.sys.Fs, std.sys.Clock, Source, Writer } fails { Cause.Why } {
+priv fn store_large(folders: CheckedFolders, state: Shared<Mutex<State>>, shipment: Shipment, i: u64) -> Writer.Content needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } fails { Cause.Why } {
     let parcel: view Parcel = shipment.list[i]
     let bytes = bytes_of(folders, state, shipment.op, parcel)?
     let key = ask_again(folders.list[parcel.folder]) { => try Writer.store(parcel.file, bytes) } catch { failure => fail unsent(failure) }
@@ -173,7 +173,7 @@ priv fn put_stored(mut shipment: Shipment, i: u64, stored: Result<Writer.Content
 }
 
 /// Makes the change, unless a file has failed already, and returns for each file why it did not arrive.
-priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut shipment: Shipment) -> Vec<Option<Cause.Why>> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn delivered(folders: CheckedFolders, state: Shared<Mutex<State>>, mut shipment: Shipment) -> Vec<Option<Cause.Why>> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } {
     let op = shipment.op.clone()
     for i in 0..shipment.parts.len() {
         if shipment.failed.is_empty() && shipment.parts[i].content is .Bytes(_) {
@@ -217,7 +217,7 @@ priv fn answers_each(shipment: Shipment, now: Vec<Option<Source.Described>>) -> 
 
 /// Brings what shunt remembers in line with a file that was changed. The others have arrived, whatever
 /// happens here.
-priv fn arrived(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel, now: Option<Source.Described>) -> Option<Cause.Why> needs { std.sys.Fs, std.sys.Clock, Source, Writer } {
+priv fn arrived(folders: CheckedFolders, state: Shared<Mutex<State>>, op: str, parcel: Parcel, now: Option<Source.Described>) -> Option<Cause.Why> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source, Writer } {
     let folder: view Folder = folders.list[parcel.folder]
     try {
         let bytes: Option<Vec<u8>> = if parcel.load is .Gone || !remembers(folder) { .None } else { .Some(bytes_of(folders, state, op, parcel)?) }
@@ -259,5 +259,5 @@ priv fn common_folder(folders: CheckedFolders, shipment: Shipment) -> Folder {
 
 /// Like [[ask_again]], for questions that fail with a [[Writer.Failure]].
 priv fn ask_writer<T>(folder: Folder, question: () -> Result<T, Writer.Failure>) -> T needs { std.sys.Clock } fails { Writer.Failure } {
-    ask_while(folder, question, { failure => failure_in(failure.why) })?
+    ask_while(folder, question, { failure => failure_in(failure.why) }, { _ => false })?
 }

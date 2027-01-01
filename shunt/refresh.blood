@@ -23,7 +23,7 @@ pub fn refresh(path: str, how: Refresh = Refresh {}) -> Vec<Cause> needs { Contr
     failures_in(std.tasks.for_n_bounded(paths.len(), 32) { i => Control.refresh(paths[i]) })
 }
 
-priv fn refresh_path(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) -> Option<Cause> needs { std.sys.Fs, std.sys.Clock, Source } {
+priv fn refresh_path(folders: CheckedFolders, all: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, path: str) -> Option<Cause> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } {
     let log = new_log()
     defer Shared.release_mutex<Log>(move log)
     if (try refresh_name(folders, log, state, "refresh", path)).is_ok() { return .None }
@@ -73,7 +73,7 @@ priv fn noted(folder: Folder, state: Shared<Mutex<State>>) -> Vec<Source.Place> 
 
 /// Both notes of a name, for the file or folder itself and for what is inside, get in line with what the
 /// source says now. When one of the questions fails, both stay as they are.
-priv fn refresh_name(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn refresh_name(folders: CheckedFolders, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, path: str) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     let .Some((i, place)) = place_of(folders, path) else { fail refuse(log, op, path, "", .NotListed, std.os.EACCES) }
     let folder: view Folder = folders.list[i]
     match folder.data {
@@ -139,7 +139,7 @@ priv fn drop_if_sent(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mute
 }
 
 /// The note for a file that the source has now. If a whole file changed, its bytes are here before the note is.
-priv fn newest_note(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, old: Option<Note>) -> Note needs { std.sys.Fs, std.sys.Clock, Source } fails { std.sys.IoError } {
+priv fn newest_note(folder: Folder, log: Shared<Mutex<Log>>, state: Shared<Mutex<State>>, op: str, mut opened: Opened, old: Option<Note>) -> Note needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Source } fails { std.sys.IoError } {
     if folder.fetch is .Pieces {
         if opened.known.version is .None { fail refuse(log, op, opened.path, folder.source, .NoVersion, std.os.EIO) }
         return unhashed(opened.known)

@@ -165,7 +165,7 @@ priv fn answers_in(root: str, listing: bool) -> Answers needs { std.sys.Fs } {
     Answers { contract: read_contract(root), queries: queries("$root/items.db"), folders: if listing { folder_contract(root) } else { [] } }
 }
 
-priv fn ask(folder: shunt.Folder, server: Option<str>) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock } {
+priv fn ask(folder: shunt.Folder, server: Option<str>) -> Answers needs { std.sys.Fs, http.Client, std.sys.Clock, std.tasks.Tasks } {
     if server is .Some(address) {
         return provide { shunt.Folders([folder.clone()]), shunt.https.Source("web", shunt.https.Config {}), shunt.s3.Source("s3", shunt.s3.Config { endpoint: .Some(address.clone()) }), Disk("disk") } {
             provide { shunt.Remote } { answers_in("/data", folder.listing) }
@@ -390,11 +390,11 @@ priv struct Busy {
 
 priv layer Slow(busy: Shared<Mutex<Busy>>): shunt.Source needs { shunt.Source, std.tasks.Tasks } {
     fn describe(file: shunt.Source.Place) -> shunt.Source.Described fails { shunt.Source.Error } { shunt.Source.describe(file)? }
-    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>) -> shunt.Source.Fetched fails { shunt.Source.Error } {
+    fn fetch(file: shunt.Source.Place, known: shunt.Source.Described, range: Option<shunt.Source.Range>, take: (shunt.Source.Fetched) -> bool) fails { shunt.Source.Error } {
         Shared.with_mutex(busy) { mut b => { b.now += 1; b.most = std.num.max(b.most, b.now) } }
         defer Shared.with_mutex(busy) { mut b => b.now -= 1 }
         std.tasks.sleep(std.time.millis(20)) catch { _ => fail .Unreachable("cancelled") }
-        shunt.Source.fetch(file, known, range)?
+        shunt.Source.fetch(file, known, range, take)?
     }
     ..
 }
@@ -419,7 +419,7 @@ test "no more files are fetched at once than the program allows" {
     }
 }
 
-priv fn reads_right(folder: shunt.Folder, from: u64, to: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
+priv fn reads_right(folder: shunt.Folder, from: u64, to: u64) -> bool needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     provide { shunt.Folders([folder.clone()]), Disk("disk") } {
         provide { shunt.Remote } {
             for i in from..to {
@@ -520,7 +520,7 @@ test "a database replaced under an open connection is never mixed with the new o
 }
 
 @timeout(ms: 60_000)
-test "a file is read whole although the connection breaks once" {
+test "a file is read whole although the connection breaks" {
     provide { Here } {
         let site = Shared.new_mutex<Site>(Site {})
         defer Shared.release_mutex<Site>(move site)
@@ -536,20 +536,52 @@ test "a file is read whole although the connection breaks once" {
                 let _ = std.tasks.Task.join(move server)
             }
             for fetch in [shunt.Folder.Fetch.Whole, .Pieces] {
-                for (cuts, good) in [(1u64, true), (3, false)] {
+                for (cuts, starts_again) in [(1u64, true), (3, false)] {
                     let folder = shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", fetch, retries: shunt.Folder.Retries { first_wait_ms: 1 } }
-                    // The two clients report a broken connection differently.
+                    // This client hands over nothing of a reply that breaks, so each try starts again.
                     provide { shunt.Folders([folder.clone()]), http.ClientFetch(local()), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
                         Shared.with_mutex(site) { mut s => s.cuts = cuts }
-                        assert ((std.sys.Fs.read("/data/f") ?? []) == bytes) == good
-                        if !good { assert shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.Unreachable(_)), .. }) }
+                        assert ((std.sys.Fs.read("/data/f") ?? []) == bytes) == starts_again
+                        if !starts_again { assert shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.Unreachable(_)), .. }) }
                     }
                     provide { shunt.Folders([folder]), http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
                         Shared.with_mutex(site) { mut s => s.cuts = cuts }
-                        assert ((std.sys.Fs.read("/data/f") ?? []) == bytes) == good
-                        if !good { assert shunt.Control.why("/data/f") is .Some(shunt.Cause { why: .Source(.Unreachable(_)), .. }) }
+                        assert ((std.sys.Fs.read("/data/f") ?? []) == bytes)
                     }
                 }
+            }
+        }
+    }
+}
+
+@timeout(ms: 60_000)
+test "a large file is fetched in parts, also from a server that sends only whole files" {
+    provide { Here } {
+        let site = Shared.new_mutex<Site>(Site {})
+        defer Shared.release_mutex<Site>(move site)
+        let bytes = numbers(1_500_000)
+        Shared.with_mutex(site) { mut s => { let _ = s.files.insert("/f", bytes.clone()) } }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server: std.tasks.Task<(), std.tasks.NoError> = fork { serve(listener, site) }
+            defer {
+                stop(port)
+                let _ = std.tasks.Task.join(move server)
+            }
+            for (fault, downloads) in [(Fault.None, 4u64), (.IgnoreRange, 5)] {
+                Shared.with_mutex(site) { mut s => s.fault = fault }
+                let folders: Vec<shunt.Folder> = [shunt.Folder { path: "/data", source: "web", address: "http://127.0.0.1:$port", parts_at_once: 4 }]
+                // This client refuses a reply that is larger than what it is told to expect.
+                provide { shunt.Folders(folders), shunt.SavingEvery(300_000), http.ClientFetch(local()), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } {
+                    Shared.with_mutex(site) { mut s => s.downloads = 0 }
+                    assert std.sys.Fs.read("/data/f")? == bytes
+                }
+                let asked = Shared.with_mutex(site) { mut s => s.downloads }
+                // The others are stopped as soon as one part knows.
+                assert asked == downloads || (fault == .IgnoreRange && asked < downloads)
+                provide { shunt.Folders(folders), shunt.SavingEvery(300_000), http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), shunt.https.Source("web", shunt.https.Config {}), shunt.Remote } { assert std.sys.Fs.read("/data/f")? == bytes }
             }
         }
     }
