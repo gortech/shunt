@@ -26,8 +26,14 @@ pub enum Situation {
     /// It refuses with the status 429, and wants the program to wait for so many seconds.
     BusyFor(u64)
     NoConnection
-    /// The connection breaks in the middle of the reply.
+    /// The connection breaks before the first byte of each reply.
     BreaksOff
+    /// It breaks in the middle of each reply that has more than one byte of a file.
+    BreaksInside
+    /// It breaks in the middle of the file, and then `f` is replaced, and its old version is gone.
+    BreaksAndReplaced
+    /// The same, and the old version can still be fetched.
+    BreaksAndOldKept
     /// The reply is complete, but a byte is missing.
     CutShort
     /// The bytes have the right length, but one is wrong.
@@ -116,6 +122,7 @@ priv fn expected(can: shunt.Abilities, whole: bool, locked: bool, forbidden_is_m
     let wrong = if can.checksums && whole { "BadReply" } else if locked && whole { "Changed" } else { "other bytes" }
     let later: Vec<(Situation, str)> = [
         (.NoFile, "Changed"), (.GoneAndHidden, gone), (.Replaced, "Changed"), (.OldVersionKept, "old bytes"),
+        (.BreaksInside, "old bytes"), (.BreaksAndReplaced, "Changed"), (.BreaksAndOldKept, "old bytes"),
         (.SameSize, "Changed"), (.OnlyDate, "old bytes"), (.Longer, "Changed"), (.Shorter, "Changed"), (.CutShort, "BadReply"), (.WrongByte, wrong),
     ]
     for (now, want) in later { out.push(("read", now, true, want.clone())) }

@@ -37,6 +37,7 @@ pub fn ask_google_storage(address: str, closed: str) needs { Quiz, std.sys.Clock
     pause()
     let second = question("replace a file", "POST 200 10 bytes, generation, date") { => saved(f, "newer text", first) }
     let _ = question("read a version that was replaced", "GET media 404 No such object, as text") { => try all_of(f, known, .None) }
+    let _ = question("read the rest of a version that was replaced", "GET media 404 No such object, as text") { => try all_of(f, known, .Some(shunt.Source.Range { from: 6, len: 4 })) }
     let _ = question("compare a version that was replaced", "GET 412") { => try shunt.Writer.same(f, known, []) }
     let _ = question("replace a version that was replaced", "POST 412") { => saved(f, "other", first) }
     question("delete a version that was replaced", "DELETE 412") { => deleted(f, first) }

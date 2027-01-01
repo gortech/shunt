@@ -88,8 +88,9 @@ priv fn may_delete_and_write(m: Memory, name: str) -> bool {
 
 /// In a set, a copy is read through the folder of its original, which can be any.
 priv fn has_used_all_tries(m: Memory, scene: Scene, paths: Vec<str>) -> bool {
-    let failed = scene.asked.filter({ one => one.fates.any { fate => fate != .AfterOther || m.kind == "hub" } }).len()
-    if m.levels.len() > 1 { m.folders.any { folder => failed >= folder.tries.to_u64() } } else { paths.any { path => failed >= m.folders[placed(m.folders, path).0].tries.to_u64() } }
+    let folders = if m.levels.len() > 1 { m.folders.clone() } else { paths.map { path => m.folders[placed(m.folders, path).0].clone() } }
+    // One that has brought new bytes uses up no try, unless it is the only one.
+    folders.any { folder => scene.asked.filter({ one => one.fates.any { fate => match fate { .AfterOther => m.kind == "hub", .BrokeOff => folder.tries == 1, _ => true } } }).len() >= folder.tries.to_u64() }
 }
 
 /// Whether there is another version than the one that an open file began with. Hugging Face still has every old one.

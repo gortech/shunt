@@ -86,7 +86,7 @@ priv fn run_program(mut t: Telling, stage: Shared<Mutex<Stage>>) needs { NoNetwo
     let started = try {
         provide {
             ToUpstream
-            shunt.Folders(t.story.folders.map { folder => folder.for_shunt() })
+            shunt.Folders(t.story.folders.map { folder => folder.for_shunt() }), shunt.SavingEvery(block_of(t.story))
             shunt.s3.Source("s3", s3.clone()), shunt.s3.Source("s3 too", s3)
             shunt.gcs.Source("google", from_token("t")), shunt.gcs.Source("google too", from_token("t"))
             shunt.hf.Source("hub", hub_login()), shunt.hf.Source("hub too", hub_login())
@@ -97,6 +97,11 @@ priv fn run_program(mut t: Telling, stage: Shared<Mutex<Stage>>) needs { NoNetwo
     }
     if started is .Err(why) { did_not_start(mut t, why) }
 }
+
+/// Small enough that most files have several blocks.
+priv fn block_of(story: Story) -> u64 { if story.files.any({ file => file.1.size > 1_000 }) || story.steps.any({ step => size_in(step.act) > 1_000 }) { SMALL_PART } else { 2 } }
+
+priv fn size_in(act: Act) -> u64 { if act is .Save { content, .. } | .Patch { content, .. } | .Meanwhile { content: .Some(content), .. } { content.size } else { 0 } }
 
 /// What a folder has recorded, the next start of the program reads again, and may get nothing else. A set can read what
 /// it has made itself, which is not recorded, and what the program changes is not recorded anymore.
@@ -326,6 +331,7 @@ priv fn count_step(mut ending: Ending, h: Map<str, Vec<Version>>, scene: Scene, 
         for fate in one.fates { count(mut ending, "$fate: $name") }
         if one.wait_s is .Some(seconds) { count(mut ending, "busy for $seconds seconds") }
     }
+    if scene.asked.any({ one => one.fates.contains(.BrokeOff) }) { count(mut ending, if told is .Failed { .. } { "$name gave up after a break" } else { "$name went on after a break" }) }
     let is_old = h.values_view().any { all => all.len() > 1 }
     match told {
         .Bytes(_) | .Size(_) if is_old => count(mut ending, "${Rule.RightVersion}"),

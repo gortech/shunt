@@ -76,6 +76,7 @@ priv layer Scripted(server: Shared<Mutex<Server>>): http.Client needs { http.Cli
     fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
         let reply = Shared.with_mutex(server) { mut s =>
             let reply = web_reply(s.now, req)
+            if s.now is .BreaksAndReplaced && http.method_name(req.method) == "GET" { s.now = .Replaced }
             if s.next is .Some(next) {
                 s.now = next
                 s.next = .None
@@ -131,9 +132,10 @@ priv fn web_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
         .NoFile => said(404, [], ""),
         .NotAllowed | .GoneAndHidden => said(403, [], ""),
         .Refused => said(401, [], ""),
-        .BreaksOff => {
+        .BreaksOff | .BreaksInside | .BreaksAndReplaced => {
             let reply = file_reply(now, req)
-            if reply is .Ok { status, headers, .. } { .BodyErr { status, headers: headers.clone(), kind: .BodyRead { detail: "cut" } } } else { reply }
+            let .Ok { status, headers, body } = reply else { return reply }
+            if now is .BreaksOff { broken_reply(status, headers, body, 0) } else if body.len() > 1 { broken_reply(status, headers, body, body.len() / 2) } else { reply }
         },
         _ => file_reply(now, req),
     }
@@ -142,7 +144,7 @@ priv fn web_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
 priv fn bring(server: Shared<Mutex<Server>>, now: Situation, later: bool) -> bool {
     Shared.with_mutex(server) { mut s =>
         // It has no listings and no old versions.
-        if now is .OldVersionKept | .WebPage | .OddName { return false }
+        if now is .OldVersionKept | .BreaksAndOldKept | .WebPage | .OddName { return false }
         s.now = if later { Situation.Fine } else { now }
         s.next = if later { .Some(now) } else { .None }
         true
@@ -155,7 +157,7 @@ test "a website, with a token or without, follows the rules for every source" {
     provide { std.sys.Clock.Fixed, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
         provide { std.tasks.PoolTasks, Scripted(server), shunt.Folders([]), Lister, shunt.https.Source("web", shunt.https.Config {}), shunt.https.Source("private", shunt.https.Config { token: .Some(std.Redacted.new("t")) }) } {
             for source in ["web", "private"] {
-                assert broken_rules(source, "https://h.test", "s3://b") { now, later => bring(server, now, later) } == "not produced: listings\nnot produced: Situation.OldVersionKept"
+                assert broken_rules(source, "https://h.test", "s3://b") { now, later => bring(server, now, later) } == "not produced: listings\nnot produced: Situation.BreaksAndOldKept\nnot produced: Situation.OldVersionKept"
             }
         }
     }
@@ -167,7 +169,7 @@ test "S3 follows the rules for every source" {
     defer Shared.release_mutex<Bucket>(move bucket)
     provide { std.sys.MemFs, NoNetwork, http.Client.Stub(http.ClientStubConfig {}), BucketServer(bucket), Around(fake_bucket("s3")) } {
         provide { std.tasks.PoolTasks, Disturbed, ToUpstream, shunt.Folders([]), Lister, shunt.s3.Source("s3", amazon()) } {
-            assert broken_rules("s3", "s3://b", "https://h.test") { now, later => World.bring(now, later) } == "not produced: Situation.OldVersionKept"
+            assert broken_rules("s3", "s3://b", "https://h.test") { now, later => World.bring(now, later) } == "not produced: Situation.BreaksAndOldKept\nnot produced: Situation.OldVersionKept"
         }
     }
 }

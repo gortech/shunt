@@ -56,6 +56,7 @@ priv fn drawn_folders(mut d: Drawing, kind: str) -> Vec<Story.Folder> {
             data: match number_below(mut d, 6) { 0 | 1 => .Kept, 2 => .Recording, _ => .Newest }
             writes: .Nothing, listing: false
         }
+        if !folder.in_pieces && one_in(mut d, 3) { folder.parts = 2 + number_below(mut d, 3).to_u32() }
         if two_sources {
             if one_in(mut d, 3) { folder.source = "$kind too" }
             folder.writes = match number_below(mut d, 12) { 0 => .Nothing, 1 => .Add, 2 => .Replace, _ => .Delete }
@@ -122,13 +123,14 @@ priv fn drawn_mishaps(mut d: Drawing, act: Act) -> Vec<Mishap> {
     let paths = paths_of(act)
     for _ in 0..1 + number_below(mut d, 2) {
         let path = if paths.is_empty() { drawn_path(mut d) } else { paths[number_below(mut d, paths.len())].clone() }
-        let trick: Trick = match number_below(mut d, if publishes { 7 } else { 9 }) {
+        let trick: Trick = match number_below(mut d, if publishes { 8 } else { 10 }) {
             0 => .NeverArrives
             1 => .LosesAnswer
             2 => .CutsAnswer
             // The longest wait that shunt accepts, and one that is too long.
             3 => match number_below(mut d, 3) { 0 => .BusyFor(300), 1 => .BusyFor(301), _ => .Busy }
             4 => .Late
+            5 => .BreaksOff
             _ => .Other { name: name_at_server(mut d, path), content: if one_in(mut d, 3) { .None } else { .Some(drawn_content(mut d)) } }
         }
         out.push(Mishap { at: number_below(mut d, if publishes { 6 } else if changes_something(act) { 8 } else { 5 }), for_good: !(trick is .Other { .. }) && one_in(mut d, if publishes { 2 } else { 4 }), trick })
@@ -185,6 +187,8 @@ pub fn not_tried(kind: str, counts: Map<str, u64>) -> Vec<str> {
     for op in ops { for fate in [Fate.AfterOther, .NeverArrived, .AnswerLost, .AnswerCut, .WasBusy] { expected.push("$fate: $op") } }
     if kind != "site" { for op in ["save", "copy", "rename", "delete", "publish", "again"] { expected.push("${Fate.WasLate}: $op") } }
     for seconds in [300u64, 301] { expected.push("busy for $seconds seconds") }
+    expected.push("${Fate.BrokeOff}: piece")
+    for op in ["read", "open"] { for what in ["${Fate.BrokeOff}: $op", "$op went on after a break", "$op gave up after a break"] { expected.push(what.clone()) } }
     ops.push("piece")
     for op in ops { for how in ["worked", "failed"] { expected.push("$op $how") } }
     expected.filter { what => (counts.lookup(what) ?? 0) == 0 }

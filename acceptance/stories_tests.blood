@@ -57,7 +57,7 @@ test "each mishap hits its request, once or from there on" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
         provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
-            for (trick, fate) in [(Trick.NeverArrives, "Fate.NeverArrived"), (.LosesAnswer, "Fate.AnswerLost"), (.CutsAnswer, "Fate.AnswerCut"), (.Busy, "Fate.WasBusy"), (.BusyFor(300), "Fate.WasBusy"), (.Other { name: "a", content: .Some(small(2)) }, "Fate.AfterOther")] {
+            for (trick, fate) in [(Trick.NeverArrives, "Fate.NeverArrived"), (.LosesAnswer, "Fate.AnswerLost"), (.CutsAnswer, "Fate.AnswerCut"), (.BreaksOff, "Fate.AnswerCut"), (.Busy, "Fate.WasBusy"), (.BusyFor(300), "Fate.WasBusy"), (.Other { name: "a", content: .Some(small(2)) }, "Fate.AfterOther")] {
                 for for_good in [false, true] {
                     // The third request of this save is the one that sends the file.
                     let step = Step { act: .Save { path: "/one/a", content: small(1) }, mishaps: [Mishap { at: 2, for_good, trick: trick.clone() }] }
@@ -178,8 +178,8 @@ test "a printed story is the same story again" {
         "Story {"
         "    kind: \"hub\", habit: .AllLarge"
         "    folders: ["
-        "        Story.Folder { path: \"/one\", source: \"hub\", address: \"hf://datasets/o/n\", in_pieces: true, on_disk: false, data: .Kept, writes: .Replace, strict: false, listing: true, tries: 1 }"
-        "        Story.Folder { path: \"/two\", source: \"hub too\", address: \"hf://datasets/o/n\", in_pieces: true, on_disk: false, data: .Kept, writes: .Replace, strict: false, listing: true, tries: 1 }"
+        "        Story.Folder { path: \"/one\", source: \"hub\", address: \"hf://datasets/o/n\", in_pieces: true, on_disk: false, data: .Kept, writes: .Replace, strict: false, listing: true, tries: 1, parts: 1 }"
+        "        Story.Folder { path: \"/two\", source: \"hub too\", address: \"hf://datasets/o/n\", in_pieces: true, on_disk: false, data: .Kept, writes: .Replace, strict: false, listing: true, tries: 1, parts: 1 }"
         "    ]"
         "    files: [(\"a\", Content { number: 1, size: 6 }), (\"dir/b \\\"c\\\"\", Content { number: 2, size: 6 })]"
         "    steps: ["

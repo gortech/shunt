@@ -27,7 +27,10 @@ pub enum Trick {
     NeverArrives
     /// The server does what it was asked, and nobody hears of it.
     LosesAnswer
+    /// The connection breaks after the headers.
     CutsAnswer
+    /// It breaks after half of the bytes.
+    BreaksOff
     /// A change reaches the server only after the step, and nobody hears of it. All other requests are answered.
     Late
     Busy
@@ -53,12 +56,14 @@ pub enum Fate {
     NeverArrived
     AnswerLost
     AnswerCut
+    /// It broke, but some bytes of a file have arrived.
+    BrokeOff
     WasLate
     WasBusy
 }
 
 /// What leaves shunt without an answer.
-priv fn without_answer() -> Vec<Fate> { [.NeverArrived, .AnswerLost, .AnswerCut, .WasLate] }
+priv fn without_answer() -> Vec<Fate> { [.NeverArrived, .AnswerLost, .AnswerCut, .BrokeOff, .WasLate] }
 
 /// A request that has reached the server after its step.
 pub struct Arrival {
@@ -199,9 +204,10 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
         if now.any({ mishap => mishap.trick is .LosesAnswer }) {
             fates.push(.AnswerLost)
             told = cut_off()
-        } else if now.any({ mishap => mishap.trick is .CutsAnswer }) {
-            fates.push(.AnswerCut)
-            if told is .Ok { status, headers, body } { told = .BodyErr { status, headers: headers.clone(), prefix: body[..body.len() / 2].to_vec(), kind: .BodyRead { detail: "cut" } } }
+        } else if now.any({ mishap => mishap.trick is .CutsAnswer | .BreaksOff }) && told is .Ok { status, headers, body } {
+            let arrived = if status < 300 && is_content(s.kind, req) && now.any({ mishap => mishap.trick is .BreaksOff }) { body.len() / 2 } else { 0 }
+            fates.push(if arrived > 0 { .BrokeOff } else { .AnswerCut })
+            told = broken_reply(status, headers, body, arrived)
         }
     }
     s.asked.push(Asked { moment: s.moment, what: in_brief(req), is_change, about: names_in(s.kind, req), fates, wait_s })

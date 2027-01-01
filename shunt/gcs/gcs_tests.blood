@@ -122,6 +122,8 @@ test "bytes are asked for at one version, and compared with their checksum" {
             serve(reply(200, [], "{\"size\":\"5\",\"generation\":\"7\",\"crc32c\":\"mnG7TA==\"}"), reply(200, [("x-goog-generation", "7")], "hello"), "7")
             assert read(data(), Config {}, "f").0 == "hello"
             assert asked()[2] == "GET ${STORAGE}b/o/f?fields=crc32c&generation=7"
+            serve(reply(200, [], "{\"size\":\"5\",\"generation\":\"7\",\"crc32c\":\"AJeS4A==\"}"), reply(200, [("x-goog-generation", "7")], "hello"), "7")
+            assert read(data(), Config {}, "f").1.contains("checksum")
         }
         for (wrong, why) in [
             (reply(200, [("x-goog-generation", "7"), ("x-goog-hash", "crc32c=mnG7TA==")], "hellO"), "checksum"),

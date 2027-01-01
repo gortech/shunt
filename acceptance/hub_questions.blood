@@ -47,6 +47,7 @@ pub fn ask_hub_storage(repo: str, token: str, has_readers: bool) needs { Quiz, s
 
     let second = question("replace a file", "GET revision 200 commit; POST paths-info 200 f 10, questions/; POST commit 200 commit; POST paths-info 200 f 10 date") { => committed([part_with(f, text_of_hub("newer text"), first)]) }
     let _ = question("read a version that was replaced", "GET resolve 200 `older text`") { => try all_of(f, known, .None) }
+    let _ = question("read the rest of a version that was replaced", "GET resolve 206 `text` bytes 6-9/10") { => try all_of(f, known, .Some(shunt.Source.Range { from: 6, len: 4 })) }
     let nowhere = at_commit(known, NO_COMMIT)
     let _ = question("read at a commit that is not there", "GET resolve 404 EntryNotFound") { => try all_of(f, nowhere, .None) }
     let elsewhere = at_hub("hf://datasets/$repo@$NO_COMMIT/questions", "f")
