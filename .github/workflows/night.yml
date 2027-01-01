@@ -3,7 +3,8 @@ name: Night
 # New random stories every night. How to repeat a failed one is in docs/development.md.
 on:
   schedule:
-    - cron: "17 2 * * *"
+    # In UTC. GitHub has started this more than 7 hours late, so the time is early for a run at night.
+    - cron: "17 20 * * *"
   workflow_dispatch:
 
 permissions:
