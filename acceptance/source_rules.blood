@@ -23,6 +23,8 @@ pub enum Situation {
     Longer
     Shorter
     Busy(u16)
+    /// It refuses with the status 429, and wants the program to wait for so many seconds.
+    BusyFor(u64)
     NoConnection
     /// The connection breaks in the middle of the reply.
     BreaksOff
@@ -75,7 +77,7 @@ pub fn broken_rules(source: str, address: str, bad_address: str, put: (Situation
                     }
                     let how = "$now${if later { " later" } else { "" }}, $op, ${if fetch == .Whole { "whole" } else { "in pieces" }}, ${data_name(which)}${if forbidden_is_missing { ", forbidden is missing" } else { "" }}"
                     if got != want { lines.push("$how: $got, not $want") }
-                    if now is .Refused | .Busy(_) | .NoConnection | .BreaksOff | .CutShort && after != "old bytes" { lines.push("$how, and then all is fine again: $after") }
+                    if now is .Refused | .Busy(_) | .BusyFor(_) | .NoConnection | .BreaksOff | .CutShort && after != "old bytes" { lines.push("$how, and then all is fine again: $after") }
                 }
             }
         }
@@ -103,6 +105,7 @@ priv fn expected(can: shunt.Abilities, whole: bool, locked: bool, forbidden_is_m
     let gone = if forbidden_is_missing { "Changed" } else { "Forbidden" }
     let passing: Vec<(Situation, str)> = [(.Refused, "Refused"), (.NoConnection, "Unreachable"), (.BreaksOff, "Unreachable")]
     for status in [408u16, 425, 429, 500, 502, 503, 504] { passing.push((.Busy(status), "Busy $status")) }
+    for seconds in [7u64, 301] { passing.push((.BusyFor(seconds), "Busy 429 for $seconds")) }
     for (now, want) in passing {
         out.push(("read", now, true, want.clone()))
         if locked { continue }
@@ -195,7 +198,7 @@ priv fn name_of(failure: shunt.Source.Error) -> str {
         .Changed => "Changed",
         .Unreachable(_) => "Unreachable",
         // With the status, as in "status 503, SlowDown".
-        .Busy { why, .. } => "Busy ${std.text.strip_prefix(why.split(",")[0], "status ") ?? "without a status"}",
+        .Busy { why, wait_s } => "Busy ${std.text.strip_prefix(why.split(",")[0], "status ") ?? "without a status"}${if wait_s is .Some(seconds) { " for $seconds" } else { "" }}",
         .BadReply(_) => "BadReply",
         .BadAddress(_) => "BadAddress",
         .CannotList(_) => "CannotList",

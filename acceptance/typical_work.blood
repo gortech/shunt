@@ -158,7 +158,7 @@ pub fn done_in_all_ways(kind: str, most: u64) -> Tally needs { NoNetwork, std.ta
             for past in plain.past {
                 for at in 0..past.scene.asked.len() {
                     let about = file_at(past, at)
-                    let tricks: Vec<Trick> = [.NeverArrives, .LosesAnswer, .CutsAnswer, .Busy, .Other { name: about.clone(), content: .Some(small(99)) }, .Other { name: about, content: .None }]
+                    let tricks: Vec<Trick> = [.NeverArrives, .LosesAnswer, .CutsAnswer, .Busy, .BusyFor(301), .Other { name: about.clone(), content: .Some(small(99)) }, .Other { name: about, content: .None }]
                     if past.scene.asked[at].is_change && is_for_others(kind, past.scene.asked[at].what) { tricks.push(.Late) }
                     for trick in tricks {
                         // Another program that acts again and again would not change more.

@@ -127,7 +127,8 @@ priv fn web_reply(now: Situation, req: http.ClientRequest) -> http.StubReply {
     match now {
         .NoConnection => cut_off(),
         .BreaksOff => .BodyErr { status: 200, kind: .BodyRead { detail: "cut" } },
-        .Busy(status) => said(status, [], ""),
+        .Busy(status) => overloaded("web", status, .None),
+        .BusyFor(seconds) => overloaded("web", 429, .Some(seconds)),
         .NoFile => said(404, [], ""),
         .NotAllowed | .GoneAndHidden => said(403, [], ""),
         .Refused => said(401, [], ""),
@@ -282,19 +283,20 @@ test "another server that a source is redirected to gets no key, and decides not
     }
 }
 
-test "a busy server gets as many requests as the folder has tries" {
+test "a busy server gets as many requests as the folder has tries, and only one if it wants too long a wait" {
     provide { NoNetwork, std.sys.MemFs, http.Client.Stub(http.ClientStubConfig {}) } {
-        for tries in [1u32, 3] {
+        let cases: Vec<(u32, Option<u64>, u64)> = [(1, .None, 1), (3, .None, 3), (3, .Some(300), 3), (3, .Some(301), 1)]
+        for (tries, wait_s, times) in cases {
             for (kind, address) in all_sources() {
-                http.ClientStubCtrl.set_default_reply(.Some(said(503, [], "")))
+                http.ClientStubCtrl.set_default_reply(.Some(overloaded(if kind == "hf" { "hub" } else { kind }, 429, wait_s)))
                 http.ClientStubCtrl.clear_requests()
                 let folder = shunt.Folder { path: "/data", source: kind.clone(), address: address.clone(), retries: shunt.Folder.Retries { tries } }
                 provide {
                     shunt.Folders([folder]), shunt.https.Source("web", shunt.https.Config { redirects: true }), shunt.s3.Source("s3", shunt.s3.Config {})
                     shunt.gcs.Source("gcs", shunt.gcs.Config {}), shunt.hf.Source("hf", shunt.hf.Config {}), shunt.Remote
                 } {
-                    assert seen_by_program("exists") == "Busy 503"
-                    assert "$kind ${http.ClientStubCtrl.request_count()}" == "$kind $tries"
+                    assert seen_by_program("exists") == "Busy 429${if wait_s is .Some(seconds) { " for $seconds" } else { "" }}"
+                    assert "$kind ${http.ClientStubCtrl.request_count()}" == "$kind $times"
                 }
             }
         }

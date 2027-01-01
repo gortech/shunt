@@ -74,6 +74,11 @@ test "an error needs something that explains it" {
     assert save_failing(.Source(.Unreachable("")), []) == "0 Rule.TrueReason"
     assert save_failing(.Source(.Unreachable("")), [.NeverArrived]) == ""
     assert save_failing(.Source(.Busy { why: "" }), [.NeverArrived]) == "0 Rule.TrueReason"
+    // shunt never changes how long the server wants it to wait.
+    for (told, asked, want) in [(Option<u64>.Some(7), Option<u64>.Some(7), ""), (.Some(7), .Some(8), "0 Rule.TrueReason"), (.Some(7), .None, "0 Rule.TrueReason"), (.None, .Some(7), "0 Rule.TrueReason")] {
+        let save = Moment { from: 1, to: 5, act: saving("/one/a", 2), told: failed("/one/a", .Source(.Busy { why: "", wait_s: told })), asked: [answered(2, "a"), Asked { wait_s: asked, ..sent(3, "a", [.WasBusy]) }] }
+        assert broken(two_folders(plain()), [("a", versions([(1, 1, false)]))], [save]) == want
+    }
     // A server that was busy all the time says nothing about the change either.
     assert save_failing(.MayHaveArrived(.Busy { why: "" }), [.WasBusy]) == ""
     assert save_failing(.MayHaveArrived(.Unreachable("")), []) == "0 Rule.TrueReason"

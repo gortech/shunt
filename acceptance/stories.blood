@@ -166,7 +166,7 @@ priv fn content_in_blood(content: Content) -> str { "Content { number: ${content
 priv fn maybe_in_blood(content: Option<Content>) -> str { if content is .Some(one) { ".Some(${content_in_blood(one)})" } else { ".None" } }
 
 priv fn mishap_in_blood(mishap: Mishap) -> str {
-    let trick = if mishap.trick is .Other { name, content } { ".Other { name: ${quoted(name)}, content: ${maybe_in_blood(content)} }" } else { ".${last_word("${mishap.trick}")}" }
+    let trick = if mishap.trick is .Other { name, content } { ".Other { name: ${quoted(name)}, content: ${maybe_in_blood(content)} }" } else if mishap.trick is .BusyFor(seconds) { ".BusyFor($seconds)" } else { ".${last_word("${mishap.trick}")}" }
     "Mishap { at: ${mishap.at}, for_good: ${mishap.for_good}, trick: $trick }"
 }
 

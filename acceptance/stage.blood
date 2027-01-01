@@ -31,6 +31,8 @@ pub enum Trick {
     /// A change reaches the server only after the step, and nobody hears of it. All other requests are answered.
     Late
     Busy
+    /// The same, and the server wants shunt to wait for so many seconds.
+    BusyFor(u64)
     /// Just before, another program saves this file, or deletes it.
     Other { name: str, content: Option<Content> }
 }
@@ -75,6 +77,8 @@ pub struct Asked {
     /// The files that it names, as the server calls them.
     pub about: Vec<str>
     pub fates: Vec<Fate>
+    /// How long a busy server has asked shunt to wait.
+    pub wait_s: Option<u64> = .None
 }
 
 pub struct Stage {
@@ -175,6 +179,7 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
     s.moment += 1
     let is_change = is_change(s.kind, req)
     let reply: Option<http.StubReply> = .None
+    let wait_s: Option<u64> = .None
     if now.any({ mishap => mishap.trick is .NeverArrives }) {
         fates.push(.NeverArrived)
         reply = .Some(cut_off())
@@ -182,9 +187,10 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
         s.late.push((s.moment, req.clone()))
         fates.push(.WasLate)
         reply = .Some(cut_off())
-    } else if now.any({ mishap => mishap.trick is .Busy }) {
+    } else if now.any({ mishap => mishap.trick is .Busy | .BusyFor(_) }) {
+        for mishap in now { if mishap.trick is .BusyFor(seconds) { wait_s = .Some(seconds) } }
         fates.push(.WasBusy)
-        reply = .Some(said(503, [], ""))
+        reply = .Some(overloaded(s.kind, if wait_s is .Some(_) { 429 } else { 503 }, wait_s))
     }
     let is_answered = reply is .None
     let told = if reply is .Some(refusal) { refusal.clone() } else { answer_of_server(mut s, req) }
@@ -198,7 +204,7 @@ priv fn answer_on_stage(mut s: Stage, req: http.ClientRequest) -> http.StubReply
             told = .BodyErr { status: 200, kind: .BodyRead { detail: "cut" } }
         }
     }
-    s.asked.push(Asked { moment: s.moment, what: in_brief(req), is_change, about: names_in(s.kind, req), fates })
+    s.asked.push(Asked { moment: s.moment, what: in_brief(req), is_change, about: names_in(s.kind, req), fates, wait_s })
     told
 }
 

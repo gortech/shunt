@@ -67,6 +67,18 @@ priv fn hub_error(status: u16, message: str) -> http.StubReply { said(status, [(
 /// What Hugging Face says is not there.
 priv fn hub_code(status: u16, code: str) -> http.StubReply { said(status, [("X-Error-Code", code.clone())], "") }
 
+/// How many requests are left, and when there will be more.
+priv fn hub_limit(left: u64, seconds: u64) -> (str, str) { ("RateLimit", "\"api\";r=$left;t=$seconds") }
+
+/// A refusal because of too much to do, perhaps with the time after which the program should ask again.
+priv fn overloaded(kind: str, status: u16, wait_s: Option<u64>) -> http.StubReply {
+    let pairs: Vec<(str, str)> = match wait_s {
+        .Some(seconds) => [if kind == "hub" { hub_limit(0, seconds) } else { ("Retry-After", "$seconds") }],
+        .None => if kind == "hub" { [hub_limit(499, 68)] } else { [] },
+    }
+    said(status, pairs, "")
+}
+
 priv fn text_of(req: http.ClientRequest) -> str {
     match req.body {
         .Bytes { data } => std.text.from_utf8_lossy(data),
@@ -89,6 +101,17 @@ priv fn from_hub(mut h: Hub, req: http.ClientRequest) -> http.StubReply {
 }
 
 priv fn answer_of_hub(mut h: Hub, req: http.ClientRequest) -> http.StubReply {
+    let reply = answer_without_limit(mut h, req)
+    if reply is .Ok { status, headers, body } && !req.url.starts_with("https://storage.test/") {
+        let (name, value) = hub_limit(499, 68)
+        let more = headers.clone()
+        more.set(name, value) catch { _ => assert false }
+        return .Ok { status, headers: more, body: body.clone() }
+    }
+    reply
+}
+
+priv fn answer_without_limit(mut h: Hub, req: http.ClientRequest) -> http.StubReply {
     if (try std.text.strip_prefix(req.url, "https://storage.test/")) is .Ok(rest) {
         if req.headers.contains("Authorization") { return said(400, [], "no token here") }
         let oid = rest.split("?")[0].clone()

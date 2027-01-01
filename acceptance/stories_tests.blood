@@ -57,7 +57,7 @@ test "each mishap hits its request, once or from there on" {
     provide { std.tasks.PoolTasks } {
         use_fast_engine()
         provide { NoNetwork, std.sys.MemFs, std.tasks.Tasks.Deterministic, http.Client.Stub(http.ClientStubConfig {}), shunt.Folders([]), shunt.Remote } {
-            for (trick, fate) in [(Trick.NeverArrives, "Fate.NeverArrived"), (.LosesAnswer, "Fate.AnswerLost"), (.CutsAnswer, "Fate.AnswerCut"), (.Busy, "Fate.WasBusy"), (.Other { name: "a", content: .Some(small(2)) }, "Fate.AfterOther")] {
+            for (trick, fate) in [(Trick.NeverArrives, "Fate.NeverArrived"), (.LosesAnswer, "Fate.AnswerLost"), (.CutsAnswer, "Fate.AnswerCut"), (.Busy, "Fate.WasBusy"), (.BusyFor(300), "Fate.WasBusy"), (.Other { name: "a", content: .Some(small(2)) }, "Fate.AfterOther")] {
                 for for_good in [false, true] {
                     // The third request of this save is the one that sends the file.
                     let step = Step { act: .Save { path: "/one/a", content: small(1) }, mishaps: [Mishap { at: 2, for_good, trick: trick.clone() }] }
@@ -137,7 +137,7 @@ test "a printed story is the same story again" {
     let story = Story {
         kind: "hub", habit: .AllLarge, folders: both("hub", Story.Folder { path: "", source: "", address: "", in_pieces: true, data: .Kept, writes: .Replace, strict: false, tries: 1 }), files: [("a", small(1)), ("dir/b \"c\"", small(2))]
         steps: [
-            Step { act: .Read { path: "/one/a" }, mishaps: [Mishap { at: 1, trick: .Busy }, Mishap { at: 2, for_good: true, trick: .Other { name: "a", content: .None } }, Mishap { at: 3, trick: .Other { name: "a", content: .Some(small(3)) } }] }
+            Step { act: .Read { path: "/one/a" }, mishaps: [Mishap { at: 1, trick: .BusyFor(300) }, Mishap { at: 2, for_good: true, trick: .Other { name: "a", content: .None } }, Mishap { at: 3, trick: .Other { name: "a", content: .Some(small(3)) } }] }
         ]
     }
     story.steps.append_move(steps([
@@ -153,7 +153,7 @@ test "a printed story is the same story again" {
         ]
         files: [("a", Content { number: 1, size: 6 }), ("dir/b \"c\"", Content { number: 2, size: 6 })]
         steps: [
-            Step { act: .Read { path: "/one/a" }, mishaps: [Mishap { at: 1, for_good: false, trick: .Busy }, Mishap { at: 2, for_good: true, trick: .Other { name: "a", content: .None } }, Mishap { at: 3, for_good: false, trick: .Other { name: "a", content: .Some(Content { number: 3, size: 6 }) } }] }
+            Step { act: .Read { path: "/one/a" }, mishaps: [Mishap { at: 1, for_good: false, trick: .BusyFor(300) }, Mishap { at: 2, for_good: true, trick: .Other { name: "a", content: .None } }, Mishap { at: 3, for_good: false, trick: .Other { name: "a", content: .Some(Content { number: 3, size: 6 }) } }] }
             Step { act: .Look { path: "/one/a" } }
             Step { act: .Measure { path: "/one/a" } }
             Step { act: .List { path: "/one" } }
@@ -183,7 +183,7 @@ test "a printed story is the same story again" {
         "    ]"
         "    files: [(\"a\", Content { number: 1, size: 6 }), (\"dir/b \\\"c\\\"\", Content { number: 2, size: 6 })]"
         "    steps: ["
-        "        Step { act: .Read { path: \"/one/a\" }, mishaps: [Mishap { at: 1, for_good: false, trick: .Busy }, Mishap { at: 2, for_good: true, trick: .Other { name: \"a\", content: .None } }, Mishap { at: 3, for_good: false, trick: .Other { name: \"a\", content: .Some(Content { number: 3, size: 6 }) } }] }"
+        "        Step { act: .Read { path: \"/one/a\" }, mishaps: [Mishap { at: 1, for_good: false, trick: .BusyFor(300) }, Mishap { at: 2, for_good: true, trick: .Other { name: \"a\", content: .None } }, Mishap { at: 3, for_good: false, trick: .Other { name: \"a\", content: .Some(Content { number: 3, size: 6 }) } }] }"
         "        Step { act: .Look { path: \"/one/a\" } }"
         "        Step { act: .Measure { path: \"/one/a\" } }"
         "        Step { act: .List { path: \"/one\" } }"

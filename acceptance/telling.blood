@@ -322,7 +322,10 @@ priv fn kind_of_act(act: Act) -> str {
 priv fn count_step(mut ending: Ending, h: Map<str, Vec<Version>>, scene: Scene, act: Act, told: Told) {
     let name = kind_of_act(act)
     count(mut ending, if told is .Failed { .. } { "$name failed" } else { "$name worked" })
-    for one in scene.asked { for fate in one.fates { count(mut ending, "$fate: $name") } }
+    for one in scene.asked {
+        for fate in one.fates { count(mut ending, "$fate: $name") }
+        if one.wait_s is .Some(seconds) { count(mut ending, "busy for $seconds seconds") }
+    }
     let is_old = h.values_view().any { all => all.len() > 1 }
     match told {
         .Bytes(_) | .Size(_) if is_old => count(mut ending, "${Rule.RightVersion}"),
