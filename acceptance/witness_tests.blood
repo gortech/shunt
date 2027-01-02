@@ -301,6 +301,30 @@ test "a file that an inner set has made and deleted can be made again" {
     }
 }
 
+test "a file that a set and another program have both deleted can be made again, but not replaced" {
+    let deleted = [sent(6, "a", []), answered(7, "a")].to_vec()
+    for (asked, later, want) in [
+        (deleted.clone(), [(11u64, 4u64, true)].to_vec(), "")
+        // Another program has made it again.
+        (deleted, [(9u64, 3u64, false), (11, 4, true)].to_vec(), "7 Rule.NothingOverwritten")
+        // The set has not asked the server to delete it.
+        ([], [(11u64, 4u64, true)].to_vec(), "7 Rule.NothingOverwritten")
+    ] {
+        let history = [(1u64, 1u64, false), (5, GONE, false)].to_vec()
+        history.append_cloned(later)
+        assert broken(two_folders(plain()), [("a", versions(history))], [
+            Moment { from: 1, to: 2, act: .Look { path: "/one/a" }, told: .IsThere(true), asked: [answered(2, "a")] }
+            Moment { from: 2, to: 2, act: .Start, told: .Done }
+            Moment { from: 2, to: 2, act: .Delete { path: "/one/a" }, told: .Done }
+            Moment { from: 2, to: 4, act: .Patch { path: "/two/a", at: 1, content: content(2) }, told: .Done, asked: [answered(3, "a")] }
+            Moment { from: 5, to: 5, act: .Delete { path: "/two/a" }, told: .Done }
+            Moment { from: 5, to: 5, act: .Look { path: "/one/a" }, told: .IsThere(false) }
+            Moment { from: 5, to: 8, act: .Publish, told: .Done, asked: asked.clone() }
+            Moment { from: 10, to: 12, act: saving("/one/a", 4), told: .Done, asked: [sent(11, "a", [])] }
+        ]) == want
+    }
+}
+
 test "a file can hide a folder with its name from a remembered listing" {
     let hiding = ("dir", versions([(3, 2, false), (5, GONE, false)]))
     for (others, want) in [([hiding].to_vec(), ""), ([], "0 Rule.RightNames")] {

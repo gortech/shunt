@@ -1179,7 +1179,15 @@ priv fn published_set(mut m: Memory, h: Map<str, Vec<Version>>, scene: Scene, to
     end_level(mut m, h, true)
     for (name, contents) in all.entries() {
         if own_only.contains(name) {
-            for k in through.lookup(name) ?? [] { let _ = m.kept.remove(by_keeper(m, k, name)) }
+            let gone = if scene.asked.any({ one => one.is_change && one.about.contains(name) }) { versions_with(h, scene, name, [.None]) } else { [] }
+            for k in through.lookup(name) ?? [] {
+                let _ = m.kept.remove(by_keeper(m, k, name))
+                // shunt has asked the server to delete it after all, so the program knows that it is gone.
+                if !gone.is_empty() && m.levels[0].seen.lookup(by_source(m, k, name)) is .Some(known) {
+                    known.versions.append_cloned(gone)
+                    m.levels[0].seen.insert(by_source(m, k, name), Known { moment: scene.to, ..known })
+                }
+            }
             continue
         }
         if not_arrived.contains(name) || !wanted.contains(name) {
